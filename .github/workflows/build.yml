@@ -3,7 +3,7 @@ name: build
 
 on:
   push:
-    paths: ['h6/**', 'hdmi/**', 'm68k/**', 'Emu68', '.gitmodules', 'build.sh', 'fel/start.cmd', 'fel/uEnv-emu68*.txt', '.github/workflows/build.yml']
+    paths: ['h6/**', 'hdmi/**', 'm68k/**', 'Emu68', 'aga', '.gitmodules', 'build.sh', 'fel/start.cmd', 'fel/uEnv-emu68*.txt', '.github/workflows/build.yml']
   workflow_dispatch:
 
 jobs:

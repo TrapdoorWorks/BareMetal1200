@@ -1,3 +1,6 @@
 [submodule "Emu68"]
 	path = Emu68
 	url = https://github.com/michalsc/Emu68.git
+[submodule "aga"]
+	path = aga
+	url = https://github.com/futureretrofusion/EMU68AGA-Bare-Metal.git

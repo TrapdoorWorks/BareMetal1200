@@ -16,20 +16,20 @@ the same kind of processor cores (Cortex-A53).
 | Part | Where it stands |
 |---|---|
 | Starting our own code on the machine | done in [trapdoor-linux](https://github.com/TrapdoorWorks/trapdoor-linux): boot chain, FEL loading, backup and restore |
-| Emu68 on the H6 | not started; Emu68 has no H6 target upstream |
-| Picture over HDMI | not started; mainline U-Boot has no video for the H6, so it needs a display driver |
+| Emu68 on the H6 | runs on one core and runs a small 68000 program (`h6/`) |
+| Picture over HDMI | a fixed 720p picture, set up by the boot loader (`hdmi/`) |
 | Sound over HDMI | not started |
 | The built-in keyboard | not started; it is a USB device behind the xHCI controller |
 | Mice, gamepads, USB sticks | not started |
-| AGA chips | to come from existing GPL work |
+| AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): the core is linked in, not yet used |
 
 ## Steps
 
-1. Start Emu68 over FEL and have it report on the serial port. Nothing is written to the NAND.
-2. Measure it.
-3. A picture.
-4. The keyboard.
-5. The AGA chips, sound and the rest.
+1. Start Emu68 over FEL. Done. Nothing is written to the NAND.
+2. Measure it. Done.
+3. A picture. Done.
+4. The AGA chips, up to the Kickstart boot screen. In progress.
+5. The keyboard, sound and the rest.
 
 Each step has to work before the next is worth starting.
 
@@ -69,7 +69,7 @@ Kickstart ROMs, AmigaOS, games, stock firmware and NAND dumps. You supply your o
 
 ## Licence
 
-Not chosen yet. Emu68 is MPL-2.0, and the AGA work built on it is GPL-2.0, so anything released with the chips included has
-to come with its source.
+Not chosen yet. Emu68 is MPL-2.0. The chip core in `aga/` is GPL-2.0-only (AGA-Storm by Astair86, with code from UAE and
+WinUAE), and it is now linked into the build, so anything released has to be GPL-2.0 and come with its source.
 
 This is an independent project, not connected with Retro Games, Commodore or the projects named above.
