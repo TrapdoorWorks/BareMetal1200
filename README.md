@@ -2,7 +2,7 @@
 
 An Amiga on THE A1200 with no operating system underneath.
 
-**Status: early. Emu68 starts on a machine, over FEL, and prints on the TV; its first 68000 program (`m68k/`) has only run in QEMU. There is nothing to install.**
+**Status: early. Emu68 starts on a machine, over FEL, and prints on the TV; it runs a first small 68000 program (`m68k/`). There is nothing to install.**
 
 ## The idea
 
@@ -38,7 +38,7 @@ Each step has to work before the next is worth starting.
 The GitHub build makes `emu68-h6-fel`: Emu68 for the H6, the boot loader with HDMI, the device tree and `sunxi-fel` from a
 trapdoor-linux release, and `start.cmd`. Emu68 writes its messages to the TV (and the serial port). `h6/` holds the port.
 Seen on a machine: Emu68 starts, prints on the TV and runs its 68000 emulation.
-The kit then runs `bars.hunk`, colour bars and a moving square (`m68k/`), so far only seen in QEMU.
+The kit then runs `bars.hunk`, colour bars and a moving square (`m68k/`), also seen on a machine.
 
 ## HDMI
 
