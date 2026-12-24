@@ -3,7 +3,7 @@ name: build
 
 on:
   push:
-    paths-ignore: ['**.md', 'LICENSE*']
+    paths: ['h6/**', 'Emu68', '.gitmodules', 'build.sh', 'fel/start.cmd', '.github/workflows/build.yml']
   workflow_dispatch:
 
 jobs:
