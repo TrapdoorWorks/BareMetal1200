@@ -38,6 +38,12 @@ Each step has to work before the next is worth starting.
 The GitHub build makes `emu68-h6-fel`: Emu68 for the H6, the boot loader and device tree from a trapdoor-linux release,
 `sunxi-fel` and `start.cmd`. `h6/` holds the port: two files and a patch to the Emu68 submodule.
 
+## HDMI
+
+`hdmi/` adds a fixed 1280x720 HDMI picture to U-Boot, so the boot loader's text shows on a TV. The GitHub build makes
+`hdmi-fel`; run its `hdmi.cmd` with the machine in FEL mode. It is new and not yet confirmed on a machine. The register
+sequences and PHY tables come from Linux (GPL-2.0).
+
 ## The hardware
 
 | | |
