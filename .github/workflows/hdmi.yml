@@ -16,7 +16,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential gcc-aarch64-linux-gnu flex bison bc swig \
             python3-dev python3-setuptools libssl-dev uuid-dev device-tree-compiler
+      # the slowest part, and it only changes with hdmi/ (build.sh there pins the trapdoor-linux commit)
+      - name: The boot loader with HDMI, if built before
+        id: uboot
+        uses: actions/cache@v6
+        with:
+          path: out/hdmi/u-boot-fel.bin
+          key: uboot-hdmi-${{ runner.os }}-${{ hashFiles('hdmi/**') }}
       - name: Build
+        if: steps.uboot.outputs.cache-hit != 'true'
         run: bash hdmi/build.sh
       - name: The FEL tool
         env:

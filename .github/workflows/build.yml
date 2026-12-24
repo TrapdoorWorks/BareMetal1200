@@ -25,7 +25,15 @@ jobs:
         run: sh build.sh
       - name: The 68000 test program
         run: sh m68k/build.sh
+      # the slowest part, and it only changes with hdmi/ (build.sh there pins the trapdoor-linux commit)
+      - name: The boot loader with HDMI, if built before
+        id: uboot
+        uses: actions/cache@v6
+        with:
+          path: out/hdmi/u-boot-fel.bin
+          key: uboot-hdmi-${{ runner.os }}-${{ hashFiles('hdmi/**') }}
       - name: The boot loader with HDMI
+        if: steps.uboot.outputs.cache-hit != 'true'
         run: bash hdmi/build.sh
       - name: The device tree and FEL tool
         env:
