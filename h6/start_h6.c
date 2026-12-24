@@ -25,3 +25,10 @@ void platform_post_init()
 {
 
 }
+
+/* The screen Emu68 passes to the program it runs. Only the Raspberry Pi code defines these; there is no picture on the
+ * H6 yet, so they are zero. */
+uint16_t *framebuffer;
+uint32_t pitch;
+uint32_t fb_width;
+uint32_t fb_height;
