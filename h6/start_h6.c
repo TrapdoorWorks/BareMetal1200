@@ -33,36 +33,40 @@ static void map_device(uintptr_t addr)
     mmu_map(addr & ~0xfffUL, addr & ~0xfffUL, 0x1000, MMU_ACCESS | MMU_NS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
 }
 
-/* The boot loader put the picture in memory near the top. Find it there and keep Emu68 from using that memory. */
-static void find_screen(void)
-{
-    uintptr_t addr;
+static uintptr_t screen_addr;
 
-    map_device(CCU_DE_BGR);
+/*
+ * The boot loader put the picture near the top of memory, where Emu68 puts its MMU tables, JIT cache and itself.
+ * mmu_init() calls this first, while the low 4 GB are still mapped one to one: it returns how much of the block Emu68
+ * may use, which ends below the picture.
+ */
+uintptr_t h6_memory_size(uintptr_t base, uintptr_t size)
+{
     /* with the display engine off, do not touch its registers */
     if ((rd32le(CCU_DE_BGR) & 0x10001) != 0x10001)
+        return size;
+
+    uintptr_t addr = rd32le(DE_FB_ADDR);
+
+    if (addr <= base || addr >= base + size)
+        return size;
+
+    screen_addr = addr;
+    return (addr - base) & ~0x1fffffUL;
+}
+
+static void find_screen(void)
+{
+    if (!screen_addr)
         return;
-    map_device(DE_FB_ADDR);
-    addr = rd32le(DE_FB_ADDR);
 
-    for (int b = 0; sys_memory[b].mb_Size; b++)
-    {
-        uintptr_t base = sys_memory[b].mb_Base;
+    uintptr_t size = (SCREEN_W * SCREEN_H * 4 + 0xfff) & ~0xfffUL;
+    mmu_map(screen_addr, screen_addr, size, MMU_ACCESS | MMU_NS | MMU_ALLOW_EL0 | MMU_ATTR_UNCACHED, 0);
 
-        /* Emu68 takes the top of memory for itself, in 2 MB steps: end this block below the picture */
-        if (addr > base && addr < base + sys_memory[b].mb_Size)
-        {
-            sys_memory[b].mb_Size = (addr - base) & ~0x1fffffUL;
-
-            uintptr_t size = (SCREEN_W * SCREEN_H * 4 + 0xfff) & ~0xfffUL;
-            mmu_map(addr, addr, size, MMU_ACCESS | MMU_NS | MMU_ALLOW_EL0 | MMU_ATTR_UNCACHED, 0);
-
-            framebuffer = (uint16_t *)addr;
-            pitch = SCREEN_W * 4;
-            fb_width = SCREEN_W;
-            fb_height = SCREEN_H;
-        }
-    }
+    framebuffer = (uint16_t *)screen_addr;
+    pitch = SCREEN_W * 4;
+    fb_width = SCREEN_W;
+    fb_height = SCREEN_H;
 }
 
 void platform_init()

@@ -26,6 +26,31 @@ index 3c103f4..7225370 100644
      elseif(${TARGET} STREQUAL "virt")
          list(APPEND TARGET_FILES
              src/virt/start_virt.c
+diff --git a/src/aarch64/mmu.c b/src/aarch64/mmu.c
+index 704f194..a5421c3 100644
+--- a/src/aarch64/mmu.c
++++ b/src/aarch64/mmu.c
+@@ -537,6 +537,10 @@ uintptr_t mmu_virt2phys(uintptr_t addr)
+ 
+ struct MemoryBlock *sys_memory;
+ 
++#ifdef THEA_H6
++uintptr_t h6_memory_size(uintptr_t base, uintptr_t size);
++#endif
++
+ void mmu_init()
+ {
+     /*
+@@ -586,6 +590,9 @@ void mmu_init()
+             if (last_block) {
+                 of_node_t *e = dt_find_node("/emu68");
+ 
++#ifdef THEA_H6
++                size = h6_memory_size(addr, size);
++#endif
+                 size -= MMU_POOL_SIZE * sizeof(struct mmu_page);
+                 update_needed = 1;
+                 mmu_ploc = addr + size;
 diff --git a/src/aarch64/start.c b/src/aarch64/start.c
 index b42b7a2..f1b0167 100644
 --- a/src/aarch64/start.c
