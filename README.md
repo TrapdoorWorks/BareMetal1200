@@ -2,7 +2,7 @@
 
 An Amiga on THE A1200 with no operating system underneath.
 
-**Status: just started. Step 1 is being tried: nothing here has run on a machine, and there is nothing to install.**
+**Status: just started. Step 1 is being tried: the boot loader shows text over HDMI; Emu68 has not run on a machine yet. There is nothing to install.**
 
 ## The idea
 
@@ -41,7 +41,7 @@ The GitHub build makes `emu68-h6-fel`: Emu68 for the H6, the boot loader and dev
 ## HDMI
 
 `hdmi/` adds a fixed 1280x720 HDMI picture to U-Boot, so the boot loader's text shows on a TV. The GitHub build makes
-`hdmi-fel`; run its `hdmi.cmd` with the machine in FEL mode. It is new and not yet confirmed on a machine. The register
+`hdmi-fel`; run its `hdmi.cmd` with the machine in FEL mode. It worked on the first try on a machine (2026-12-23). The register
 sequences and PHY tables come from Linux (GPL-2.0).
 
 ## The hardware
