@@ -6,13 +6,17 @@
     Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
-/* Serial output for the Allwinner H6 (THE A1200). Modelled on src/pine64/support_pbpro.c. UART0 is a 16550 with 32-bit
+/* Messages for the Allwinner H6 (THE A1200): the serial port and, when the boot loader left a picture, the TV. Modelled on src/pine64/support_pbpro.c. UART0 is a 16550 with 32-bit
  * registers at 0x05000000; U-Boot has already set it to 115200 8N1, so its speed and format are left alone. */
 
 #include <stdint.h>
 #include <stdarg.h>
 
 #include "support.h"
+#include "screen_h6.h"
+
+extern uint16_t *framebuffer;
+extern uint32_t fb_width, fb_height;
 
 #define UART0       0x05000000UL
 #define UART_THR    0x0000
@@ -37,6 +41,7 @@ static inline void putByte(void *io_base, char chr)
         }
         wr32le((intptr_t)io_base + UART_THR, (uint8_t)chr);
         waitSerOUT(io_base);
+        screen_putc(chr);
     }
 }
 
@@ -55,6 +60,8 @@ void vkprintf(const char * restrict format, va_list args)
 
 void setup_serial()
 {
+    if (framebuffer)
+        screen_init(framebuffer, fb_width, fb_height);
     serial_up = 1;
 }
 

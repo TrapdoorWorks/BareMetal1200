@@ -35,8 +35,9 @@ Each step has to work before the next is worth starting.
 
 ## Building
 
-The GitHub build makes `emu68-h6-fel`: Emu68 for the H6, the boot loader and device tree from a trapdoor-linux release,
-`sunxi-fel` and `start.cmd`. `h6/` holds the port: two files and a patch to the Emu68 submodule.
+The GitHub build makes `emu68-h6-fel`: Emu68 for the H6, the boot loader with HDMI, the device tree and `sunxi-fel` from a
+trapdoor-linux release, and `start.cmd`. Emu68 writes its messages to the TV (and the serial port). `h6/` holds the port.
+Not yet confirmed on a machine.
 
 ## HDMI
 

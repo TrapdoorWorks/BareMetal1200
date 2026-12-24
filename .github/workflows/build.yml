@@ -3,7 +3,7 @@ name: build
 
 on:
   push:
-    paths: ['h6/**', 'Emu68', '.gitmodules', 'build.sh', 'fel/start.cmd', '.github/workflows/build.yml']
+    paths: ['h6/**', 'hdmi/**', 'Emu68', '.gitmodules', 'build.sh', 'fel/start.cmd', '.github/workflows/build.yml']
   workflow_dispatch:
 
 jobs:
@@ -17,12 +17,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build device-tree-compiler xxd \
-            gcc-15-aarch64-linux-gnu g++-15-aarch64-linux-gnu gcc-15-powerpc-linux-gnu g++-15-powerpc-linux-gnu
+            gcc-15-aarch64-linux-gnu g++-15-aarch64-linux-gnu gcc-15-powerpc-linux-gnu g++-15-powerpc-linux-gnu \
+            gcc-aarch64-linux-gnu flex bison bc swig python3-dev python3-setuptools libssl-dev uuid-dev
           # Emu68 runs big-endian; Ubuntu ships the headers for little-endian only (Emu68's own build does this too)
           sudo cp /usr/aarch64-linux-gnu/include/gnu/stubs-lp64.h /usr/aarch64-linux-gnu/include/gnu/stubs-lp64_be.h
       - name: Build
         run: sh build.sh
-      - name: The boot loader, device tree and FEL tool
+      - name: The boot loader with HDMI
+        run: bash hdmi/build.sh
+      - name: The device tree and FEL tool
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -31,7 +34,8 @@ jobs:
           unzip -q dl/trapdoor-1.0.0-pc.zip -d dl/pc
           mkdir -p fel-kit
           cp out/Emu68.img fel/start.cmd fel-kit/
-          for f in u-boot-fel.bin thea1200.dtb sunxi-fel.exe; do cp "$(find dl/pc -name $f | head -1)" fel-kit/; done
+          cp out/hdmi/u-boot-fel.bin fel-kit/
+          for f in thea1200.dtb sunxi-fel.exe; do cp "$(find dl/pc -name $f | head -1)" fel-kit/; done
       - uses: actions/upload-artifact@v7
         with:
           name: emu68-h6-fel
