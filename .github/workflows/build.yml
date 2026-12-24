@@ -3,7 +3,7 @@ name: build
 
 on:
   push:
-    paths: ['h6/**', 'hdmi/**', 'm68k/**', 'Emu68', '.gitmodules', 'build.sh', 'fel/start.cmd', 'fel/uEnv-emu68.txt', '.github/workflows/build.yml']
+    paths: ['h6/**', 'hdmi/**', 'm68k/**', 'Emu68', '.gitmodules', 'build.sh', 'fel/start.cmd', 'fel/uEnv-emu68*.txt', '.github/workflows/build.yml']
   workflow_dispatch:
 
 jobs:
@@ -43,7 +43,7 @@ jobs:
           (cd dl && grep ' trapdoor-1.0.0-pc.zip$' SHA256SUMS.txt | sha256sum -c -)
           unzip -q dl/trapdoor-1.0.0-pc.zip -d dl/pc
           mkdir -p fel-kit
-          cp out/Emu68.img out/bars.hunk fel/start.cmd fel/uEnv-emu68.txt fel-kit/
+          cp out/Emu68.img out/*.hunk fel/start.cmd fel/uEnv-emu68*.txt fel-kit/
           cp out/hdmi/u-boot-fel.bin fel-kit/
           for f in thea1200.dtb sunxi-fel.exe; do cp "$(find dl/pc -name $f | head -1)" fel-kit/; done
       - uses: actions/upload-artifact@v7

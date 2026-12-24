@@ -1,20 +1,29 @@
 #!/bin/sh
-# Assemble bars.s into an Amiga hunk file, padded to 4096 bytes (fel/uEnv-emu68.txt says that size).
+# Assemble each .s here into an Amiga hunk file, padded to 4096 bytes (fel/uEnv-emu68.txt says that size), and each
+# amiga/*.s into a program for the Amiga shell (not padded).
 # Needs binutils-m68k-linux-gnu. Usage: m68k/build.sh [output folder]
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/../out}
 mkdir -p "$out"
-m68k-linux-gnu-as -m68000 -o "$out/bars.o" "$here/bars.s"
-m68k-linux-gnu-objcopy -O binary -j .text "$out/bars.o" "$out/bars.bin"
 long() { printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $(($1 >> 24 & 255)) $(($1 >> 16 & 255)) $(($1 >> 8 & 255)) $(($1 & 255)))"; }
-n=$(($(wc -c < "$out/bars.bin") / 4))
-{
-    # header: one hunk, its size; then the code; then the end mark
-    for v in 0x3f3 0 1 0 0 $n 0x3e9 $n; do long $v; done
-    cat "$out/bars.bin"
-    long 0x3f2
-} > "$out/bars.hunk"
-truncate -s 4096 "$out/bars.hunk"
-rm "$out/bars.o" "$out/bars.bin"
-echo "$out/bars.hunk: $((n * 4)) bytes of code"
+for s in "$here"/*.s "$here"/amiga/*.s; do
+    name=$(basename "$s" .s)
+    case $s in */amiga/*) kind=amiga; name=$name-amiga ;; *) kind=kit ;; esac
+    m68k-linux-gnu-as -m68020 -o "$out/$name.o" "$s"
+    m68k-linux-gnu-objcopy -O binary -j .text "$out/$name.o" "$out/$name.bin"
+    # the hunk file has no relocations: the code must not use any absolute address
+    if m68k-linux-gnu-objdump -r "$out/$name.o" | grep -q R_68K; then echo "$name.s needs relocations"; exit 1; fi
+    n=$(($(wc -c < "$out/$name.bin") / 4))
+    [ $kind = amiga ] || [ $((n * 4 + 36)) -le 4096 ] || { echo "$name.s is too big"; exit 1; }
+    {
+        # header: one hunk, its size; then the code; then the end mark
+        for v in 0x3f3 0 1 0 0 $n 0x3e9 $n; do long $v; done
+        cat "$out/$name.bin"
+        long 0x3f2
+    } > "$out/$name.hunk"
+    [ $kind = amiga ] || truncate -s 4096 "$out/$name.hunk"
+    rm "$out/$name.o" "$out/$name.bin"
+    [ $kind = kit ] || mv "$out/$name.hunk" "$out/$name"
+    [ $kind = kit ] && echo "$out/$name.hunk: $((n * 4)) bytes of code" || echo "$out/$name: $((n * 4)) bytes of code"
+done
