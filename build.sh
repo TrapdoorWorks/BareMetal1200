@@ -1,0 +1,15 @@
+#!/bin/sh
+# Build Emu68 for the H6. Meant for the GitHub build (or a throwaway checkout): it applies h6/emu68.patch to the Emu68
+# submodule and copies the H6 files into it.   usage: ./build.sh [output folder]
+# Needs: cmake ninja device-tree-compiler xxd, gcc-15 and g++-15 for aarch64-linux-gnu and powerpc-linux-gnu.
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath -m "${1:-$here/out}")
+src=$here/Emu68
+git -C "$src" apply --reverse --check ../h6/emu68.patch 2>/dev/null || git -C "$src" apply ../h6/emu68.patch
+mkdir -p "$src/src/h6" && cp "$here"/h6/*.c "$src/src/h6/"
+cmake -G Ninja -S "$src" -B "$out/build" -DCMAKE_BUILD_TYPE=Release -DTARGET=h6 \
+  -DCMAKE_TOOLCHAIN_FILE="$src/toolchains/aarch64-linux-gnu.cmake"
+cmake --build "$out/build"
+gzip -dc "$out/build/Emu68.img.gz" > "$out/Emu68.img"
+ls -l "$out/Emu68.img"

@@ -1,0 +1,3 @@
+[submodule "Emu68"]
+	path = Emu68
+	url = https://github.com/michalsc/Emu68.git

@@ -2,7 +2,7 @@
 
 An Amiga on THE A1200 with no operating system underneath.
 
-**Status: just started. There is no code here yet, and nothing to install.**
+**Status: just started. Step 1 is being tried: nothing here has run on a machine, and there is nothing to install.**
 
 ## The idea
 
@@ -32,6 +32,11 @@ the same kind of processor cores (Cortex-A53).
 5. The AGA chips, sound and the rest.
 
 Each step has to work before the next is worth starting.
+
+## Building
+
+The GitHub build makes `emu68-h6-fel`: Emu68 for the H6, the boot loader and device tree from a trapdoor-linux release,
+`sunxi-fel` and `start.cmd`. `h6/` holds the port: two files and a patch to the Emu68 submodule.
 
 ## The hardware
 
