@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * The two 8520 CIAs: timers A and B, their interrupts, the time-of-day counters and the two ports. CIA-A is on the odd
- * bytes of 0xBFE001, CIA-B on the even bytes of 0xBFD000, a register every 256 bytes. No keyboard or buttons yet: the
- * port inputs say that nothing is pressed. The floppy drive's lines are passed to and from the chip core (chip_h6.c).
+ * bytes of 0xBFE001, CIA-B on the even bytes of 0xBFD000, a register every 256 bytes. Key codes arrive in CIA-A's serial
+ * register (keys_h6.c). The floppy drive's lines are passed to and from the chip core (chip_h6.c).
  */
 
 #include <stdint.h>
@@ -20,7 +20,9 @@
 #define ICR_TA      0x01
 #define ICR_TB      0x02
 #define ICR_ALARM   0x04
+#define ICR_SP      0x08
 #define ICR_FLAG    0x10
+#define CRA_SPMODE  0x40        /* the serial line is an output */
 
 struct timer {
     uint16_t count, latch;
@@ -38,6 +40,7 @@ struct cia {
 static struct cia cia[2];
 static uint32_t e_rest;         /* colour clocks not yet an E clock */
 static uint32_t line_rest;      /* colour clocks not yet a line */
+static int key_taken;           /* the Amiga has acknowledged the last key code */
 
 void cia_reset(void)
 {
@@ -203,7 +206,12 @@ static void write_register(struct cia *c, int reg, uint8_t value)
         else
             c->imask &= ~value;
         break;
-    case 0xe: control(&c->a, value); break;
+    case 0xe:
+        /* a key code is acknowledged by driving the serial line for a moment, then letting go */
+        if (c == &cia[0] && (c->a.cr & CRA_SPMODE) && !(value & CRA_SPMODE))
+            key_taken = 1;
+        control(&c->a, value);
+        break;
     case 0xf: control(&c->b, value); break;
     }
 }
@@ -238,6 +246,19 @@ uint8_t cia_drive_control(void)
 void cia_drive_status(uint8_t pins)
 {
     cia[0].pins = pins;
+}
+
+/* the keyboard sends the code turned one bit to the left, and every bit inverted */
+void cia_key_send(uint8_t code)
+{
+    cia[0].sdr = (uint8_t)~((code << 1) | (code >> 7));
+    cia[0].icr |= ICR_SP;
+    key_taken = 0;
+}
+
+int cia_key_taken(void)
+{
+    return key_taken;
 }
 
 void cia_drive_index(void)

@@ -16,6 +16,7 @@
 #include "chip_h6.h"
 #include "cia_h6.h"
 #include "usb_h6.h"
+#include "keys_h6.h"
 #include "M68k.h"
 #include "support.h"
 
@@ -65,12 +66,6 @@ void usb_h6_mouse(int buttons, int dx, int dy)
     mouse_x += dx;
     mouse_y += dy;
     mouse_buttons = buttons;
-}
-
-/* the built-in keyboard is read, but not yet passed to the Amiga */
-void usb_h6_keyboard(const uint8_t report[8])
-{
-    (void)report;
 }
 
 /* the registers the core leaves to the machine around it */
@@ -168,6 +163,7 @@ void h6_chip_tick(void)
         return;
     usb_h6_poll();
     catch_up();
+    h6_keys_tick();
     interrupts();
 }
 
