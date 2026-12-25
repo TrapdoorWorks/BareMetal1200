@@ -88,10 +88,20 @@ index 704f194..a5421c3 100644
                  update_needed = 1;
                  mmu_ploc = addr + size;
 diff --git a/src/aarch64/start.c b/src/aarch64/start.c
-index b42b7a2..859d89d 100644
+index b42b7a2..069e003 100644
 --- a/src/aarch64/start.c
 +++ b/src/aarch64/start.c
-@@ -1213,6 +1213,11 @@ void boot(void *dtree)
+@@ -317,6 +317,9 @@ void print_build_id()
+ 
+ 
+ void M68K_StartEmu(void *addr, void *fdt);
++#ifdef THEA_H6
++#include "../h6/chip_h6.h"
++#endif
+ void __vectors_start(void);
+ int limit_2g = 0;
+ 
+@@ -1213,6 +1216,11 @@ void boot(void *dtree)
  
      intc_global_init();
  
@@ -103,7 +113,7 @@ index b42b7a2..859d89d 100644
      while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
      kprintf("[BOOT] Waking up CPU 1\n");
      temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
-@@ -1248,6 +1253,7 @@ void boot(void *dtree)
+@@ -1248,6 +1256,7 @@ void boot(void *dtree)
      while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
  
      __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
@@ -111,7 +121,52 @@ index b42b7a2..859d89d 100644
  
      __asm__ volatile("msr VBAR_EL1, %0"::"r"((uintptr_t)&__vectors_start));
      kprintf("[BOOT] VBAR set to %p\n", (uintptr_t)&__vectors_start);
-@@ -1877,6 +1883,12 @@ __asm__ volatile(
+@@ -1306,6 +1315,12 @@ void boot(void *dtree)
+                     ptr = LoadELFFile(image_start, (void*)top_of_ram);
+                 }
+             }
++#ifdef THEA_H6
++            else if (h6_rom_install(image_start, initramfs_size))
++            {
++                ptr = (void *)0xf80000;
++            }
++#endif
+ 
+             /* Fixup local device tree to exclude memory regions which souldn't be there */
+             e = dt_find_node("/memory");
+@@ -1743,6 +1758,21 @@ void M68K_StartEmu(void *addr, void *fdt)
+     __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
+     __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
+ #else
++#ifdef THEA_H6
++    if ((uintptr_t)addr == 0xf80000)
++    {
++        /* a ROM starts as the CPU does after a reset: stack pointer and program counter from its first two words */
++        __m68k.ISP.u32 = BE32(*(volatile uint32_t *)0xf80000);
++        __m68k.PC = BE32(*(volatile uint32_t *)0xf80004);
++        __m68k.SR = BE16(SR_S | SR_IPL);
++        __m68k.JIT_CACHE_TOTAL = tlsf_get_total_size(jit_tlsf);
++        __m68k.JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
++        __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
++        __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
++    }
++    else
++    {
++#endif
+     __m68k.D[0].u32 = BE32((uint32_t)pitch);
+     __m68k.D[1].u32 = BE32((uint32_t)fb_width);
+     __m68k.D[2].u32 = BE32((uint32_t)fb_height);
+@@ -1760,6 +1790,9 @@ void M68K_StartEmu(void *addr, void *fdt)
+     __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
+     __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
+     *(uint32_t *)(intptr_t)(BE32(__m68k.ISP.u32)) = 0;
++#ifdef THEA_H6
++    }
++#endif
+ #endif
+ 
+     of_node_t *node = NULL;
+@@ -1877,6 +1910,12 @@ __asm__ volatile(
      /* Save the context to CTX_POINTER_ASM, it will be fetched in main loop */
      __asm__ volatile("mov "CTX_POINTER_ASM", %0"::"r"(&__m68k));
  

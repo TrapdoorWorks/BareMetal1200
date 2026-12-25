@@ -3,7 +3,7 @@
  *
  * The two 8520 CIAs: timers A and B, their interrupts, the time-of-day counters and the two ports. CIA-A is on the odd
  * bytes of 0xBFE001, CIA-B on the even bytes of 0xBFD000, a register every 256 bytes. No keyboard, floppy or buttons
- * yet: the port inputs read high, which means nothing connected and nothing pressed.
+ * yet: the port inputs say that nothing is pressed and that the floppy drive is empty.
  */
 
 #include <stdint.h>
@@ -28,6 +28,7 @@ struct timer {
 
 struct cia {
     uint8_t pra, prb, ddra, ddrb, sdr, icr, imask;
+    uint8_t pins;               /* what port A reads where it is an input */
     struct timer a, b;
     uint32_t tod, alarm, tod_latch;
     uint8_t tod_latched, tod_stopped;
@@ -43,7 +44,10 @@ void cia_reset(void)
         cia[i] = (struct cia){ 0 };
         cia[i].a.count = cia[i].a.latch = 0xffff;
         cia[i].b.count = cia[i].b.latch = 0xffff;
+        cia[i].pins = 0xff;
     }
+    /* CIA-A: no disk in the drive (CHNG low), head at track 0 (TK0 low) */
+    cia[0].pins = 0xeb;
     e_rest = line_rest = 0;
 }
 
@@ -111,7 +115,7 @@ void cia_run(uint32_t cck, uint32_t frames)
 static uint8_t read_register(struct cia *c, int reg)
 {
     switch (reg) {
-    case 0x0: return (c->pra & c->ddra) | (0xff & ~c->ddra);
+    case 0x0: return (c->pra & c->ddra) | (c->pins & ~c->ddra);
     case 0x1: return (c->prb & c->ddrb) | (0xff & ~c->ddrb);
     case 0x2: return c->ddra;
     case 0x3: return c->ddrb;

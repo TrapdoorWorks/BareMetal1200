@@ -8,6 +8,9 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far);
 int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far);
 void h6_chip_tick(void);
 
+/* start_h6.c: take a Kickstart-like ROM image and map it at 0xF80000; 0 if it is not one */
+int h6_rom_install(const void *image, uint32_t size);
+
 /* irq_h6.c */
 void h6_irq_init(uintptr_t distributor, uintptr_t cpu_interface);
 void h6_irq_start(void);

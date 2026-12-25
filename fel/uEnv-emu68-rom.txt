@@ -1,0 +1,7 @@
+#=uEnv
+stderr=serial,vidconsole
+stdin=serial
+stdout=serial,vidconsole
+fdt_high=0xffffffffffffffff
+initrd_high=0xffffffffffffffff
+bootcmd=fdt addr 0x4fa00000; fdt resize 4096; booti 0x44000000 0x48000000:80000 0x4fa00000

@@ -137,9 +137,10 @@ void h6_chip_tick(void)
     interrupts();
 }
 
+/* the CIAs answer all over their 64 KB */
 static int cia_address(uint64_t far)
 {
-    return aga && far >= 0x00bfd000 && far <= 0x00bfefff;
+    return aga && far >= 0x00bf0000 && far <= 0x00bfffff;
 }
 
 static int chip_address(uint64_t *far)
@@ -147,14 +148,25 @@ static int chip_address(uint64_t *far)
     /* one wrap around the address space, as Emu68 allows elsewhere */
     if ((*far >> 32) == 1 || (*far >> 32) == 0xffffffff)
         *far &= 0xffffffff;
-    return aga && *far >= 0x00dff000 && *far <= 0x00dff1ff;
+    /* With no memory at 0xC00000 the chip registers show through there, which is how Kickstart finds that out. Between
+     * lie the IDE port and the clock, which are not here. */
+    return aga && ((*far >= 0x00c00000 && *far < 0x00da0000) || (*far >= 0x00df0000 && *far < 0x00e00000));
+}
+
+/*
+ * Places with nothing there: all of the 68000's addresses below the H6's memory and above it. Kickstart looks around;
+ * without this, Emu68 would pass what it writes on to the H6's own registers.
+ */
+static int nothing_there(uint64_t far)
+{
+    return aga && (far < 0x40000000 || (far >= 0x80000000 && far <= 0xffffffff && far != 0xdeadbeef));
 }
 
 int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
     if (!chip_address(&far)) {
         if (!cia_address(far))
-            return 0;
+            return nothing_there(far);      /* and the ROM: writes are dropped */
         catch_up();
         /* byte by byte, the first one highest */
         for (int i = 0; i < size && i < 8; i++)
@@ -187,8 +199,14 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
 {
     if (!chip_address(&far)) {
-        if (!cia_address(far))
-            return 0;
+        if (!cia_address(far)) {
+            if (!nothing_there(far))
+                return 0;
+            *value = size >= 8 ? ~0ULL : (1ULL << (8 * size)) - 1;
+            if (size == 16)
+                *value2 = ~0ULL;
+            return 1;
+        }
         catch_up();
         uint64_t v = 0;
         for (int i = 0; i < size && i < 8; i++)

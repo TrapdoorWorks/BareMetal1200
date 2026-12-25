@@ -27,3 +27,10 @@ for s in "$here"/*.s "$here"/amiga/*.s; do
     [ $kind = kit ] || mv "$out/$name.hunk" "$out/$name"
     [ $kind = kit ] && echo "$out/$name.hunk: $((n * 4)) bytes of code" || echo "$out/$name: $((n * 4)) bytes of code"
 done
+# the stand-in ROM, for testing how a Kickstart is started: the code, then zeroes up to 256 KB
+m68k-linux-gnu-as -m68020 -o "$out/testrom.o" "$here/rom/testrom.s"
+m68k-linux-gnu-objcopy -O binary -j .text "$out/testrom.o" "$out/testrom.rom"
+if m68k-linux-gnu-objdump -r "$out/testrom.o" | grep -q R_68K; then echo "testrom.s needs relocations"; exit 1; fi
+truncate -s 262144 "$out/testrom.rom"
+rm "$out/testrom.o"
+echo "$out/testrom.rom"

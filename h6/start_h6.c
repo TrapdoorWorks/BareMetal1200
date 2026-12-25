@@ -40,6 +40,10 @@ static void map_device(uintptr_t addr)
 
 static uintptr_t screen_addr;
 static uintptr_t chip_phys;
+static uintptr_t rom_phys;
+
+#define ROM_ADDR        0x00f80000UL
+#define ROM_SIZE        0x00080000UL
 
 /*
  * The boot loader put the picture near the top of memory, where Emu68 puts its MMU tables, JIT cache and itself.
@@ -61,7 +65,10 @@ uintptr_t h6_memory_size(uintptr_t base, uintptr_t size)
 
     /* below the picture, the Amiga's chip memory */
     chip_phys = base + ((addr - base) & ~0x1fffffUL) - H6_CHIP_SIZE;
-    return chip_phys - base;
+
+    /* and below that, a place for a ROM */
+    rom_phys = chip_phys - 0x200000;
+    return rom_phys - base;
 }
 
 static void find_screen(void)
@@ -99,10 +106,11 @@ void platform_post_init()
     if (!chip_phys)
         return;
 
+    /* Emu68 leaves the low 16 MB mapped straight through to the H6. Above the chip memory, everything must fault:
+     * h6_chip_*() then answers for the chips, and for the places where an A1200 has nothing */
+    mmu_unmap(H6_CHIP_SIZE, 0x01000000 - H6_CHIP_SIZE);
+
     mmu_map(chip_phys, 0, H6_CHIP_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
-    /* Emu68 leaves the low 16 MB mapped straight through: the chip registers must fault, to reach h6_chip_*() */
-    mmu_unmap(0x00dff000, 0x1000);
-    mmu_unmap(0x00bfd000, 0x2000);      /* the CIAs */
     h6_chip_init(chip_phys, framebuffer);
 
     /* the interrupt controller: on the H6, or on QEMU's virt machine, where this is tested */
@@ -112,4 +120,26 @@ void platform_post_init()
     map_device(gicd);
     map_device(gicc);
     h6_irq_init(gicd, gicc);
+}
+
+/*
+ * A ROM image starts with 0x1111 or 0x1114 (256 or 512 KB) and a jump; the first long word is also the first stack
+ * pointer and the second the first program counter. A 256 KB one is seen twice.
+ */
+int h6_rom_install(const void *image, uint32_t size)
+{
+    const uint8_t *p = image;
+
+    if (!rom_phys || (size != ROM_SIZE && size != ROM_SIZE / 2))
+        return 0;
+    if (p[0] != 0x11 || (p[1] != 0x11 && p[1] != 0x14) || p[2] != 0x4e || p[3] != 0xf9)
+        return 0;
+
+    uint8_t *rom = (uint8_t *)(0xffffff9000000000UL + rom_phys);
+    for (uint32_t i = 0; i < ROM_SIZE; i++)
+        rom[i] = p[i % size];
+
+    mmu_map(rom_phys, ROM_ADDR, ROM_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
+    kprintf("[H6] %d KB ROM at 0xF80000\n", (int)(size >> 10));
+    return 1;
 }

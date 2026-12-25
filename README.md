@@ -21,7 +21,7 @@ the same kind of processor cores (Cortex-A53).
 | Sound over HDMI | not started |
 | The built-in keyboard | not started; it is a USB device behind the xHCI controller |
 | Mice, gamepads, USB sticks | not started |
-| AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; no keyboard, floppy or Kickstart yet |
+| AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; no keyboard or floppy yet |
 
 ## Steps
 
@@ -43,6 +43,10 @@ The kit then runs `bars.hunk`, colour bars and a moving square (`m68k/`), also s
 `start.cmd chips` runs a test that draws through the chip registers: colour bars in bitplanes, stripes from the copper and a
 square moved by the blitter. `start.cmd irq` runs one where the 68000 sleeps and three squares move, each from its own
 interrupt (vertical blank, CIA-A, CIA-B). Neither has been tried on a machine.
+
+`start.cmd rom c:\path\to\kick.rom` boots a ROM image of your own (256 or 512 KB, not encrypted). Only the stand-in
+ROM here (`testrom.rom`, from `m68k/rom/`) has been run, in QEMU: no real Kickstart yet. Kickstart ROMs are licensed
+software and are not part of this repository.
 
 ## HDMI
 
