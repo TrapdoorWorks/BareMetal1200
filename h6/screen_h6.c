@@ -11,6 +11,7 @@
 extern const uint32_t topaz8_charloc[];
 extern const uint8_t topaz8_chardata[];
 
+#define SCREEN_TEXT 0           /* 1 to see the messages and the speed line on the TV; the serial port has them anyway */
 #define FONT_MODULO 192         /* bytes from one row of a glyph to the next */
 #define COLS        76
 #define ROWS        42
@@ -69,9 +70,9 @@ void screen_putc(char chr)
 {
     uint8_t c = (uint8_t)chr;
 
-    if (!fb)
+    if (!fb || !SCREEN_TEXT)
         return;
-    if (escape)                 /* skip terminal control sequences: ESC [ ... letter */
+    if (escape)                /* skip terminal control sequences: ESC [ ... letter */
     {
         if (c >= '@' && c != '[')
             escape = 0;

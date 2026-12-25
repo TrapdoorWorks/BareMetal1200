@@ -11,7 +11,7 @@
 #define SPLASH_H        720
 #define SPLASH_CX       605             /* the point dived into: the hole of the first O of DOOR */
 #define SPLASH_CY       225
-#define SPLASH_STILL_MS 2000            /* a TV takes a moment to show a picture that has just been switched on */
+#define SPLASH_HOLD_MS  7000            /* from HDMI on to the dive: a TV can take five seconds to show anything */
 #define SPLASH_DIVE_MS  3500
 #define SPLASH_END      4096            /* the end of the dive, as splash_frame() counts it */
 

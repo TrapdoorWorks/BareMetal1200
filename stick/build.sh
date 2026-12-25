@@ -39,6 +39,7 @@ stick = ('if thea_nand wait; then setenv thea_loader 1; setenv thea_dev; '
          'if load usb ${thea_n} 0x43200000 baremetal/boot.txt; then setenv thea_dev ${thea_n}; fi; fi; done; '
          'if test -n "${thea_dev}"; then env import -t 0x43200000 ${filesize} thea_stick; '
          'setenv fdt_high 0xffffffffffffffff; setenv initrd_high 0xffffffffffffffff; '
+         'if test "${thea_taps}" = 2; then thea_screen on; fi; '
          'setenv thea_reload; run thea_stick; setenv fdt_high; setenv initrd_high; '
          'if test -n "${thea_reload}"; then thea_nand load 64; fi; fi; usb stop; fi; ')
 assert start.count('if thea_nand load 64; ') == 1

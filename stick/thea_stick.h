@@ -16,54 +16,78 @@
 
 #include "thea_splash.h"
 
-/* the picture, its zoom through the door, and black to start from */
-static void stick_splash(struct udevice *dev)
+static unsigned int *stick_pix;         /* the splash, while it is up */
+static ulong stick_on_at;               /* when HDMI was switched on */
+
+/* switch HDMI on, which stays off on the way to Linux, and put the picture up; the hard drive light says it did */
+static int stick_screen_on(struct udevice **dev)
 {
-	struct video_priv *priv = dev_get_uclass_priv(dev);
+	struct video_priv *priv;
 	unsigned long len = sizeof(splash_gz);
-	unsigned int *pix;
-	ulong start;
-	unsigned int t;
-
-	pix = malloc(SPLASH_W * SPLASH_H * 4);
-	if (!pix || priv->xsize != SPLASH_W || priv->ysize != SPLASH_H ||
-	    gunzip(pix, SPLASH_W * SPLASH_H * 4, (unsigned char *)splash_gz, &len)) {
-		printf("THEA: no splash\n");
-		free(pix);
-		return;
-	}
-	splash_frame(priv->fb, pix, 0);
-	video_sync(dev, true);
-	mdelay(SPLASH_STILL_MS);
-	start = get_timer(0);
-	do {
-		ulong ms = get_timer(start);
-
-		t = ms >= SPLASH_DIVE_MS ? SPLASH_END : ms * SPLASH_END / SPLASH_DIVE_MS;
-		splash_frame(priv->fb, pix, t);
-		video_sync(dev, true);
-	} while (t < SPLASH_END);
-	free(pix);
-}
-
-/* `thea_screen`: HDMI stays off on the way to Linux; this switches it on. The hard drive light says that it did. */
-static int do_thea_screen(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
-{
-	struct udevice *dev;
-	int ret;
+	int ret, first = !env_get("thea_screen");
 
 	env_set("thea_screen", "1");
-	ret = uclass_first_device_err(UCLASS_VIDEO, &dev);
+	ret = uclass_first_device_err(UCLASS_VIDEO, dev);
 	if (ret) {
 		printf("THEA: no picture (%d)\n", ret);
 		return CMD_RET_FAILURE;
 	}
 	led_set(PL_HDD, 1);
-	stick_splash(dev);
+	if (!first)
+		return 0;
+	stick_on_at = get_timer(0);
+	priv = dev_get_uclass_priv(*dev);
+	stick_pix = malloc(SPLASH_W * SPLASH_H * 4);
+	if (!stick_pix || priv->xsize != SPLASH_W || priv->ysize != SPLASH_H ||
+	    gunzip(stick_pix, SPLASH_W * SPLASH_H * 4, (unsigned char *)splash_gz, &len)) {
+		printf("THEA: no splash\n");
+		free(stick_pix);
+		stick_pix = NULL;
+		return 0;
+	}
+	splash_frame(priv->fb, stick_pix, 0);
+	video_sync(*dev, true);
 	return 0;
 }
 
-U_BOOT_CMD(thea_screen, 1, 0, do_thea_screen, "switch the HDMI picture on", "");
+/* the zoom through the door, once the TV has had time to show the picture; it ends black */
+static void stick_dive(struct udevice *dev)
+{
+	struct video_priv *priv = dev_get_uclass_priv(dev);
+	ulong start;
+	unsigned int t;
+
+	if (!stick_pix)
+		return;
+	while (get_timer(stick_on_at) < SPLASH_HOLD_MS)
+		mdelay(10);
+	start = get_timer(0);
+	do {
+		ulong ms = get_timer(start);
+
+		t = ms >= SPLASH_DIVE_MS ? SPLASH_END : ms * SPLASH_END / SPLASH_DIVE_MS;
+		splash_frame(priv->fb, stick_pix, t);
+		video_sync(dev, true);
+	} while (t < SPLASH_END);
+	free(stick_pix);
+	stick_pix = NULL;
+}
+
+/*
+ * `thea_screen on` puts the splash up, and the boot loader does that itself on a double tap, so that the TV wakes while
+ * the stick is read. `thea_screen`, for the stick's script when everything is loaded, dives into it.
+ */
+static int do_thea_screen(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	struct udevice *dev;
+	int ret = stick_screen_on(&dev);
+
+	if (!ret && argc < 2)
+		stick_dive(dev);
+	return ret;
+}
+
+U_BOOT_CMD(thea_screen, 2, 0, do_thea_screen, "switch the HDMI picture on", "[on]");
 
 /*
  * Taps of the power button: one starts Linux, two are for the stick's script to act on (thea_taps). Presses more than
