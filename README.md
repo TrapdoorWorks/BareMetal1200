@@ -19,9 +19,9 @@ the same kind of processor cores (Cortex-A53).
 | Emu68 on the H6 | runs on one core and runs a small 68000 program (`h6/`) |
 | Picture over HDMI | a fixed 720p picture, set up by the boot loader (`hdmi/`) |
 | Sound over HDMI | not started |
-| Mouse and keyboard | our own USB driver (`h6/usb_h6.c`, tested in QEMU by `usbtest/run.sh`); the mouse works on a machine, 2026-12-24; the keyboard is read but not yet passed to the Amiga |
+| Mouse and keyboard | our own USB driver (`h6/usb_h6.c`, tested in QEMU by `usbtest/run.sh`); mouse and keyboard work on a machine, 2026-12-24 |
 | Mice, gamepads, USB sticks | not started |
-| AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; a floppy drive that reads a disk image; a USB mouse; no keyboard yet |
+| AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; a floppy drive that reads a disk image; a USB mouse and keyboard |
 
 ## Steps
 
