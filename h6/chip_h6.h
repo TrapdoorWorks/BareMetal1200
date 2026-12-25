@@ -7,8 +7,10 @@ void h6_chip_init(uint64_t phys, void *screen);
 int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far);
 int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far);
 void h6_chip_tick(void);
+void h6_disk_insert(const void *adf, uint32_t size);
 
-/* start_h6.c: take a Kickstart-like ROM image and map it at 0xF80000; 0 if it is not one */
+/* start_h6.c: take a Kickstart-like ROM image and map it at 0xF80000; 0 if it is not one. 512 KB of ROM may be followed by a disk
+ * image for DF0 */
 int h6_rom_install(const void *image, uint32_t size);
 
 /* irq_h6.c */

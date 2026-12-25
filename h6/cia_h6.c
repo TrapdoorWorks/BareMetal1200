@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * The two 8520 CIAs: timers A and B, their interrupts, the time-of-day counters and the two ports. CIA-A is on the odd
- * bytes of 0xBFE001, CIA-B on the even bytes of 0xBFD000, a register every 256 bytes. No keyboard, floppy or buttons
- * yet: the port inputs say that nothing is pressed and that the floppy drive is empty.
+ * bytes of 0xBFE001, CIA-B on the even bytes of 0xBFD000, a register every 256 bytes. No keyboard or buttons yet: the
+ * port inputs say that nothing is pressed. The floppy drive's lines are passed to and from the chip core (chip_h6.c).
  */
 
 #include <stdint.h>
@@ -20,6 +20,7 @@
 #define ICR_TA      0x01
 #define ICR_TB      0x02
 #define ICR_ALARM   0x04
+#define ICR_FLAG    0x10
 
 struct timer {
     uint16_t count, latch;
@@ -227,6 +228,21 @@ void cia_write(uint32_t addr, uint8_t value)
         write_register(&cia[0], reg, value);
     if (!(addr & 1) && !(addr & 0x2000))
         write_register(&cia[1], reg, value);
+}
+
+uint8_t cia_drive_control(void)
+{
+    return (cia[1].prb & cia[1].ddrb) | (0xff & ~cia[1].ddrb);
+}
+
+void cia_drive_status(uint8_t pins)
+{
+    cia[0].pins = pins;
+}
+
+void cia_drive_index(void)
+{
+    cia[1].icr |= ICR_FLAG;
 }
 
 int cia_irq(void)

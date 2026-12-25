@@ -34,3 +34,23 @@ if m68k-linux-gnu-objdump -r "$out/testrom.o" | grep -q R_68K; then echo "testro
 truncate -s 262144 "$out/testrom.rom"
 rm "$out/testrom.o"
 echo "$out/testrom.rom"
+# the test disk: a boot block with its checksum, "THEA" in the middle of the disk, zeroes everywhere else
+m68k-linux-gnu-as -m68020 -o "$out/testboot.o" "$here/disk/testboot.s"
+m68k-linux-gnu-objcopy -O binary -j .text "$out/testboot.o" "$out/testboot.bin"
+if m68k-linux-gnu-objdump -r "$out/testboot.o" | grep -q R_68K; then echo "testboot.s needs relocations"; exit 1; fi
+[ "$(wc -c < "$out/testboot.bin")" -le 1024 ] || { echo "testboot.s is too big"; exit 1; }
+truncate -s 1024 "$out/testboot.bin"
+# the checksum: all 256 long words added, each carry added back in, then inverted
+sum=0
+set -- $(od -An -v -tu1 "$out/testboot.bin")
+while [ $# -ge 4 ]; do
+    sum=$((sum + ($1 << 24) + ($2 << 16) + ($3 << 8) + $4))
+    [ $sum -le 4294967295 ] || sum=$((sum - 4294967295))
+    shift 4
+done
+{ head -c 4 "$out/testboot.bin"; long $((4294967295 - sum)); tail -c +9 "$out/testboot.bin"; } > "$out/testdisk.adf"
+truncate -s 450560 "$out/testdisk.adf"
+printf 'THEA' >> "$out/testdisk.adf"
+truncate -s 901120 "$out/testdisk.adf"
+rm "$out/testboot.o" "$out/testboot.bin"
+echo "$out/testdisk.adf"

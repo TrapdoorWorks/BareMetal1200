@@ -44,6 +44,7 @@ static uintptr_t rom_phys;
 
 #define ROM_ADDR        0x00f80000UL
 #define ROM_SIZE        0x00080000UL
+#define ADF_SIZE        901120          /* a double density disk */
 
 /*
  * The boot loader put the picture near the top of memory, where Emu68 puts its MMU tables, JIT cache and itself.
@@ -130,6 +131,12 @@ int h6_rom_install(const void *image, uint32_t size)
 {
     const uint8_t *p = image;
 
+    uint32_t adf = 0;
+
+    if (size == ROM_SIZE + ADF_SIZE) {
+        adf = ADF_SIZE;
+        size = ROM_SIZE;
+    }
     if (!rom_phys || (size != ROM_SIZE && size != ROM_SIZE / 2))
         return 0;
     if (p[0] != 0x11 || (p[1] != 0x11 && p[1] != 0x14) || p[2] != 0x4e || p[3] != 0xf9)
@@ -141,5 +148,7 @@ int h6_rom_install(const void *image, uint32_t size)
 
     mmu_map(rom_phys, ROM_ADDR, ROM_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
     kprintf("[H6] %d KB ROM at 0xF80000\n", (int)(size >> 10));
+    if (adf)
+        h6_disk_insert(p + ROM_SIZE, adf);
     return 1;
 }

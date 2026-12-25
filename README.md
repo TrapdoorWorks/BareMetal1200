@@ -21,7 +21,7 @@ the same kind of processor cores (Cortex-A53).
 | Sound over HDMI | not started |
 | The built-in keyboard | not started; it is a USB device behind the xHCI controller |
 | Mice, gamepads, USB sticks | not started |
-| AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; no keyboard or floppy yet |
+| AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; a floppy drive that reads a disk image; no keyboard or mouse yet |
 
 ## Steps
 
@@ -46,7 +46,8 @@ interrupt (vertical blank, CIA-A, CIA-B). Neither has been tried on a machine.
 
 `start.cmd rom c:\path\to\kick.rom` boots a ROM image of your own (256 or 512 KB, not encrypted). Kickstart 3.1 (40.068,
 A1200) reaches its insert-disk screen, in QEMU and on a machine. The stand-in ROM here (`testrom.rom`, from
-`m68k/rom/`) checks, in QEMU, the places a Kickstart looks at. Kickstart ROMs are licensed
+`m68k/rom/`) checks, in QEMU, the places a Kickstart looks at. `start.cmd rom kick.rom disk.adf` also puts an 880 KB disk image in DF0, write protected. `testdisk.adf` (from
+`m68k/disk/`) is a boot disk of our own for testing it. Kickstart ROMs are licensed
 software and are not part of this repository.
 
 ## HDMI

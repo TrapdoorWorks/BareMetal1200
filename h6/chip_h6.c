@@ -138,6 +138,20 @@ void h6_chip_tick(void)
 }
 
 /* the CIAs answer all over their 64 KB */
+/* what CIA-A hears from the drive; with none selected: no disk, head at track 0 */
+static void drive_status(void)
+{
+    uint8_t bits;
+    cia_drive_status(aga_disk_cia_pra(aga, &bits) ? (0xc3 | (bits & 0x3c)) : 0xeb);
+}
+
+static void disk_index(void *user, int drive)
+{
+    (void)user;
+    (void)drive;
+    cia_drive_index();
+}
+
 static int cia_address(uint64_t far)
 {
     return aga && far >= 0x00bf0000 && far <= 0x00bfffff;
@@ -169,8 +183,10 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
             return nothing_there(far);      /* and the ROM: writes are dropped */
         catch_up();
         /* byte by byte, the first one highest */
-        for (int i = 0; i < size && i < 8; i++)
+        for (int i = 0; i < size && i < 8; i++) {
             cia_write(far + i, value >> (8 * (size - 1 - i)));
+            aga_disk_cia_prb(aga, cia_drive_control());
+        }
         interrupts();
         return 1;
     }
@@ -208,6 +224,7 @@ int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
             return 1;
         }
         catch_up();
+        drive_status();
         uint64_t v = 0;
         for (int i = 0; i < size && i < 8; i++)
             v = v << 8 | cia_read(far + i);
@@ -251,11 +268,22 @@ void h6_chip_init(uint64_t phys, void *screen)
         kprintf("[H6] no memory for the chip core\n");
         return;
     }
-    aga_hooks_t hooks = { .frame_done = frame_done, .ipl_changed = ipl_changed };
+    aga_hooks_t hooks = { .frame_done = frame_done, .ipl_changed = ipl_changed, .disk_index = disk_index };
     aga_set_hooks(aga, &hooks);
 
     cia_reset();
     tv = screen;
     last = counter();
     kprintf("[H6] chip registers connected, %d KB of chip memory\n", (int)(H6_CHIP_SIZE >> 10));
+}
+
+/* an ADF image for DF0, write protected: the core keeps its own copy */
+void h6_disk_insert(const void *adf, uint32_t size)
+{
+    if (!aga)
+        return;
+    if (aga_disk_insert(aga, 0, adf, size, 1) == 0)
+        kprintf("[H6] disk image in DF0\n");
+    else
+        kprintf("[H6] that is not a disk image\n");
 }

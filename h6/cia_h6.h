@@ -9,3 +9,8 @@ void cia_run(uint32_t cck, uint32_t frames);
 uint8_t cia_read(uint32_t addr);
 void cia_write(uint32_t addr, uint8_t value);
 int cia_irq(void);
+
+/* what the floppy drive is wired to: CIA-B port B drives it, CIA-A port A hears from it, its index pulse goes to CIA-B */
+uint8_t cia_drive_control(void);
+void cia_drive_status(uint8_t pins);
+void cia_drive_index(void);
