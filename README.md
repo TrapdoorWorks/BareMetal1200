@@ -18,7 +18,7 @@ the same kind of processor cores (Cortex-A53).
 | Starting our own code on the machine | done in [trapdoor-linux](https://github.com/TrapdoorWorks/trapdoor-linux): boot chain, FEL loading, backup and restore |
 | Emu68 on the H6 | runs the 68000 on one core and the chips on a second (`h6/`); seen on a machine |
 | Picture over HDMI | a fixed 720p picture, set up by the boot loader (`hdmi/`) |
-| Sound over HDMI | written (`h6/audio_h6.c`): Paula at 48 kHz, two short notes at the start; not yet heard on a machine |
+| Sound over HDMI | works on the machine (`h6/audio_h6.c`): Paula at 48 kHz, two short notes at the start |
 | Mouse and keyboard | our own USB driver (`h6/usb_h6.c`, tested in QEMU by `usbtest/run.sh`); mouse and keyboard work on a machine, 2026-12-24 |
 | Mice, gamepads, USB sticks | not started |
 | AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; a floppy drive that reads a disk image; a USB mouse and keyboard |

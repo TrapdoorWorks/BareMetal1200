@@ -11,7 +11,6 @@
 
 #include "aga/chipset.h"
 #include "audio_h6.h"
-#include "screen_h6.h"
 #include "support.h"
 
 #define CCU             0x03001000UL
@@ -26,7 +25,6 @@
 #define MOST            3072                /* more than this waiting is sound falling behind: new samples are dropped */
 #define LEAST           256
 #define CHIME           (RATE / 4)
-#define READOUT         1                   /* 1: the hardware's state around the picture, until sound works */
 
 static volatile uint16_t *ring;             /* uncached; little-endian, as the DMA reads it */
 static uintptr_t ring_at;
@@ -200,37 +198,6 @@ static int16_t chime_sample(uint32_t i)
     return (i % period) < period / 2 ? 3000 : -3000;
 }
 
-/* every two seconds, above and below the picture: whether the clocks, the DMA, I2S and HDMI are doing their part */
-static uint32_t heard;              /* the loudest sample since the last readout */
-
-static void readout(void)
-{
-    static uint64_t since;
-    uint64_t now, hz;
-
-    __asm__ volatile("mrs %0, CNTVCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(now), "=r"(hz));
-    if (now - since < 2 * hz)
-        return;
-    since = now;
-
-    screen_text = 1;
-    screen_row(0);
-    kprintf("PLL %08x CLK %08x %08x %08x %08x", rd32le(CCU + 0x078), rd32le(CCU + 0xa14), rd32le(CCU + 0xa1c),
-            rd32le(CCU + 0x70c), rd32le(CCU + 0x804));
-    screen_row(1);
-    kprintf("I2S %08x %08x %08x sta %08x sent %08x", rd32le(I2S), rd32le(I2S + 4), rd32le(I2S + 0x14),
-            rd32le(I2S + 0x18), rd32le(I2S + 0x28));
-    screen_row(39);
-    kprintf("DMA %08x cfg %08x at %08x left %08x   ", rd32le(DMA_CH), rd32le(DMA_CH + 0x0c), rd32le(DMA_CH + 0x10),
-            rd32le(DMA_CH + 0x18));
-    screen_row(40);
-    kprintf("HDMI %02x %02x %02x %02x %02x cts %02x%02x%02x peak %d    ", hdmi_read(0x1000), hdmi_read(0x3100),
-            hdmi_read(0x3101), hdmi_read(0x4001), hdmi_read(0x10e3), hdmi_read(0x3205) & 0x0f, hdmi_read(0x3204),
-            hdmi_read(0x3203), (int)heard);
-    screen_text = 0;
-    heard = 0;
-}
-
 /* often enough that the ring never runs dry: every turn of the chips' loop */
 void h6_audio_poll(aga_t *aga)
 {
@@ -240,6 +207,13 @@ void h6_audio_poll(aga_t *aga)
         return;
 
     uint32_t now = ((rd32le(DMA_CH + 0x10) - (uint32_t)ring_at) / 4) & (FRAMES - 1);
+
+    uint32_t step = (now - rd) & (FRAMES - 1);
+    if (step > FRAMES / 2) {
+        /* 85 ms or more at once: not a position the DMA can have reached. It reads wrong now and then (some three
+           times a second, seen on the machine); believing it silenced the whole ring, heard as stutter */
+        now = rd & (FRAMES - 1);
+    }
 
     /* what has been played is silenced, so that a stall is heard as silence and not as the same sound over again */
     while ((rd & (FRAMES - 1)) != now) {
@@ -260,14 +234,9 @@ void h6_audio_poll(aga_t *aga)
                 left = right = chime_sample(chime);
                 chime++;
             }
-            uint32_t loud = left < 0 ? -left : left;
-            if (loud > heard)
-                heard = loud;
             put(wr++, left, right);
         }
         if (got < 256)
             break;
     }
-    if (READOUT)
-        readout();
 }

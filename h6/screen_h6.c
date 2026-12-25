@@ -22,7 +22,6 @@ static volatile uint32_t *fb;
 static uint32_t line;           /* pixels in a screen line */
 static uint32_t col, row;
 static int escape;
-int screen_text = SCREEN_TEXT;  /* a readout may switch the text on for its own lines */
 
 /* the CPU runs big-endian; the display reads little-endian */
 static inline uint32_t le(uint32_t x)
@@ -71,7 +70,7 @@ void screen_putc(char chr)
 {
     uint8_t c = (uint8_t)chr;
 
-    if (!fb || !screen_text)
+    if (!fb || !SCREEN_TEXT)
         return;
     if (escape)                /* skip terminal control sequences: ESC [ ... letter */
     {
