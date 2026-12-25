@@ -23,6 +23,7 @@
 #include "usb_h6.h"
 #include "keys_h6.h"
 #include "screen_h6.h"
+#include "audio_h6.h"
 #include "M68k.h"
 #include "support.h"
 
@@ -235,6 +236,7 @@ static void machine(void)
     h6_power_poll();
     usb_h6_poll();
     catch_up();
+    h6_audio_poll(aga);
     h6_keys_tick();
     interrupts();
     unlock();

@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include "chip_h6.h"
 #include "usb_h6.h"
+#include "audio_h6.h"
 #include "devicetree.h"
 #include "A64.h"
 #include "config.h"
@@ -207,6 +208,21 @@ static void usb_start_qemu(void)
     }
 }
 
+/* sound goes out with the picture: only where the boot loader started HDMI */
+static void audio_start_h6(void)
+{
+    if (!framebuffer)
+        return;
+
+    uintptr_t memory = rom_phys + 0x80000;          /* above the ROM, below the USB controller's megabyte */
+    mmu_map(memory, memory, 0x10000, MMU_ACCESS | MMU_NS | MMU_ALLOW_EL0 | MMU_ATTR_UNCACHED, 0);
+    map_device(0x03001000);                         /* clocks */
+    map_device(0x03002000);                         /* DMA */
+    map_device(0x05091000);                         /* I2S1 */
+    map_registers(0x06000000, 0x10000);             /* HDMI */
+    h6_audio_init(memory);
+}
+
 static int has_button;
 
 /*
@@ -284,6 +300,7 @@ void platform_post_init()
         usb_start_qemu();
     } else {
         usb_start_h6();
+        audio_start_h6();
         wr32le(PL_CFG, rd32le(PL_CFG) & ~(7u << 12));   /* PL3 an input */
         has_button = 1;
     }
