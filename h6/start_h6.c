@@ -96,5 +96,7 @@ void platform_post_init()
         return;
 
     mmu_map(chip_phys, 0, H6_CHIP_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
+    /* Emu68 leaves the low 16 MB mapped straight through: the chip registers must fault, to reach h6_chip_*() */
+    mmu_unmap(0x00dff000, 0x1000);
     h6_chip_init(chip_phys, framebuffer);
 }
