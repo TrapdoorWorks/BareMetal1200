@@ -1,0 +1,60 @@
+#!/bin/bash
+# The boot loader for the NAND that can start bare metal from a USB stick: Trapdoor Linux's boot chain (v1.1.1), and
+#   - with baremetal/boot.txt on a stick: wait for the power button, then run what boot.txt says
+#   - without it: start Linux from the NAND, as before
+# usage: stick/build.sh [output folder]     Writes nothing to any machine. Needs what trapdoor-linux's boot/build.sh needs.
+# Results: uboot-nand.raw (NAND page image of the boot loader, for blocks 480 and 496) and u-boot-fel-test.bin (the same
+# boot loader behind the first stage, to try it over FEL before it is written).
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath -m "${1:-$here/../out/stick}")
+TRAPDOOR_REPO=${TRAPDOOR_REPO:-https://github.com/TrapdoorWorks/trapdoor-linux.git}
+TRAPDOOR_COMMIT=2772f92
+T=$out/trapdoor-linux
+rm -rf "$T"; mkdir -p "$out"
+git clone -q "$TRAPDOOR_REPO" "$T"
+git -C "$T" checkout -q $TRAPDOOR_COMMIT
+
+python3 -I - "$T/boot/build.sh" "$out/bootcommand.txt" <<'EOF'
+import sys
+path, keep = sys.argv[1:]
+s = open(path).read().replace('\r\n', '\n')
+lines = s.split('\n')
+at = [i for i, l in enumerate(lines) if l.startswith("BOOTCMD='")]
+assert len(at) == 1
+old = lines[at[0]][len("BOOTCMD='"):-1]
+start, linux = old.split('then setenv bootargs', 1)
+# the sockets' 5 V (PM0 out, high), then the stick
+stick = ('setexpr.l a *0x07022024; setexpr a ${a} "|" 7; setexpr a ${a} "^" 6; mw.l 0x07022024 ${a}; '
+         'setexpr.l d *0x07022034; setexpr d ${d} "|" 1; mw.l 0x07022034 ${d}; sleep 2; usb start; '
+         'if load usb 0 0x43200000 baremetal/boot.txt; then env import -t 0x43200000 ${filesize} thea_stick; '
+         'if thea_nand wait; then setenv fdt_high 0xffffffffffffffff; setenv initrd_high 0xffffffffffffffff; '
+         'run thea_stick; setenv fdt_high; setenv initrd_high; thea_nand load 64; fi; fi; usb stop; ')
+# the build writes this with sed, where an & would stand for something else
+assert '&' not in stick
+new = start + 'then ' + stick + 'setenv bootargs' + linux
+assert "'" not in new
+lines[at[0]] = "BOOTCMD='" + new + "'"
+s = '\n'.join(lines)
+a = '--disable ENV_IS_IN_FAT'
+assert s.count(a) == 1
+s = s.replace(a, a + ' --enable FS_EXFAT --enable VIDEO_THEA_H6')
+open(path, 'w', newline='\n').write(s)
+open(keep, 'w', newline='\n').write(new)
+EOF
+bash "$T/boot/build.sh" "$out/work"
+
+B=$out/work/boot/out
+python3 -I - "$B/u-boot.config" "$out/bootcommand.txt" <<'EOF'
+import sys
+config = open(sys.argv[1]).read().split('\n')
+for want in ('CONFIG_FS_EXFAT=y', 'CONFIG_VIDEO_THEA_H6=y'):
+    assert want in config, want + ' is not in this build'
+got = [l for l in config if l.startswith('CONFIG_BOOTCOMMAND=')][0].split('=', 1)[1][1:-1].replace('\\"', '"')
+assert got == open(sys.argv[2]).read(), 'the boot command in the build is not the one asked for:\n' + got
+EOF
+cp "$B/uboot-nand.raw" "$out/"
+cp "$B/sunxi-spl.bin" "$out/u-boot-fel-test.bin"
+truncate -s 32768 "$out/u-boot-fel-test.bin"
+cat "$B/u-boot.itb" >> "$out/u-boot-fel-test.bin"
+ls -l "$out/uboot-nand.raw" "$out/u-boot-fel-test.bin" "$B/u-boot.itb"
