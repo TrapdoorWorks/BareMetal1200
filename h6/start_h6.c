@@ -29,7 +29,9 @@ uint32_t fb_height;
 
 #define CCU_DE_BGR      0x0300160cUL    /* display engine bus gate (bit 0) and reset (bit 16) */
 #define DE_FB_ADDR      0x01101810UL    /* mixer 0, first UI channel: the address it is showing */
+#define PL_CFG          0x07022000UL
 #define PL_DATA         0x07022010UL    /* lights: PL6 hard drive, PL7 floppy */
+#define PL_BUTTON       (1u << 3)       /* the power button, pulling its bit low */
 
 /* in src/aarch64/mmu.c; mmu.h does not declare it */
 void mmu_unmap(uintptr_t virt, uintptr_t length);
@@ -205,6 +207,41 @@ static void usb_start_qemu(void)
     }
 }
 
+static int has_button;
+
+/*
+ * The power button restarts the machine, into the boot loader, which then waits for the button as after a shutdown: one
+ * press for Linux, two for the Amiga. It acts when the button is let go: the boot loader would take a button still held
+ * for a press of its own.
+ */
+void h6_power_poll(void)
+{
+    static uint64_t since;
+    static int up_seen, down;
+    uint64_t now, hz;
+
+    if (!has_button)
+        return;
+    __asm__ volatile("mrs %0, CNTVCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(now), "=r"(hz));
+
+    int low = !(rd32le(PL_DATA) & PL_BUTTON);
+    if (low == down) {
+        since = now;
+        return;
+    }
+    if (now - since < hz / 33)          /* 30 ms, for the contacts to settle */
+        return;
+    down = low;
+    since = now;
+    if (!down && up_seen) {
+        kprintf("[H6] power button: restarting\n");
+        register uint64_t x0 __asm__("x0") = 0x84000009;     /* PSCI SYSTEM_RESET */
+        __asm__ volatile("smc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
+    }
+    if (!down)
+        up_seen = 1;                    /* a button held since before the start counts for nothing */
+}
+
 void platform_post_init()
 {
     if (!chip_phys)
@@ -225,10 +262,13 @@ void platform_post_init()
     map_device(gicc);
     h6_irq_init(gicd, gicc);
 
-    if (qemu)
+    if (qemu) {
         usb_start_qemu();
-    else
+    } else {
         usb_start_h6();
+        wr32le(PL_CFG, rd32le(PL_CFG) & ~(7u << 12));   /* PL3 an input */
+        has_button = 1;
+    }
 }
 
 /*

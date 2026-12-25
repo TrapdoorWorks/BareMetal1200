@@ -22,6 +22,9 @@ void h6_disk_insert(const void *adf, uint32_t size);
  * image for DF0 */
 int h6_rom_install(const void *image, uint32_t size);
 
+/* start_h6.c: watch the power button (from the loop around the machine) */
+void h6_power_poll(void);
+
 /* irq_h6.c */
 void h6_irq_init(uintptr_t distributor, uintptr_t cpu_interface);
 void h6_irq_start(void);

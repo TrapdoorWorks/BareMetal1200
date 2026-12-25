@@ -232,6 +232,7 @@ static void show_frame(void)
 static void machine(void)
 {
     lock();
+    h6_power_poll();
     usb_h6_poll();
     catch_up();
     h6_keys_tick();
