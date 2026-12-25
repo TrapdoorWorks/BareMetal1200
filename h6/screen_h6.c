@@ -59,6 +59,12 @@ void screen_init(void *framebuffer, uint32_t width, uint32_t height)
         fb[i] = 0;
 }
 
+void screen_row(uint32_t r)
+{
+    row = r < ROWS ? r : 0;
+    col = 0;
+}
+
 void screen_putc(char chr)
 {
     uint8_t c = (uint8_t)chr;

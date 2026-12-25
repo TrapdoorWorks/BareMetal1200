@@ -17,6 +17,7 @@
 #include "cia_h6.h"
 #include "usb_h6.h"
 #include "keys_h6.h"
+#include "screen_h6.h"
 #include "M68k.h"
 #include "support.h"
 
@@ -111,6 +112,30 @@ static void interrupts(void)
     ctx->INTF.IPL = ipl;
 }
 
+/*
+ * How fast the machine is, under the picture, every five seconds: Amiga time as a part of real time, the pictures shown
+ * each second (50 is all of them), and where the processor's time goes: the chips, and copying the picture to the TV.
+ */
+static uint64_t speed_since, speed_cck, speed_chips, speed_copy;
+static uint32_t speed_pictures;
+
+static void speed_report(uint64_t now, uint64_t hz)
+{
+    uint64_t span = now - speed_since;
+
+    if (span < 5 * hz)
+        return;
+    if (speed_since) {
+        screen_row(39);
+        kprintf("[H6] speed %d%%  pictures %d/s  chips %d%%  drawing %d%%    ",
+                (int)(speed_cck * 100 * hz / CCK_HZ / span), (int)(speed_pictures * hz / span),
+                (int)(speed_chips * 100 / span), (int)(speed_copy * 100 / span));
+    }
+    speed_since = now;
+    speed_cck = speed_chips = speed_copy = 0;
+    speed_pictures = 0;
+}
+
 static void present(void)
 {
     const uint32_t *src = aga_framebuffer(aga);
@@ -144,14 +169,20 @@ static void catch_up(void)
     } else {
         last += cck * hz / CCK_HZ;
     }
+    uint64_t start = counter();
     aga_run_cycles(aga, (int)cck);
     cia_run((uint32_t)cck, frame_ready);
+    speed_chips += counter() - start;
+    speed_cck += cck;
 
     if (frame_ready) {
         frame_ready = 0;
         if (tv && aga_native_active(aga)) {
+            start = counter();
             present();
             last = counter();   /* the beam stands still while the picture is copied */
+            speed_copy += last - start;
+            speed_pictures++;
         }
     }
 }
@@ -163,6 +194,7 @@ void h6_chip_tick(void)
         return;
     usb_h6_poll();
     catch_up();
+    speed_report(counter(), counter_hz());
     h6_keys_tick();
     interrupts();
 }
