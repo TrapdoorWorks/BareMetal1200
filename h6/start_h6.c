@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 #include "chip_h6.h"
+#include "usb_h6.h"
 #include "devicetree.h"
 #include "A64.h"
 #include "config.h"
@@ -102,6 +103,53 @@ void platform_init()
         wr32le(PL_DATA, rd32le(PL_DATA) & ~(1 << 7));
 }
 
+/* a megabyte for the USB controller, uncached, in the block below the chip memory that also holds the ROM */
+static uintptr_t usb_memory(void)
+{
+    uintptr_t dma = rom_phys + 0x100000;
+    mmu_map(dma, dma, 0x100000, MMU_ACCESS | MMU_NS | MMU_ALLOW_EL0 | MMU_ATTR_UNCACHED, 0);
+    return dma;
+}
+
+static void map_registers(uintptr_t addr, uintptr_t size)
+{
+    mmu_map(addr, addr, size, MMU_ACCESS | MMU_NS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
+}
+
+static void usb_start_h6(void)
+{
+    map_device(0x03001000);                     /* clocks */
+    map_device(0x05210000);                     /* PHY */
+    map_registers(0x05200000, 0x10000);         /* the controller */
+    usb_h6_power_on();
+    usb_h6_init(0x05200000, usb_memory(), 0x100000);
+}
+
+/* QEMU's virt machine, started with highmem=off and an xHCI controller on its PCI bus */
+static void usb_start_qemu(void)
+{
+    of_node_t *pcie = dt_find_node("/pcie@10000000");
+    of_property_t *reg = pcie ? dt_find_property(pcie, "reg") : NULL;
+    const uint8_t *r = reg ? reg->op_value : NULL;
+
+    /* the configuration space must be where it is with highmem=off: address 0x3f000000, as two big-endian words */
+    if (!r || r[3] != 0 || r[4] != 0x3f || r[5] != 0 || r[6] != 0 || r[7] != 0)
+        return;
+
+    for (int dev = 0; dev < 32; dev++) {
+        uintptr_t config = 0x3f000000 + (dev << 15);
+        map_device(config);
+        if ((rd32le(config + 8) >> 8) != 0x0c0330)
+            continue;
+        wr32le(config + 0x10, 0x10000000);      /* give the controller an address */
+        wr32le(config + 0x14, 0);
+        wr32le(config + 4, rd32le(config + 4) | 6);
+        map_registers(0x10000000, 0x10000);
+        usb_h6_init(0x10000000, usb_memory(), 0x100000);
+        return;
+    }
+}
+
 void platform_post_init()
 {
     if (!chip_phys)
@@ -121,6 +169,11 @@ void platform_post_init()
     map_device(gicd);
     map_device(gicc);
     h6_irq_init(gicd, gicc);
+
+    if (qemu)
+        usb_start_qemu();
+    else
+        usb_start_h6();
 }
 
 /*

@@ -15,6 +15,7 @@
 #include "aga/chipset.h"
 #include "chip_h6.h"
 #include "cia_h6.h"
+#include "usb_h6.h"
 #include "M68k.h"
 #include "support.h"
 
@@ -53,6 +54,38 @@ static inline uint32_t le(uint32_t x)
 #else
     return x;
 #endif
+}
+
+/* the mouse in port 1: two counters that the movement runs round, and three buttons (bit 0 left, 1 right, 2 middle) */
+static uint8_t mouse_x, mouse_y;
+static int mouse_buttons;
+
+void usb_h6_mouse(int buttons, int dx, int dy)
+{
+    mouse_x += dx;
+    mouse_y += dy;
+    mouse_buttons = buttons;
+}
+
+/* the built-in keyboard is read, but not yet passed to the Amiga */
+void usb_h6_keyboard(const uint8_t report[8])
+{
+    (void)report;
+}
+
+/* the registers the core leaves to the machine around it */
+static uint16_t ext_read(void *user, uint32_t reg)
+{
+    (void)user;
+    switch (reg) {
+    case 0x00a:     /* JOY0DAT */
+        return (uint16_t)((mouse_y << 8) | mouse_x);
+    case 0x016:     /* POTGOR: a button pulls its bit low */
+        return 0xff00 & ~((mouse_buttons & 2 ? 0x0400 : 0) | (mouse_buttons & 4 ? 0x0100 : 0));
+    case 0x018:     /* SERDATR: the serial port is empty */
+        return 0x3000;
+    }
+    return 0;
 }
 
 static void frame_done(void *user)
@@ -133,6 +166,7 @@ void h6_chip_tick(void)
 {
     if (!aga)
         return;
+    usb_h6_poll();
     catch_up();
     interrupts();
 }
@@ -142,7 +176,9 @@ void h6_chip_tick(void)
 static void drive_status(void)
 {
     uint8_t bits;
-    cia_drive_status(aga_disk_cia_pra(aga, &bits) ? (0xc3 | (bits & 0x3c)) : 0xeb);
+    uint8_t pins = aga_disk_cia_pra(aga, &bits) ? (0xc3 | (bits & 0x3c)) : 0xeb;
+    /* and the left mouse button, port 1's fire line */
+    cia_drive_status(mouse_buttons & 1 ? pins & ~0x40 : pins);
 }
 
 static void disk_index(void *user, int drive)
@@ -268,7 +304,7 @@ void h6_chip_init(uint64_t phys, void *screen)
         kprintf("[H6] no memory for the chip core\n");
         return;
     }
-    aga_hooks_t hooks = { .frame_done = frame_done, .ipl_changed = ipl_changed, .disk_index = disk_index };
+    aga_hooks_t hooks = { .frame_done = frame_done, .ipl_changed = ipl_changed, .disk_index = disk_index, .ext_read = ext_read };
     aga_set_hooks(aga, &hooks);
 
     cia_reset();

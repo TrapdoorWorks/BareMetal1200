@@ -1,0 +1,678 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * A small USB host driver for THE A1200: the H6's xHCI controller (in a DesignWare USB3 block), the hub behind it,
+ * and the boot protocol of a keyboard and a mouse. No interrupts: usb_h6_poll() looks for what has arrived. Each
+ * keyboard and mouse always has one request waiting, which the device answers when something happens.
+ *
+ * Everything the controller reads or writes is little-endian, so all of it goes through rd32le()/wr32le(); the CPU
+ * may be either way round (Emu68 is big-endian). The H6 parts follow U-Boot's phy-sun50i-usb3.c and xhci-dwc3.c.
+ *
+ * Not handled: plugging in or out after the start, more than one controller, bulk and isochronous transfers.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "support.h"
+#include "usb_h6.h"
+
+/* operational registers */
+#define USBCMD          0x00
+#define USBSTS          0x04
+#define CRCR            0x18
+#define DCBAAP          0x30
+#define CONFIG          0x38
+#define PORTSC(p)       (0x400 + 0x10 * ((p) - 1))
+
+#define PORT_CCS        (1u << 0)
+#define PORT_PED        (1u << 1)
+#define PORT_PR         (1u << 4)
+#define PORT_PP         (1u << 9)
+#define PORT_CHANGES    (0x7fu << 17)
+#define PORT_PRC        (1u << 21)
+
+/* TRB types */
+#define TRB_NORMAL      1
+#define TRB_SETUP       2
+#define TRB_DATA        3
+#define TRB_STATUS      4
+#define TRB_LINK        6
+#define TRB_ENABLE_SLOT 9
+#define TRB_ADDRESS     11
+#define TRB_CONFIGURE   12
+#define TRB_EVALUATE    13
+#define TRB_RESET_EP    14
+#define TRB_SET_DEQUEUE 16
+#define EV_TRANSFER     32
+#define EV_COMMAND      33
+
+#define CC_SUCCESS      1
+#define CC_STALL        6
+#define CC_SHORT        13
+
+#define SPEED_FULL      1
+#define SPEED_LOW       2
+#define SPEED_HIGH      3
+#define SPEED_SUPER     4
+
+#define RING_TRBS       256
+#define MAX_SLOTS       16
+#define MAX_HID         4
+
+struct ring {
+    uintptr_t base;
+    uint32_t next;
+    uint32_t cycle;
+};
+
+struct device {
+    int slot;
+    int speed;
+    int root_port;
+    uint32_t route;
+    int depth;
+    int tt_slot, tt_port;
+    int entries;                /* highest endpoint context in use */
+    uintptr_t context;          /* the controller's copy */
+    struct ring ep0;
+};
+
+struct hid {
+    int slot, dci;
+    int keyboard;
+    uint32_t length;
+    uintptr_t buffer;
+    struct ring ring;
+};
+
+static uintptr_t op, rt, db;
+static uintptr_t dma_next, dma_end;
+static uintptr_t dcbaa, input, data;
+static struct ring cmd, events;
+static int context_size;
+static int max_ports;
+
+static struct device devices[MAX_SLOTS + 1];
+static struct hid hids[MAX_HID];
+static int hid_count;
+
+/* the completion being waited for */
+static uint64_t wait_trb;
+static int wait_code;
+static int wait_slot;
+static uint32_t wait_left;
+
+static uint64_t now_us(void)
+{
+    uint64_t t, f;
+    __asm__ volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(t));
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(f));
+    return t / (f / 1000000);
+}
+
+static void delay_ms(uint32_t ms)
+{
+    uint64_t end = now_us() + ms * 1000ULL;
+    while (now_us() < end)
+        usb_h6_poll();
+}
+
+static void barrier(void)
+{
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void wr64(uintptr_t addr, uint64_t v)
+{
+    wr32le(addr, (uint32_t)v);
+    wr32le(addr + 4, (uint32_t)(v >> 32));
+}
+
+static uintptr_t alloc(uint32_t size, uint32_t align)
+{
+    uintptr_t p = (dma_next + align - 1) & ~(uintptr_t)(align - 1);
+    if (p + size > dma_end)
+        return 0;
+    dma_next = p + size;
+    for (uint32_t i = 0; i < size; i += 4)
+        wr32le(p + i, 0);
+    return p;
+}
+
+static int ring_new(struct ring *r)
+{
+    r->base = alloc(RING_TRBS * 16, 4096);
+    r->next = 0;
+    r->cycle = 1;
+    return r->base != 0;
+}
+
+/* add a TRB, and the link back to the start when the ring is full; returns the TRB's address */
+static uintptr_t push(struct ring *r, uint64_t param, uint32_t status, uint32_t control)
+{
+    uintptr_t trb = r->base + r->next * 16;
+
+    wr64(trb, param);
+    wr32le(trb + 8, status);
+    barrier();
+    wr32le(trb + 12, control | r->cycle);
+
+    if (++r->next == RING_TRBS - 1) {
+        uintptr_t link = r->base + r->next * 16;
+        wr64(link, r->base);
+        wr32le(link + 8, 0);
+        barrier();
+        wr32le(link + 12, (TRB_LINK << 10) | 2 | r->cycle);
+        r->next = 0;
+        r->cycle ^= 1;
+    }
+    return trb;
+}
+
+static void doorbell(int slot, int target)
+{
+    barrier();
+    wr32le(db + 4 * slot, target);
+}
+
+static void hid_queue(struct hid *h)
+{
+    push(&h->ring, h->buffer, h->length, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+    doorbell(h->slot, h->dci);
+}
+
+static void hid_report(struct hid *h, uint32_t got)
+{
+    uint8_t r[8] = { 0 };
+    const volatile uint8_t *p = (const volatile uint8_t *)h->buffer;
+
+    for (uint32_t i = 0; i < got && i < 8; i++)
+        r[i] = p[i];
+
+    if (h->keyboard)
+        usb_h6_keyboard(r);
+    else if (got >= 3)
+        usb_h6_mouse(r[0] & 7, (int8_t)r[1], (int8_t)r[2]);
+}
+
+void usb_h6_poll(void)
+{
+    static int busy;
+
+    if (!events.base || busy)
+        return;
+    busy = 1;
+
+    for (;;) {
+        uintptr_t trb = events.base + events.next * 16;
+        uint32_t control = rd32le(trb + 12);
+
+        if ((control & 1) != events.cycle)
+            break;
+        barrier();
+
+        uint64_t param = rd32le(trb) | ((uint64_t)rd32le(trb + 4) << 32);
+        uint32_t status = rd32le(trb + 8);
+        int type = (control >> 10) & 0x3f;
+        int code = status >> 24;
+        int slot = control >> 24;
+        int dci = (control >> 16) & 0x1f;
+
+        if (++events.next == RING_TRBS) {
+            events.next = 0;
+            events.cycle ^= 1;
+        }
+        wr64(rt + 0x38, (events.base + events.next * 16) | 8);
+
+        if (type == EV_TRANSFER) {
+            struct hid *h = NULL;
+            for (int i = 0; i < hid_count; i++)
+                if (hids[i].slot == slot && hids[i].dci == dci)
+                    h = &hids[i];
+            if (h) {
+                /* after an error the endpoint stays halted: leave that device alone */
+                if (code == CC_SUCCESS || code == CC_SHORT) {
+                    hid_report(h, h->length - (status & 0xffffff));
+                    hid_queue(h);
+                } else {
+                    kprintf("[USB] %s stopped, code %d\n", h->keyboard ? "keyboard" : "mouse", code);
+                }
+                continue;
+            }
+        }
+
+        if (type == EV_TRANSFER && slot == wait_slot && dci == 1) {
+            /* a short data stage reports first; the transfer ends with the status stage */
+            if (param == wait_trb || (code != CC_SUCCESS && code != CC_SHORT))
+                wait_code = code;
+            else
+                wait_left = status & 0xffffff;
+        } else if (type == EV_COMMAND && param == wait_trb) {
+            wait_code = code;
+            wait_slot = slot;
+        }
+    }
+    busy = 0;
+}
+
+static int wait_done(uint32_t ms)
+{
+    uint64_t end = now_us() + ms * 1000ULL;
+
+    while (!wait_code && now_us() < end)
+        usb_h6_poll();
+    return wait_code;
+}
+
+/* returns the completion code, 0 for none; *slot gets the slot of an Enable Slot */
+static int command(uint64_t param, uint32_t control, int *slot)
+{
+    wait_code = 0;
+    wait_trb = push(&cmd, param, 0, control);
+    doorbell(0, 0);
+    int code = wait_done(1000);
+    if (slot)
+        *slot = wait_slot;
+    return code;
+}
+
+/* a control transfer to endpoint 0; returns the bytes moved, or -1 */
+static int control(struct device *d, int reqtype, int request, int value, int index, int length)
+{
+    uint64_t setup = (uint64_t)reqtype | ((uint64_t)request << 8) | ((uint64_t)value << 16) |
+                     ((uint64_t)index << 32) | ((uint64_t)length << 48);
+    int in = reqtype & 0x80;
+
+    wait_code = 0;
+    wait_left = 0;
+    wait_slot = d->slot;
+    push(&d->ep0, setup, 8, (TRB_SETUP << 10) | (1 << 6) | ((length ? (in ? 3 : 2) : 0) << 16));
+    if (length)
+        push(&d->ep0, data, length, (TRB_DATA << 10) | (1 << 2) | ((in ? 1 : 0) << 16));
+    wait_trb = push(&d->ep0, 0, 0, (TRB_STATUS << 10) | (1 << 5) | ((length && in ? 0 : 1) << 16));
+    doorbell(d->slot, 1);
+
+    int code = wait_done(1000);
+    if (code == CC_SUCCESS || code == CC_SHORT)
+        return length - wait_left;
+
+    if (code == CC_STALL) {
+        /* the request is not supported: get the endpoint going again */
+        uint32_t ep = ((uint32_t)d->slot << 24) | (1 << 16);
+        command(0, (TRB_RESET_EP << 10) | ep, NULL);
+        command((d->ep0.base + d->ep0.next * 16) | d->ep0.cycle, (TRB_SET_DEQUEUE << 10) | ep, NULL);
+    }
+    return -1;
+}
+
+static uint8_t data8(int i)
+{
+    return ((volatile uint8_t *)data)[i];
+}
+
+/* the input context: index 0 is the control context, 1 the slot, 1 + dci an endpoint */
+static uintptr_t input_context(int index)
+{
+    return input + index * context_size;
+}
+
+static void input_clear(uint32_t add)
+{
+    for (int i = 0; i < 33 * context_size; i += 4)
+        wr32le(input + i, 0);
+    wr32le(input_context(0) + 4, add);
+}
+
+static void slot_context(const struct device *d, int hub_ports, int ttt)
+{
+    uintptr_t s = input_context(1);
+
+    wr32le(s, d->route | (d->speed << 20) | ((hub_ports ? 1u : 0) << 26) | ((uint32_t)d->entries << 27));
+    wr32le(s + 4, ((uint32_t)d->root_port << 16) | ((uint32_t)hub_ports << 24));
+    wr32le(s + 8, d->tt_slot | (d->tt_port << 8) | (ttt << 16));
+}
+
+static void endpoint_context(int dci, int type, int max_packet, int interval, const struct ring *r, int average)
+{
+    uintptr_t e = input_context(1 + dci);
+
+    wr32le(e, interval << 16);
+    wr32le(e + 4, (3 << 1) | (type << 3) | ((uint32_t)max_packet << 16));
+    wr64(e + 8, (r->base + r->next * 16) | r->cycle);
+    wr32le(e + 16, average | (type == 7 ? (uint32_t)max_packet << 16 : 0));
+}
+
+static int interval_of(int speed, int interval)
+{
+    if (speed >= SPEED_HIGH)
+        return interval > 0 && interval <= 16 ? interval - 1 : 3;
+
+    /* full and low speed give milliseconds; the controller wants a power of two of 125 us */
+    int n = 3;
+    while (n < 10 && (1 << (n + 1)) <= interval * 8)
+        n++;
+    return n;
+}
+
+static void enumerate(int root_port, int speed, uint32_t route, int depth, int tt_slot, int tt_port);
+
+static void hub(struct device *d)
+{
+    int type = d->speed == SPEED_SUPER ? 0x2a : 0x29;
+
+    if (control(d, 0xa0, 6, type << 8, 0, 8) < 6)
+        return;
+
+    int ports = data8(2);
+    int ttt = d->speed == SPEED_HIGH ? (data8(3) >> 5) & 3 : 0;
+    int power_delay = data8(5) * 2;
+
+    kprintf("[USB] hub with %d ports\n", ports);
+    if (ports > 15)
+        ports = 15;
+
+    input_clear(1);
+    slot_context(d, ports, ttt);
+    if (command(input, (TRB_CONFIGURE << 10) | ((uint32_t)d->slot << 24), NULL) != CC_SUCCESS) {
+        kprintf("[USB] the controller did not accept the hub\n");
+        return;
+    }
+    if (d->speed == SPEED_SUPER)
+        control(d, 0x20, 12, d->depth, 0, 0);
+
+    for (int p = 1; p <= ports; p++)
+        control(d, 0x23, 3, 8, p, 0);               /* power */
+    delay_ms(power_delay + 200);
+
+    for (int p = 1; p <= ports; p++) {
+        /* a device may take a while to appear; do not wait long for an empty socket */
+        if (control(d, 0xa3, 0, 0, p, 4) != 4 || !(data8(0) & 1))
+            continue;
+        control(d, 0x23, 1, 16, p, 0);
+        delay_ms(100);
+
+        control(d, 0x23, 3, 4, p, 0);               /* reset */
+        int status = 0;
+        for (int i = 0; i < 50; i++) {
+            delay_ms(10);
+            if (control(d, 0xa3, 0, 0, p, 4) != 4)
+                break;
+            status = data8(0) | (data8(1) << 8);
+            if (data8(2) & 0x10)
+                break;
+        }
+        control(d, 0x23, 1, 20, p, 0);
+        if (!(status & 2)) {
+            kprintf("[USB] port %d did not come up\n", p);
+            continue;
+        }
+        delay_ms(50);
+
+        int speed = (status & 0x200) ? SPEED_LOW : (status & 0x400) ? SPEED_HIGH : SPEED_FULL;
+        int slow = speed != SPEED_HIGH && d->speed == SPEED_HIGH;
+
+        if (d->depth < 5)
+            enumerate(d->root_port, speed, d->route | ((uint32_t)p << (4 * d->depth)), d->depth + 1,
+                      slow ? d->slot : d->tt_slot, slow ? p : d->tt_port);
+    }
+}
+
+static void interface_start(struct device *d, int keyboard, int number, int address, int max_packet, int interval)
+{
+    int dci = 2 * (address & 15) + 1;
+
+    if (hid_count >= MAX_HID || max_packet > 64)
+        return;
+
+    struct hid *h = &hids[hid_count];
+    h->slot = d->slot;
+    h->dci = dci;
+    h->keyboard = keyboard;
+    h->length = max_packet;
+    h->buffer = alloc(64, 64);
+    if (!h->buffer || !ring_new(&h->ring))
+        return;
+
+    if (dci > d->entries)
+        d->entries = dci;
+    input_clear(1 | (1u << dci));
+    slot_context(d, 0, 0);
+    endpoint_context(dci, 7, max_packet, interval_of(d->speed, interval), &h->ring, max_packet);
+    if (command(input, (TRB_CONFIGURE << 10) | ((uint32_t)d->slot << 24), NULL) != CC_SUCCESS)
+        return;
+
+    control(d, 0x21, 11, 0, number, 0);             /* boot protocol */
+    control(d, 0x21, 10, 0, number, 0);             /* report only when something changes; some refuse */
+
+    kprintf("[USB] %s ready\n", keyboard ? "keyboard" : "mouse");
+    hid_count++;
+    hid_queue(h);
+}
+
+static void enumerate(int root_port, int speed, uint32_t route, int depth, int tt_slot, int tt_port)
+{
+    int slot = 0;
+
+    if (command(0, TRB_ENABLE_SLOT << 10, &slot) != CC_SUCCESS || slot < 1 || slot > MAX_SLOTS) {
+        kprintf("[USB] no slot for a new device\n");
+        return;
+    }
+
+    struct device *d = &devices[slot];
+    d->slot = slot;
+    d->speed = speed;
+    d->root_port = root_port;
+    d->route = route;
+    d->depth = depth;
+    d->tt_slot = tt_slot;
+    d->tt_port = tt_port;
+    d->entries = 1;
+    d->context = alloc(32 * context_size, 4096);
+    if (!d->context || !ring_new(&d->ep0))
+        return;
+    wr64(dcbaa + 8 * slot, d->context);
+
+    int max0 = speed == SPEED_SUPER ? 512 : speed == SPEED_HIGH ? 64 : 8;
+
+    input_clear(3);
+    slot_context(d, 0, 0);
+    endpoint_context(1, 4, max0, 0, &d->ep0, 8);
+    if (command(input, (TRB_ADDRESS << 10) | ((uint32_t)slot << 24), NULL) != CC_SUCCESS) {
+        kprintf("[USB] a device did not take an address\n");
+        return;
+    }
+    delay_ms(10);
+
+    if (control(d, 0x80, 6, 0x100, 0, 8) != 8)
+        return;
+    if (speed == SPEED_FULL && data8(7) != max0) {
+        input_clear(2);
+        endpoint_context(1, 4, data8(7), 0, &d->ep0, 8);
+        command(input, (TRB_EVALUATE << 10) | ((uint32_t)slot << 24), NULL);
+    }
+    if (control(d, 0x80, 6, 0x100, 0, 18) != 18)
+        return;
+
+    int device_class = data8(4);
+    kprintf("[USB] device %04x:%04x\n", data8(8) | (data8(9) << 8), data8(10) | (data8(11) << 8));
+
+    if (control(d, 0x80, 6, 0x200, 0, 9) != 9)
+        return;
+    int total = data8(2) | (data8(3) << 8);
+    int config = data8(5);
+    if (total > 512)
+        total = 512;
+    total = control(d, 0x80, 6, 0x200, 0, total);
+    if (total < 9 || control(d, 0x00, 9, config, 0, 0) < 0)
+        return;
+
+    if (device_class == 9) {
+        hub(d);
+        return;
+    }
+
+    /* the boot keyboard and mouse interfaces, each with its interrupt endpoint */
+    struct { int keyboard, number, address, max_packet, interval; } found[MAX_HID];
+    int n = 0, want = 0, keyboard = 0, number = 0;
+
+    for (int i = 0; i + 2 <= total && data8(i) >= 2; i += data8(i)) {
+        if (data8(i + 1) == 4) {
+            want = data8(i + 5) == 3 && data8(i + 6) == 1 && (data8(i + 7) == 1 || data8(i + 7) == 2) &&
+                   data8(i + 3) == 0;
+            keyboard = data8(i + 7) == 1;
+            number = data8(i + 2);
+        } else if (data8(i + 1) == 5 && want && (data8(i + 2) & 0x80) && (data8(i + 3) & 3) == 3 && n < MAX_HID) {
+            found[n].keyboard = keyboard;
+            found[n].number = number;
+            found[n].address = data8(i + 2);
+            found[n].max_packet = data8(i + 4) | ((data8(i + 5) & 7) << 8);
+            found[n].interval = data8(i + 6);
+            n++;
+            want = 0;
+        }
+    }
+
+    for (int i = 0; i < n; i++)
+        interface_start(d, found[i].keyboard, found[i].number, found[i].address, found[i].max_packet,
+                        found[i].interval);
+}
+
+static int wait_bit(uintptr_t reg, uint32_t mask, uint32_t value, uint32_t ms)
+{
+    uint64_t end = now_us() + ms * 1000ULL;
+
+    while ((rd32le(reg) & mask) != value)
+        if (now_us() > end)
+            return 0;
+    return 1;
+}
+
+int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
+{
+    uint32_t caplength = rd32le(xhci) & 0xff;
+    uint32_t params1 = rd32le(xhci + 0x04);
+    uint32_t params2 = rd32le(xhci + 0x08);
+
+    op = xhci + caplength;
+    db = xhci + (rd32le(xhci + 0x14) & ~3u);
+    rt = xhci + (rd32le(xhci + 0x18) & ~0x1fu);
+    context_size = (rd32le(xhci + 0x10) & 4) ? 64 : 32;
+    max_ports = params1 >> 24;
+    dma_next = dma;
+    dma_end = dma + dma_size;
+    events.base = 0;
+    hid_count = 0;
+
+    wr32le(op + USBCMD, rd32le(op + USBCMD) & ~1u);
+    wait_bit(op + USBSTS, 1, 1, 100);
+    wr32le(op + USBCMD, 2);                         /* reset */
+    if (!wait_bit(op + USBCMD, 2, 0, 1000) || !wait_bit(op + USBSTS, 1 << 11, 0, 1000)) {
+        kprintf("[USB] the controller did not reset\n");
+        return 0;
+    }
+
+    int slots = params1 & 0xff;
+    if (slots > MAX_SLOTS)
+        slots = MAX_SLOTS;
+    wr32le(op + CONFIG, slots);
+
+    dcbaa = alloc(8 * (MAX_SLOTS + 1), 4096);
+    input = alloc(33 * 64, 4096);
+    data = alloc(512, 512);
+
+    int scratch = ((params2 >> 21) & 0x1f) << 5 | (params2 >> 27);
+    if (scratch) {
+        uintptr_t array = alloc(8 * scratch, 4096);
+        if (!array)
+            return 0;
+        for (int i = 0; i < scratch; i++) {
+            uintptr_t page = alloc(4096, 4096);
+            if (!page)
+                return 0;
+            wr64(array + 8 * i, page);
+        }
+        wr64(dcbaa, array);
+    }
+    wr64(op + DCBAAP, dcbaa);
+
+    uintptr_t table = alloc(16, 64);
+    if (!ring_new(&cmd) || !ring_new(&events) || !table || !data)
+        return 0;
+    wr64(op + CRCR, cmd.base | cmd.cycle);
+    wr64(table, events.base);
+    wr32le(table + 8, RING_TRBS);
+    wr32le(rt + 0x28, 1);                           /* one event ring segment */
+    wr64(rt + 0x38, events.base);
+    wr64(rt + 0x30, table);
+    barrier();
+    wr32le(op + USBCMD, 1);                         /* run */
+
+    for (int p = 1; p <= max_ports; p++)
+        wr32le(op + PORTSC(p), PORT_PP);
+    delay_ms(500);
+
+    for (int p = 1; p <= max_ports; p++) {
+        uint32_t sc = rd32le(op + PORTSC(p));
+
+        if (!(sc & PORT_CCS))
+            continue;
+        if (!(sc & PORT_PED)) {
+            /* a USB 2 port is enabled by resetting it; a USB 3 port enables itself */
+            wr32le(op + PORTSC(p), PORT_PP | PORT_PR);
+            wait_bit(op + PORTSC(p), PORT_PRC, PORT_PRC, 500);
+            delay_ms(50);
+            sc = rd32le(op + PORTSC(p));
+        }
+        wr32le(op + PORTSC(p), PORT_PP | (sc & PORT_CHANGES));
+        if (!(sc & PORT_PED)) {
+            kprintf("[USB] root port %d did not come up\n", p);
+            continue;
+        }
+        kprintf("[USB] root port %d, speed %d\n", p, (sc >> 10) & 15);
+        enumerate(p, (sc >> 10) & 15, 0, 0, 0, 0);
+    }
+    return hid_count;
+}
+
+/* ---- the H6 ---------------------------------------------------------------------------------------------------- */
+
+#define H6_CCU          0x03001000UL
+#define H6_R_PIO        0x07022000UL
+#define H6_DWC3         0x05200000UL
+#define H6_USB3_PHY     0x05210000UL
+
+static void set_bits(uintptr_t reg, uint32_t clear, uint32_t set)
+{
+    wr32le(reg, (rd32le(reg) & ~clear) | set);
+}
+
+void usb_h6_power_on(void)
+{
+    /* the sockets' 5 V: PM0 out, high */
+    set_bits(H6_R_PIO + 0x24, 7, 1);
+    set_bits(H6_R_PIO + 0x34, 0, 1);
+
+    set_bits(H6_CCU + 0xa74, 0, (1u << 29) | (1u << 30));       /* the PHY's clock and reset */
+    set_bits(H6_CCU + 0xa8c, 0, (1u << 5) | (1u << 21));        /* the controller's */
+    delay_ms(20);
+
+    set_bits(H6_USB3_PHY + 0x20, 0, (3u << 1) | (1u << 24) | (1u << 26));
+    set_bits(H6_USB3_PHY + 0x14, 0, 1u << 6);
+    set_bits(H6_USB3_PHY + 0x00, 0, 3u << 12);
+    wr32le(H6_USB3_PHY + 0x18, 0x0047fc87);
+    set_bits(H6_USB3_PHY + 0x1c, 0x01ffffff,
+             7u | (7u << 3) | (0x55u << 6) | (0x20u << 13) | (0x15u << 19));
+
+    /* the DesignWare block: reset the core and its PHY side, then host mode */
+    set_bits(H6_DWC3 + 0xc110, 0, 1u << 11);
+    set_bits(H6_DWC3 + 0xc2c0, 0, 1u << 31);
+    set_bits(H6_DWC3 + 0xc200, 0, 1u << 31);
+    delay_ms(100);
+    set_bits(H6_DWC3 + 0xc2c0, 1u << 31, 0);
+    set_bits(H6_DWC3 + 0xc200, 1u << 31, 0);
+    delay_ms(100);
+    set_bits(H6_DWC3 + 0xc110, 1u << 11, 0);
+    set_bits(H6_DWC3 + 0xc110, 3u << 12, 1u << 12);
+    delay_ms(100);
+}
