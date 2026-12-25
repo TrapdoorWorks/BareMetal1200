@@ -17,6 +17,15 @@ int h6_chip_start(struct M68KState *ctx);
 int h6_board_read(uint64_t *value, int size, uint64_t far);
 int h6_board_write(uint64_t value, int size, uint64_t far);
 void h6_disk_insert(const void *adf, uint32_t size);
+/* another disk for DF0 or DF1 while the Amiga runs, or with adf 0 none */
+void h6_disk_change(int drive, const void *adf, uint32_t size);
+
+/* reset the Amiga, keeping its memory, the hard drive and the disk in DF0. The first only asks, with the chips held; the
+ * second is Emu68's, on the 68000's core, and does it */
+void h6_reset_request(void);
+void h6_machine_reset(void);
+/* start_h6.c: the boards want configuring again */
+void h6_boards_reset(void);
 
 /* start_h6.c: take a Kickstart-like ROM image and map it at 0xF80000; 0 if it is not one. 512 KB of ROM may be followed by a disk
  * image for DF0 */

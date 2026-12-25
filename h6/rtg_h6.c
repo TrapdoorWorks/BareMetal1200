@@ -94,6 +94,16 @@ static struct {
 } show;
 static const uint8_t *vram;
 
+void h6_rtg_reset(void)
+{
+    base = result = 0;
+    for (int i = 0; i < ARGS; i++)
+        args[i] = 0;
+    show.on = show.visible = 0;
+    show.width = show.height = 0;
+    sprite.on = 0;
+}
+
 void h6_rtg_memory(const void *memory)
 {
     vram = memory;

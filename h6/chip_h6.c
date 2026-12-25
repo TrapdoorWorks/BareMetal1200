@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include "aga/chipset.h"
+#include "../aga/src/internal.h"      /* the display window the Amiga has set */
 #include "chip_h6.h"
 #include "cia_h6.h"
 #include "usb_h6.h"
@@ -26,14 +27,18 @@
 #include "audio_h6.h"
 #include "ide_h6.h"
 #include "rtg_h6.h"
+#include "floppy_h6.h"
 #include "M68k.h"
 #include "support.h"
 
 #define TV_W        1280
 #define TV_H        720
-/* the picture fills the TV's height, as wide as it was shaped with every line doubled, between black bars */
-#define PIC_W       (AGA_OUT_W * TV_H / (2 * AGA_OUT_H) & ~1)
-#define LEFT        ((TV_W - PIC_W) / 2 & ~1)
+/* a native picture is the Amiga's display window, as on a 4:3 screen: the TV's full height, black bars at the sides */
+#define PIC_W       (TV_H * 4 / 3)
+#define LEFT        ((TV_W - PIC_W) / 2)
+/* no closer in than this, in the core's pixels: a smaller window stays smaller */
+#define VIEW_W      640                             /* 320 lores pixels */
+#define VIEW_H      200
 #define CCK_HZ      3546895ULL                      /* PAL colour clock */
 #define FRAME_CCK   70937ULL
 
@@ -41,6 +46,7 @@ static aga_t *aga;
 static volatile uint32_t *tv;
 static uint64_t last;       /* counter value up to which the beam has run */
 static int frame_ready, shown;
+static volatile int wipe;           /* a restart: black until the Amiga shows something again */
 static int ipl;             /* the level Paula asks for */
 static struct M68KState *m68k;      /* where its interrupt level goes */
 static volatile int core1_here;     /* the second core is waiting to start */
@@ -172,6 +178,53 @@ static void speed_report(uint64_t now, uint64_t hz)
     speed_pictures = 0;
 }
 
+/* a span of the window, widened to at least least and kept within 0 to most */
+static void span(int *from, int *size, int least, int most)
+{
+    if (*size < least) {
+        *from -= (least - *size) / 2;
+        *size = least;
+    }
+    if (*size > most)
+        *size = most;
+    if (*from < 0)
+        *from = 0;
+    if (*from > most - *size)
+        *from = most - *size;
+}
+
+/*
+ * The part of the core's picture to show: what the Amiga's display window covers. It has to hold still for a few
+ * pictures before the zoom follows it, so that a window moved during one effect does not make the screen jump.
+ */
+static void view(int *x, int *y, int *w, int *h)
+{
+    static int now[4] = { 82, 18, VIEW_W, 256 }, next[4], held;
+    int seen[4] = {
+        aga->pf.diw_hstart / 2 - 2 * AGA_OUT_LEFT_LORES, aga->pf.diw_vstart - AGA_OUT_TOP,
+        (aga->pf.diw_hstop - aga->pf.diw_hstart) / 2, aga->pf.diw_vstop - aga->pf.diw_vstart
+    };
+
+    if (seen[2] > 0 && seen[3] > 0) {
+        span(&seen[0], &seen[2], VIEW_W, AGA_OUT_W);
+        span(&seen[1], &seen[3], VIEW_H, AGA_OUT_H);
+        int same = 1, moved = 0;
+        for (int i = 0; i < 4; i++) {
+            same &= seen[i] == next[i];
+            moved |= seen[i] != now[i];
+            next[i] = seen[i];
+        }
+        held = same ? held + 1 : 0;
+        if (moved && held >= 8)
+            for (int i = 0; i < 4; i++)
+                now[i] = seen[i];
+    }
+    *x = now[0];
+    *y = now[1];
+    *w = now[2];
+    *h = now[3];
+}
+
 static void present(void)
 {
     const uint32_t *src = aga_framebuffer(aga);
@@ -189,14 +242,16 @@ static void present(void)
     } line;
     uint32_t made = ~0u;
     /* an interlaced picture comes with both its fields woven together, twice as many lines */
-    uint32_t lines = aga_frame_woven(aga, 0) ? 2 * AGA_OUT_H : AGA_OUT_H;
+    uint32_t fields = aga_frame_woven(aga, 0) ? 2 : 1;
+    int vx, vy, vw, vh;
+    view(&vx, &vy, &vw, &vh);
 
     for (uint32_t y = 0; y < TV_H; y++) {
-        uint32_t from = y * lines / TV_H;
+        uint32_t from = vy * fields + y * (vh * fields) / TV_H;
         if (from != made) {
-            const uint32_t *pixels = src + from * AGA_OUT_W;
+            const uint32_t *pixels = src + from * AGA_OUT_W + vx;
             for (uint32_t x = 0; x < PIC_W; x++)
-                line.one[x] = le(pixels[x * AGA_OUT_W / PIC_W]);
+                line.one[x] = le(pixels[x * vw / PIC_W]);
             made = from;
         }
         volatile uint64_t *row = (volatile uint64_t *)(tv + y * TV_W + LEFT);
@@ -236,6 +291,11 @@ static void catch_up(void)
 
 static void show_frame(void)
 {
+    if (tv && wipe) {
+        wipe = 0;
+        for (uint32_t i = 0; i < TV_W * TV_H; i++)
+            tv[i] = 0;
+    }
     if (tv && h6_rtg_active()) {
         uint64_t start = counter(), hz = counter_hz();
         static uint64_t due;
@@ -280,9 +340,15 @@ static void machine(void)
     catch_up();
     h6_audio_poll(aga);
     h6_keys_tick();
+    int menu = h6_menu_poll(tv);
     interrupts();
     unlock();
-    show_frame();
+    if (menu) {
+        shown = 0;                      /* wipe the list off when it closes */
+        frame_ready = 0;
+    } else {
+        show_frame();
+    }
     speed_report(counter(), counter_hz());
 }
 
@@ -328,7 +394,7 @@ static void leave(void)
 {
     interrupts();
     unlock();
-    if (!threaded)
+    if (!threaded && !h6_menu_poll(tv))
         show_frame();
 }
 
@@ -508,4 +574,41 @@ void h6_disk_insert(const void *adf, uint32_t size)
         kprintf("[H6] disk image in DF0\n");
     else
         kprintf("[H6] that is not a disk image\n");
+}
+
+void h6_disk_change(int drive, const void *adf, uint32_t size)
+{
+    if (!aga)
+        return;
+    if (!adf)
+        aga_disk_eject(aga, drive);
+    else if (aga_disk_swap(aga, drive, adf, size, 1) != 0)
+        kprintf("[H6] that disk did not go in\n");
+}
+
+void h6_reset_request(void)
+{
+    if (!m68k)
+        return;
+    m68k->INTF.RESET = 1;
+    __asm__ volatile("dsb ish; sev");
+}
+
+void h6_machine_reset(void)
+{
+    lock();
+    aga_reset(aga);
+    cia_reset();
+    h6_keys_reset();
+    h6_ide_reset();
+    h6_boards_reset();
+    ipl = 0;
+    m68k->INTF.IPL = 0;
+    m68k->INTF.RESET = 0;
+    last = counter();
+    frame_ready = 0;
+    shown = 0;
+    wipe = 1;
+    unlock();
+    kprintf("[H6] reset\n");
 }

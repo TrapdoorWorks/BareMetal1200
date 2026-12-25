@@ -169,6 +169,11 @@ static void start_port(void)
     reset_drive();
 }
 
+void h6_ide_reset(void)
+{
+    start_port();
+}
+
 void h6_ide_attach_disk(uint32_t sectors, int (*rw)(uint32_t lba, uint32_t count, uint8_t *data, int write))
 {
     disk.bat = 0;

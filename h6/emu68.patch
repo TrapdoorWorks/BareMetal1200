@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 3c103f4..2cb4a1a 100644
+index 3c103f4..a8b8e12 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -61,7 +61,7 @@ set(M68K_SAVED_TEMPS
@@ -11,7 +11,7 @@ index 3c103f4..2cb4a1a 100644
  set(TARGET "raspi64" CACHE STRING "One of target machines: ${SUPPORTED_TARGETS}")
  set_property(CACHE TARGET PROPERTY STRINGS ${SUPPORTED_TARGETS})
  
-@@ -280,6 +280,30 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
+@@ -280,6 +280,32 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
          install(FILES ${CMAKE_SOURCE_DIR}/blobs/rk3399-pinebookpro.dtb DESTINATION .)
          install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION .)
          install(FILES ${CMAKE_SOURCE_DIR}/scripts/extlinux.conf DESTINATION extlinux/)
@@ -30,6 +30,8 @@ index 3c103f4..2cb4a1a 100644
 +            src/h6/ide_h6.c
 +            src/h6/stick_h6.c
 +            src/h6/rtg_h6.c
++            src/h6/share_h6.c
++            src/h6/floppy_h6.c
 +            src/raspi/topaz.c
 +        )
 +        add_compile_definitions(THEA_H6)
@@ -38,15 +40,35 @@ index 3c103f4..2cb4a1a 100644
 +        file(GLOB AGA_CORE_SRC ${CMAKE_SOURCE_DIR}/src/aga/src/*.c)
 +        list(APPEND TARGET_FILES ${AGA_CORE_SRC})
 +        include_directories(${CMAKE_SOURCE_DIR}/src/aga/include)
-+        set_source_files_properties(${AGA_CORE_SRC} ${CMAKE_SOURCE_DIR}/src/h6/ide_h6.c ${CMAKE_SOURCE_DIR}/src/h6/stick_h6.c PROPERTIES COMPILE_OPTIONS "-Wno-error;-fno-tree-vectorize")
++        set_source_files_properties(${AGA_CORE_SRC} ${CMAKE_SOURCE_DIR}/src/h6/ide_h6.c ${CMAKE_SOURCE_DIR}/src/h6/stick_h6.c PROPERTIES COMPILE_OPTIONS "-Wno-error;-fno-tree-vectorize;-DFRF_VIRTUAL_AGA")
      elseif(${TARGET} STREQUAL "virt")
          list(APPEND TARGET_FILES
              src/virt/start_virt.c
 diff --git a/src/ExecutionLoop.c b/src/ExecutionLoop.c
-index 3a45087..b4e39a7 100644
+index 3a45087..f5144e0 100644
 --- a/src/ExecutionLoop.c
 +++ b/src/ExecutionLoop.c
-@@ -424,7 +424,7 @@ void ProcessIRQ(struct M68KState *ctx)
+@@ -10,6 +10,7 @@
+ #include <M68k.h>
+ #include <support.h>
+ #include <config.h>
++#include "cache.h"
+ #include <arm_neon.h>
+ 
+ #include "disasm.h"
+@@ -405,6 +406,11 @@ void ProcessIRQ(struct M68KState *ctx)
+     uint32_t vector;
+     uint32_t vbr;
+ 
++#ifdef THEA_H6
++    /* the keyboard asked for a reset (h6/chip_h6.c): leave the running loop, MainLoop does it */
++    if (unlikely(ctx->INTF.RESET)) { ARMCode = NULL; return; }
++#endif
++
+     /* Find out requested IPL level based on ARM state and real IPL line */
+     if (ctx->INTF.ARM_err)
+     {
+@@ -424,7 +430,7 @@ void ProcessIRQ(struct M68KState *ctx)
          }
  
          /* Now, if Higher-level interrupt was coming from Paula, report it */
@@ -55,6 +77,52 @@ index 3a45087..b4e39a7 100644
          /* On PiStorm32 IPL level is obtained by second CPU core from the GPIO directly */
          if (ctx->INTF.IPL > level)
          {
+@@ -734,9 +740,17 @@ void JITLoopWithCRC32()
+     }
+ }
+ 
++#ifdef THEA_H6
++void h6_machine_reset(void);
++#endif
++
+ void MainLoop()
+ {
+     struct M68KState *ctx = getCTX();
++#ifdef THEA_H6
++    static struct M68KState cold;       /* as the 68000 first started */
++    cold = *ctx;
++#endif
+ 
+     LRU_InvalidateAll();
+ 
+@@ -745,6 +759,27 @@ void MainLoop()
+     /* The JIT loop is running forever */
+     while(1)
+     {
++#ifdef THEA_H6
++        if (unlikely(ctx->INTF.RESET)) {
++            M68K_SaveContext(ctx);
++            h6_machine_reset();                     /* the devices; clears the request */
++            struct M68KState keep = *ctx;
++            *ctx = cold;
++            ctx->INSN_COUNT = keep.INSN_COUNT;
++            ctx->JIT_UNIT_COUNT = keep.JIT_UNIT_COUNT;
++            ctx->JIT_CACHE_FREE = keep.JIT_CACHE_FREE;
++            ctx->JIT_CACHE_MISS = keep.JIT_CACHE_MISS;
++            ctx->INT64 = keep.INT64;
++            ctx->ISP.u32 = *(volatile uint32_t *)0xf80000;
++            ctx->PC = *(volatile uint32_t *)0xf80004;
++            /* old translations of RAM are checked again before they are used */
++            cache_invalidate_all(ICACHE);
++            LRU_InvalidateAll();
++            EPOCH++;
++            __asm__ volatile("mov "CTX_LAST_PC_ASM", %w0": :"r"(0xffffffff));
++            M68K_LoadContext(ctx);
++        }
++#endif
+ #ifndef PISTORM_ANY_MODEL
+         if (unlikely(PC == 0)) {
+             M68K_SaveContext(ctx);
 diff --git a/src/M68k_LINE4.c b/src/M68k_LINE4.c
 index 5981ec7..1d3e6f8 100644
 --- a/src/M68k_LINE4.c

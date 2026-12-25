@@ -19,6 +19,7 @@
 #include "support.h"
 #include "mmu.h"
 #include "ide_h6.h"
+#include "floppy_h6.h"
 #include "stick_h6.h"
 #include "rtg_h6.h"
 
@@ -110,6 +111,16 @@ static const uint8_t board_nibbles[0x30] = {
 };
 static int board_done;              /* boards placed: the fast memory, then the graphics card (rtg_h6.c) */
 #define BOARDS          2
+
+void h6_boards_reset(void)
+{
+    if (board_done) {
+        mmu_unmap(FAST_ADDR, FAST_SIZE);        /* what is in it stays, for when it is mapped again */
+        mmu_unmap(H6_VRAM_ADDR, H6_VRAM_SIZE);
+    }
+    board_done = 0;
+    h6_rtg_reset();
+}
 
 /* 1 if the address was a board's */
 int h6_board_read(uint64_t *value, int size, uint64_t far)
@@ -424,5 +435,7 @@ int h6_rom_install(const void *image, uint32_t size)
         drive_insert(p + ROM_SIZE + adf, drive);
     else
         drive_from_stick();
+    if (!adf)
+        h6_floppy_boot();
     return 1;
 }

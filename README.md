@@ -2,7 +2,7 @@
 
 An Amiga on THE A1200 with no operating system underneath.
 
-**Status: early. On a real THE A1200 it boots Kickstart 3.1 and Workbench from a hard drive image on a USB stick, and changes are kept. Keyboard and mouse work, sound comes out over HDMI and the picture fills the screen's height. A drive set up for WinUAE's `uaegfx` graphics card gets a 1280x720 Workbench on the card. It is started from a PC over FEL; there is no installer or release. You supply your own Kickstart and drive.**
+**Status: early. On a real THE A1200 it boots Kickstart 3.1 and Workbench from a hard drive image on a USB stick, and changes are kept. Keyboard and mouse work, sound comes out over HDMI and the Amiga's screens fill the TV's height at 4:3. Floppy images on the stick go into DF0 or DF1 from a list on the screen. A drive set up for WinUAE's `uaegfx` graphics card gets a 1280x720 Workbench on the card. It is started from a PC over FEL; there is no installer or release. You supply your own Kickstart and drive.**
 
 ## The idea
 
@@ -17,13 +17,13 @@ the same kind of processor cores (Cortex-A53).
 |---|---|
 | Starting our own code on the machine | done in [trapdoor-linux](https://github.com/TrapdoorWorks/trapdoor-linux): boot chain, FEL loading, backup and restore |
 | Emu68 on the H6 | runs the 68000 on one core and the chips on a second (`h6/`); seen on a machine |
-| Picture over HDMI | a fixed 720p picture, set up by the boot loader (`hdmi/`); the Amiga's picture fills its height |
+| Picture over HDMI | a fixed 720p picture, set up by the boot loader (`hdmi/`); the Amiga's display window fills its height at 4:3, with black bars at the sides |
 | Sound over HDMI | works on the machine (`h6/audio_h6.c`): Paula at 48 kHz, two short notes at the start |
 | Mouse and keyboard | our own USB driver (`h6/usb_h6.c`, tested in QEMU by `usbtest/run.sh`); mouse and keyboard work on a machine, 2026-12-24 |
 | USB sticks | one stick, for the boot files and the hard drive |
 | Hard drive | a Gayle IDE drive, from an image file (below) |
 | Gamepads | not started |
-| AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; a floppy drive that reads a disk image; a USB mouse and keyboard |
+| AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; floppy drives DF0 and DF1 that read disk images; a USB mouse and keyboard |
 
 ## Steps
 
@@ -72,6 +72,15 @@ ended. Seen on a machine: Workbench boots from the stick, and a new drawer was s
 
 A drive image of up to 64 MB can instead be appended to a 512 KB ROM file (after the disk image, if there is one). It is
 held in memory, and changes to it are lost.
+
+## Floppy disks and restarting
+
+Put `.adf` files in `baremetal/floppies` on the stick. The side button (or F12) lists them over the picture: up and down
+choose a disk, left and right the drive (DF0 or DF1), Return puts it in, Shift+Return also restarts the Amiga (to boot
+a game), Esc goes back. `baremetal/df0.adf` and `baremetal/df1.adf` are in their drives from power-on. Disks are write
+protected.
+
+Ctrl and both Amiga keys restart the Amiga. Memory, the hard drive and the disks stay.
 
 ## Graphics card
 

@@ -13,3 +13,5 @@ uint64_t h6_ide_read(uint32_t addr, int size);
 void h6_ide_write(uint32_t addr, uint64_t value, int size);
 /* 1 while Gayle asks for the level 2 interrupt */
 int h6_ide_irq(void);
+/* the port as at power on; the drive and what is on it stay */
+void h6_ide_reset(void);

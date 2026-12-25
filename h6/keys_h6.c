@@ -11,6 +11,8 @@
 #include "cia_h6.h"
 #include "usb_h6.h"
 #include "keys_h6.h"
+#include "floppy_h6.h"
+#include "chip_h6.h"
 
 #define NONE    0xff
 #define UP      0x80
@@ -76,7 +78,7 @@ static uint8_t code_of(uint8_t usage)
     return usage >= 4 && usage - 4 < (int)sizeof keys ? keys[usage - 4] : NONE;
 }
 
-void usb_h6_keyboard(const uint8_t report[8])
+static void amiga_keys(const uint8_t report[8])
 {
     if (report[2] == 1)         /* too many keys down to tell which */
         return;
@@ -97,6 +99,28 @@ void usb_h6_keyboard(const uint8_t report[8])
 
     for (int i = 0; i < 8; i++)
         last[i] = report[i];
+}
+
+void usb_h6_keyboard(const uint8_t report[8])
+{
+    static const uint8_t none[8];
+    static int held;
+
+    /* Ctrl and both Amiga keys */
+    int reset = (report[0] & 0x11) && (report[0] & 0x08) && (report[0] & 0x80);
+    if (reset && !held)
+        h6_reset_request();
+    held = reset;
+
+    /* while the disk list is up the Amiga sees no keys */
+    amiga_keys(h6_menu_keyboard(report) ? none : report);
+}
+
+void h6_keys_reset(void)
+{
+    head = tail = 0;
+    waiting = 0;
+    caps = 0;
 }
 
 /* send the next code once the Amiga is ready for it, or has not answered for a while */

@@ -3,3 +3,5 @@
 
 /* from the timer interrupt: pass the next key code on, if the Amiga is ready */
 void h6_keys_tick(void);
+/* forget what is waiting to be sent */
+void h6_keys_reset(void);
