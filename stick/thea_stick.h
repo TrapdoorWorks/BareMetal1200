@@ -33,6 +33,7 @@ static struct cyclic_info stick_cyclic;
 static u64 stick_was;           /* the hub ports that had something on them */
 static ulong stick_looked;
 static int stick_read_once;
+static int stick_waited;        /* the button has been asked for */
 
 /* runs while the USB code waits: the light goes on flickering, and a press of the button is not missed */
 static void stick_blink(struct cyclic_info *c)

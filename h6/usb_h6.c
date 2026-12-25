@@ -445,6 +445,15 @@ static void interface_start(struct device *d, int keyboard, int number, int addr
     control(d, 0x21, 11, 0, number, 0);             /* boot protocol */
     control(d, 0x21, 10, 0, number, 0);             /* report only when something changes; some refuse */
 
+    /* what is down already: a key held since before now would otherwise not be heard of */
+    if (keyboard && control(d, 0xa1, 1, 0x100, number, 8) >= 1) {
+        uint8_t r[8];
+
+        for (int i = 0; i < 8; i++)
+            r[i] = data8(i);
+        usb_h6_keyboard(r);
+    }
+
     kprintf("[USB] %s ready\n", keyboard ? "keyboard" : "mouse");
     hid_count++;
     hid_queue(h);

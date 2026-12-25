@@ -28,11 +28,14 @@ start, linux = old.split('then setenv bootargs', 1)
 # the sockets' 5 V (PM0 out, high), first thing, so that a stick is awake by the time the button is pressed
 power = ('setexpr.l a *0x07022024; setexpr a ${a} "|" 7; setexpr a ${a} "^" 6; mw.l 0x07022024 ${a}; '
          'setexpr.l d *0x07022034; setexpr d ${d} "|" 1; mw.l 0x07022034 ${d}; ')
-# the stick is looked at after the button, so that it can be put in while the machine waits
-# the wait itself reads the sockets (thea_stick.h)
-stick = ('if thea_nand wait; then '
-         'if load usb 0 0x43200000 baremetal/boot.txt; then env import -t 0x43200000 ${filesize} thea_stick; '
-         'thea_screen; '      # HDMI is off until here
+# The stick is looked at after the button, so that it can be put in while the machine waits; the wait itself reads the
+# sockets (thea_stick.h).
+# Every drive is tried. What the stick's script can rely on: thea_loader, the version of this arrangement, and
+# thea_dev, the drive it was found on. If the script comes back, Linux starts at once.
+stick = ('if thea_nand wait; then setenv thea_loader 1; setenv thea_dev; '
+         'for d in 0 1 2 3; do if test -z "${thea_dev}"; then '
+         'if load usb ${d} 0x43200000 baremetal/boot.txt; then setenv thea_dev ${d}; fi; fi; done; '
+         'if test -n "${thea_dev}"; then env import -t 0x43200000 ${filesize} thea_stick; '
          'setenv fdt_high 0xffffffffffffffff; setenv initrd_high 0xffffffffffffffff; '
          'run thea_stick; setenv fdt_high; setenv initrd_high; thea_nand load 64; fi; usb stop; fi; ')
 assert start.count('if thea_nand load 64; ') == 1
@@ -45,7 +48,7 @@ lines[at[0]] = "BOOTCMD='" + new + "'"
 s = '\n'.join(lines)
 a = '--disable ENV_IS_IN_FAT'
 assert s.count(a) == 1
-s = s.replace(a, a + ' --enable FS_EXFAT --enable VIDEO_THEA_H6 --disable VIDEO_LOGO')
+s = s.replace(a, a + ' --enable FS_EXFAT --enable VIDEO_THEA_H6 --disable VIDEO_LOGO --enable CMD_CACHE')
 open(path, 'w', newline='\n').write(s)
 open(keep, 'w', newline='\n').write(new)
 EOF
@@ -61,6 +64,9 @@ def sub(a, b):
     s = s.replace(a, b)
 sub('static int led_wait(void)\n{\n\tled_loading = 0;\n',
     '#include "thea_stick.h"\n\nstatic int led_wait(void)\n{\n\tled_loading = 0;\n\tstick_first();\n')
+# the button is asked for once: if the stick's script comes back, Linux is loaded again and started without a press
+sub('\tif (!led_pressed && !led_reboot) {\n', '\tif (!led_pressed && !led_reboot && !stick_waited) {\n')
+sub('\tled_set(PL_POWER, 1);\n\tprintf("THEA: %s', '\tstick_waited = 1;\n\tled_set(PL_POWER, 1);\n\tprintf("THEA: %s')
 sub('\t\t\tled_button();\n\t\t\tmdelay(10);\n', '\t\t\tled_button();\n\t\t\tstick_watch();\n\t\t\tmdelay(10);\n')
 open(path, 'w', newline='\n').write(s)
 EOF
@@ -86,7 +92,7 @@ B=$out/work/boot/out
 python3 -I - "$B/u-boot.config" "$out/bootcommand.txt" <<'EOF'
 import sys
 config = open(sys.argv[1]).read().split('\n')
-for want in ('CONFIG_FS_EXFAT=y', 'CONFIG_VIDEO_THEA_H6=y'):
+for want in ('CONFIG_FS_EXFAT=y', 'CONFIG_VIDEO_THEA_H6=y', 'CONFIG_CMD_CACHE=y', 'CONFIG_CMD_GO=y'):
     assert want in config, want + ' is not in this build'
 got = [l for l in config if l.startswith('CONFIG_BOOTCOMMAND=')][0].split('=', 1)[1][1:-1].replace('\\"', '"')
 assert got == open(sys.argv[2]).read(), 'the boot command in the build is not the one asked for:\n' + got
