@@ -1,7 +1,8 @@
 #!/bin/bash
 # The boot loader for the NAND that can start bare metal from a USB stick: Trapdoor Linux's boot chain (v1.1.1), and
-#   - with baremetal/boot.txt on a stick: wait for the power button, then run what boot.txt says
-#   - without it: start Linux from the NAND, as before
+# waits for the power button as before, then looks for a stick:
+#   - with baremetal/boot.txt on it: run what boot.txt says
+#   - without it: start Linux from the NAND
 # usage: stick/build.sh [output folder]     Writes nothing to any machine. Needs what trapdoor-linux's boot/build.sh needs.
 # Results: uboot-nand.raw (NAND page image of the boot loader, for blocks 480 and 496) and u-boot-fel-test.bin (the same
 # boot loader behind the first stage, to try it over FEL before it is written).
@@ -24,14 +25,18 @@ at = [i for i, l in enumerate(lines) if l.startswith("BOOTCMD='")]
 assert len(at) == 1
 old = lines[at[0]][len("BOOTCMD='"):-1]
 start, linux = old.split('then setenv bootargs', 1)
-# the sockets' 5 V (PM0 out, high), then the stick
-stick = ('setexpr.l a *0x07022024; setexpr a ${a} "|" 7; setexpr a ${a} "^" 6; mw.l 0x07022024 ${a}; '
-         'setexpr.l d *0x07022034; setexpr d ${d} "|" 1; mw.l 0x07022034 ${d}; sleep 2; usb start; '
+# the sockets' 5 V (PM0 out, high), first thing, so that a stick is awake by the time the button is pressed
+power = ('setexpr.l a *0x07022024; setexpr a ${a} "|" 7; setexpr a ${a} "^" 6; mw.l 0x07022024 ${a}; '
+         'setexpr.l d *0x07022034; setexpr d ${d} "|" 1; mw.l 0x07022034 ${d}; ')
+# the stick is looked at after the button, so that it can be put in while the machine waits
+stick = ('if thea_nand wait; then usb start; '
          'if load usb 0 0x43200000 baremetal/boot.txt; then env import -t 0x43200000 ${filesize} thea_stick; '
-         'if thea_nand wait; then setenv fdt_high 0xffffffffffffffff; setenv initrd_high 0xffffffffffffffff; '
-         'run thea_stick; setenv fdt_high; setenv initrd_high; thea_nand load 64; fi; fi; usb stop; ')
+         'setenv fdt_high 0xffffffffffffffff; setenv initrd_high 0xffffffffffffffff; '
+         'run thea_stick; setenv fdt_high; setenv initrd_high; thea_nand load 64; fi; usb stop; fi; ')
+assert start.count('if thea_nand load 64; ') == 1
+start = start.replace('if thea_nand load 64; ', power + 'if thea_nand load 64; ')
 # the build writes this with sed, where an & would stand for something else
-assert '&' not in stick
+assert '&' not in power + stick
 new = start + 'then ' + stick + 'setenv bootargs' + linux
 assert "'" not in new
 lines[at[0]] = "BOOTCMD='" + new + "'"
