@@ -16,7 +16,7 @@ the same kind of processor cores (Cortex-A53).
 | Part | Where it stands |
 |---|---|
 | Starting our own code on the machine | done in [trapdoor-linux](https://github.com/TrapdoorWorks/trapdoor-linux): boot chain, FEL loading, backup and restore |
-| Emu68 on the H6 | runs on one core and runs a small 68000 program (`h6/`) |
+| Emu68 on the H6 | runs the 68000 on one core and the chips on a second (`h6/`); seen on a machine |
 | Picture over HDMI | a fixed 720p picture, set up by the boot loader (`hdmi/`) |
 | Sound over HDMI | not started |
 | Mouse and keyboard | our own USB driver (`h6/usb_h6.c`, tested in QEMU by `usbtest/run.sh`); mouse and keyboard work on a machine, 2026-12-24 |
@@ -49,6 +49,7 @@ A1200) reaches its insert-disk screen, in QEMU and on a machine. The stand-in RO
 `m68k/rom/`) checks, in QEMU, the places a Kickstart looks at. `start.cmd rom kick.rom disk.adf` also puts an 880 KB disk image in DF0, write protected. `testdisk.adf` (from
 `m68k/disk/`) is a boot disk of our own for testing it. Workbench 3.1 booted from a disk image this way on a machine, 2026-12-24.
 `start.cmd rom` runs the processor at 1.8 GHz. SysInfo on a machine, 2026-12-24: 205,832 Dhrystones (58,775 at 888 MHz).
+The chips now run on a second core: 333,727 Dhrystones and 49 pictures a second on a machine.
 The Amiga has 2 MB of chip memory and, as a Zorro II board, 8 MB of fast memory (seen on a machine; SysInfo's
 processor score is the same with it, 207,315).
 Kickstart ROMs are licensed
