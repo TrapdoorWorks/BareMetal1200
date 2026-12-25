@@ -29,7 +29,8 @@ start, linux = old.split('then setenv bootargs', 1)
 power = ('setexpr.l a *0x07022024; setexpr a ${a} "|" 7; setexpr a ${a} "^" 6; mw.l 0x07022024 ${a}; '
          'setexpr.l d *0x07022034; setexpr d ${d} "|" 1; mw.l 0x07022034 ${d}; ')
 # the stick is looked at after the button, so that it can be put in while the machine waits
-stick = ('if thea_nand wait; then usb start; '
+# the wait itself reads the sockets (thea_stick.h)
+stick = ('if thea_nand wait; then '
          'if load usb 0 0x43200000 baremetal/boot.txt; then env import -t 0x43200000 ${filesize} thea_stick; '
          'setenv fdt_high 0xffffffffffffffff; setenv initrd_high 0xffffffffffffffff; '
          'run thea_stick; setenv fdt_high; setenv initrd_high; thea_nand load 64; fi; usb stop; fi; ')
@@ -46,6 +47,21 @@ assert s.count(a) == 1
 s = s.replace(a, a + ' --enable FS_EXFAT --enable VIDEO_THEA_H6')
 open(path, 'w', newline='\n').write(s)
 open(keep, 'w', newline='\n').write(new)
+EOF
+# the wait for the power button also watches the sockets
+cp "$here/thea_stick.h" "$T/boot/u-boot/new/cmd/"
+python3 -I - "$T/boot/u-boot/new/cmd/thea_leds.h" <<'EOF'
+import sys
+path = sys.argv[1]
+s = open(path).read().replace('\r\n', '\n')
+def sub(a, b):
+    global s
+    assert s.count(a) == 1, a
+    s = s.replace(a, b)
+sub('static int led_wait(void)\n{\n\tled_loading = 0;\n',
+    '#include "thea_stick.h"\n\nstatic int led_wait(void)\n{\n\tled_loading = 0;\n\tstick_first();\n')
+sub('\t\t\tled_button();\n\t\t\tmdelay(10);\n', '\t\t\tled_button();\n\t\t\tstick_watch();\n\t\t\tmdelay(10);\n')
+open(path, 'w', newline='\n').write(s)
 EOF
 bash "$T/boot/build.sh" "$out/work"
 
