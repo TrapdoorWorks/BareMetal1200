@@ -52,6 +52,8 @@ A1200) reaches its insert-disk screen, in QEMU and on a machine. The stand-in RO
 The chips now run on a second core: 333,727 Dhrystones and 49 pictures a second on a machine.
 The Amiga has 2 MB of chip memory and, as a Zorro II board, 8 MB of fast memory (seen on a machine; SysInfo's
 processor score is the same with it, 207,315).
+With the files in a `baremetal` folder on a USB stick, only the boot loader has to be sent over FEL (`fel/uEnv-stick.txt`,
+`fel/stick-boot.txt`): Workbench came up this way on a machine, 2026-12-24.
 Kickstart ROMs are licensed
 software and are not part of this repository.
 
