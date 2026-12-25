@@ -79,7 +79,7 @@ square: movea.l #0x10000+216*40,%a1     | 48x24 at line 216, in all three planes
         move.w  #0,0x042(%a5)
         move.w  #34,0x066(%a5)          | BLTDMOD
         move.l  %a1,0x054(%a5)          | BLTDPT
-        move.w  #(24<<6)|3,0x058(%a5)   | BLTSIZE: starts it
+        move.w  #24*64+3,0x058(%a5)   | BLTSIZE: starts it
         adda.l  #0x2800,%a1
         dbra    %d4,2b
         rts
