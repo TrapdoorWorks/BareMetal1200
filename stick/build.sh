@@ -32,6 +32,7 @@ power = ('setexpr.l a *0x07022024; setexpr a ${a} "|" 7; setexpr a ${a} "^" 6; m
 # the wait itself reads the sockets (thea_stick.h)
 stick = ('if thea_nand wait; then '
          'if load usb 0 0x43200000 baremetal/boot.txt; then env import -t 0x43200000 ${filesize} thea_stick; '
+         'setenv thea_screen 1; cls; '      # HDMI is off until here
          'setenv fdt_high 0xffffffffffffffff; setenv initrd_high 0xffffffffffffffff; '
          'run thea_stick; setenv fdt_high; setenv initrd_high; thea_nand load 64; fi; usb stop; fi; ')
 assert start.count('if thea_nand load 64; ') == 1
@@ -44,7 +45,7 @@ lines[at[0]] = "BOOTCMD='" + new + "'"
 s = '\n'.join(lines)
 a = '--disable ENV_IS_IN_FAT'
 assert s.count(a) == 1
-s = s.replace(a, a + ' --enable FS_EXFAT --enable VIDEO_THEA_H6')
+s = s.replace(a, a + ' --enable FS_EXFAT --enable VIDEO_THEA_H6 --enable CMD_CLS --disable VIDEO_LOGO')
 open(path, 'w', newline='\n').write(s)
 open(keep, 'w', newline='\n').write(new)
 EOF
@@ -63,13 +64,29 @@ sub('static int led_wait(void)\n{\n\tled_loading = 0;\n',
 sub('\t\t\tled_button();\n\t\t\tmdelay(10);\n', '\t\t\tled_button();\n\t\t\tstick_watch();\n\t\t\tmdelay(10);\n')
 open(path, 'w', newline='\n').write(s)
 EOF
+# the screen stays dark on the way to Linux: HDMI is only switched on once thea_screen is set. Its driver leaves the
+# lights to the boot loader's own code
+python3 -I - "$T/boot/u-boot/new/drivers/video/thea_h6_video.c" <<'EOF'
+import sys
+path = sys.argv[1]
+s = open(path).read().replace('\r\n', '\n')
+def sub(a, b):
+    global s
+    assert s.count(a) == 1, a
+    s = s.replace(a, b)
+sub('#include <dw_hdmi.h>\n', '#include <dw_hdmi.h>\n#include <env.h>\n')
+sub('\twritel(0x11717777, PL_CFG);\n\tsetbits_le32(PL_DATA, BIT(7));\t\t/* floppy light: started */\n',
+    '\tif (!env_get("thea_screen"))\n\t\treturn -ENODEV;\n')
+sub('\tsetbits_le32(PL_DATA, BIT(6));\t\t/* hard drive light: done */\n', '')
+open(path, 'w', newline='\n').write(s)
+EOF
 bash "$T/boot/build.sh" "$out/work"
 
 B=$out/work/boot/out
 python3 -I - "$B/u-boot.config" "$out/bootcommand.txt" <<'EOF'
 import sys
 config = open(sys.argv[1]).read().split('\n')
-for want in ('CONFIG_FS_EXFAT=y', 'CONFIG_VIDEO_THEA_H6=y'):
+for want in ('CONFIG_FS_EXFAT=y', 'CONFIG_VIDEO_THEA_H6=y', 'CONFIG_CMD_CLS=y'):
     assert want in config, want + ' is not in this build'
 got = [l for l in config if l.startswith('CONFIG_BOOTCOMMAND=')][0].split('=', 1)[1][1:-1].replace('\\"', '"')
 assert got == open(sys.argv[2]).read(), 'the boot command in the build is not the one asked for:\n' + got
