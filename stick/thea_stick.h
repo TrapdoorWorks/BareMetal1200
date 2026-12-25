@@ -11,6 +11,24 @@
 #include <usb.h>
 #include <dm/uclass.h>
 
+/* `thea_screen`: HDMI stays off on the way to Linux; this switches it on. The hard drive light says that it did. */
+static int do_thea_screen(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	struct udevice *dev;
+	int ret;
+
+	env_set("thea_screen", "1");
+	ret = uclass_first_device_err(UCLASS_VIDEO, &dev);
+	if (ret) {
+		printf("THEA: no picture (%d)\n", ret);
+		return CMD_RET_FAILURE;
+	}
+	led_set(PL_HDD, 1);
+	return 0;
+}
+
+U_BOOT_CMD(thea_screen, 1, 0, do_thea_screen, "switch the HDMI picture on", "");
+
 static struct cyclic_info stick_cyclic;
 static u64 stick_was;           /* the hub ports that had something on them */
 static ulong stick_looked;
