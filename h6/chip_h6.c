@@ -1,11 +1,11 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * Connects the AGA chip core (aga/) to Emu68 on the H6. The 68000's accesses to 0xDFF000..0xDFF1FF fault, and Emu68's
- * fault handler hands them here. There is one core, so the chips have no core of their own: each access first brings the
- * beam up to date with the time that has passed, which runs the copper, blitter and playfield up to now and, at the end
- * of a frame, puts the picture on the TV. A program that leaves the registers alone stops the chips: interrupts from a
- * timer are a later step.
+ * Connects the AGA chip core (aga/) and the CIAs (cia_h6.c) to Emu68 on the H6. The 68000's accesses to the chip
+ * registers at 0xDFF000 and the CIAs at 0xBFD000 fault, and Emu68's fault handler hands them here. There is one core, so
+ * the chips have no core of their own: each access, and a timer interrupt every millisecond (irq_h6.c), first brings
+ * them up to date with the time that has passed, which runs the copper, blitter, playfield and CIA timers up to now and,
+ * at the end of a frame, puts the picture on the TV. What Paula then asks for is Emu68's interrupt level.
  */
 
 #include <stdbool.h>
@@ -14,6 +14,8 @@
 
 #include "aga/chipset.h"
 #include "chip_h6.h"
+#include "cia_h6.h"
+#include "M68k.h"
 #include "support.h"
 
 #define TV_W        1280
@@ -27,6 +29,7 @@ static aga_t *aga;
 static volatile uint32_t *tv;
 static uint64_t last;       /* counter value up to which the beam has run */
 static int frame_ready, shown;
+static int ipl;             /* the level Paula asks for */
 
 static inline uint64_t counter(void)
 {
@@ -58,6 +61,28 @@ static void frame_done(void *user)
     frame_ready = 1;
 }
 
+static void ipl_changed(void *user, int level)
+{
+    (void)user;
+    ipl = level;
+}
+
+/* after anything that may have changed the CIAs or Paula: pass their interrupts on */
+static void interrupts(void)
+{
+    int irq = cia_irq();
+
+    /* the CIAs hold their interrupt lines until their ICR is read */
+    if (irq & CIA_IRQ_PORTS)
+        aga_custom_wput(aga, 0x09c, 0x8008);
+    if (irq & CIA_IRQ_EXTER)
+        aga_custom_wput(aga, 0x09c, 0xa000);
+
+    struct M68KState *ctx;
+    __asm__ volatile("mov %0, " CTX_POINTER_ASM : "=r"(ctx));
+    ctx->INTF.IPL = ipl;
+}
+
 static void present(void)
 {
     const uint32_t *src = aga_framebuffer(aga);
@@ -67,7 +92,6 @@ static void present(void)
         for (uint32_t i = 0; i < TV_W * TV_H; i++)
             tv[i] = 0;
         shown = 1;
-        kprintf("[H6] first picture from the chips\n");
     }
     for (uint32_t y = 0; y < AGA_OUT_H; y++, src += AGA_OUT_W) {
         volatile uint32_t *row = tv + (TOP + 2 * y) * TV_W + LEFT;
@@ -93,6 +117,7 @@ static void catch_up(void)
         last += cck * hz / CCK_HZ;
     }
     aga_run_cycles(aga, (int)cck);
+    cia_run((uint32_t)cck, frame_ready);
 
     if (frame_ready) {
         frame_ready = 0;
@@ -101,6 +126,20 @@ static void catch_up(void)
             last = counter();   /* the beam stands still while the picture is copied */
         }
     }
+}
+
+/* from the timer interrupt, which is only on once the 68000 runs */
+void h6_chip_tick(void)
+{
+    if (!aga)
+        return;
+    catch_up();
+    interrupts();
+}
+
+static int cia_address(uint64_t far)
+{
+    return aga && far >= 0x00bfd000 && far <= 0x00bfefff;
 }
 
 static int chip_address(uint64_t *far)
@@ -113,8 +152,16 @@ static int chip_address(uint64_t *far)
 
 int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
-    if (!chip_address(&far))
-        return 0;
+    if (!chip_address(&far)) {
+        if (!cia_address(far))
+            return 0;
+        catch_up();
+        /* byte by byte, the first one highest */
+        for (int i = 0; i < size && i < 8; i++)
+            cia_write(far + i, value >> (8 * (size - 1 - i)));
+        interrupts();
+        return 1;
+    }
     catch_up();
 
     uint32_t reg = far & 0x1ff;
@@ -133,13 +180,23 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
         aga_write(aga, reg + 4, (uint32_t)value, 4);
         break;
     }
+    interrupts();
     return 1;
 }
 
 int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
 {
-    if (!chip_address(&far))
-        return 0;
+    if (!chip_address(&far)) {
+        if (!cia_address(far))
+            return 0;
+        catch_up();
+        uint64_t v = 0;
+        for (int i = 0; i < size && i < 8; i++)
+            v = v << 8 | cia_read(far + i);
+        *value = v;
+        interrupts();
+        return 1;
+    }
     catch_up();
 
     uint32_t reg = far & 0x1ff;
@@ -158,6 +215,7 @@ int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
         *value |= aga_read(aga, reg + 4, 4);
         break;
     }
+    interrupts();
     return 1;
 }
 
@@ -175,9 +233,10 @@ void h6_chip_init(uint64_t phys, void *screen)
         kprintf("[H6] no memory for the chip core\n");
         return;
     }
-    aga_hooks_t hooks = { .frame_done = frame_done };
+    aga_hooks_t hooks = { .frame_done = frame_done, .ipl_changed = ipl_changed };
     aga_set_hooks(aga, &hooks);
 
+    cia_reset();
     tv = screen;
     last = counter();
     kprintf("[H6] chip registers connected, %d KB of chip memory\n", (int)(H6_CHIP_SIZE >> 10));

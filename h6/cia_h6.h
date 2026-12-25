@@ -1,0 +1,11 @@
+/* The Amiga's two CIA chips, as much of them as is needed: see cia_h6.c */
+#include <stdint.h>
+
+#define CIA_IRQ_PORTS   1       /* CIA-A asks for Paula's PORTS interrupt */
+#define CIA_IRQ_EXTER   2       /* CIA-B asks for EXTER */
+
+void cia_reset(void);
+void cia_run(uint32_t cck, uint32_t frames);
+uint8_t cia_read(uint32_t addr);
+void cia_write(uint32_t addr, uint8_t value);
+int cia_irq(void);

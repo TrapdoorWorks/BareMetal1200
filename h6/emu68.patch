@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 3c103f4..ba2634e 100644
+index 3c103f4..e830f83 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -61,7 +61,7 @@ set(M68K_SAVED_TEMPS
@@ -11,7 +11,7 @@ index 3c103f4..ba2634e 100644
  set(TARGET "raspi64" CACHE STRING "One of target machines: ${SUPPORTED_TARGETS}")
  set_property(CACHE TARGET PROPERTY STRINGS ${SUPPORTED_TARGETS})
  
-@@ -280,6 +280,22 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
+@@ -280,6 +280,24 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
          install(FILES ${CMAKE_SOURCE_DIR}/blobs/rk3399-pinebookpro.dtb DESTINATION .)
          install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION .)
          install(FILES ${CMAKE_SOURCE_DIR}/scripts/extlinux.conf DESTINATION extlinux/)
@@ -22,6 +22,8 @@ index 3c103f4..ba2634e 100644
 +            src/h6/screen_h6.c
 +            src/h6/aga_libc.c
 +            src/h6/chip_h6.c
++            src/h6/cia_h6.c
++            src/h6/irq_h6.c
 +            src/raspi/topaz.c
 +        )
 +        add_compile_definitions(THEA_H6)
@@ -34,6 +36,32 @@ index 3c103f4..ba2634e 100644
      elseif(${TARGET} STREQUAL "virt")
          list(APPEND TARGET_FILES
              src/virt/start_virt.c
+diff --git a/src/ExecutionLoop.c b/src/ExecutionLoop.c
+index 3a45087..b4e39a7 100644
+--- a/src/ExecutionLoop.c
++++ b/src/ExecutionLoop.c
+@@ -424,7 +424,7 @@ void ProcessIRQ(struct M68KState *ctx)
+         }
+ 
+         /* Now, if Higher-level interrupt was coming from Paula, report it */
+-#if defined(PISTORM)
++#if defined(PISTORM) || defined(THEA_H6)
+         /* On PiStorm32 IPL level is obtained by second CPU core from the GPIO directly */
+         if (ctx->INTF.IPL > level)
+         {
+diff --git a/src/M68k_LINE4.c b/src/M68k_LINE4.c
+index 5981ec7..1d3e6f8 100644
+--- a/src/M68k_LINE4.c
++++ b/src/M68k_LINE4.c
+@@ -1739,7 +1739,7 @@ static uint32_t EMIT_STOP(struct TranslatorContext *ctx, uint16_t opcode)
+ 
+     EMIT(ctx, mrs(timereg, sys_CNTPCT_EL0));
+ 
+-#ifndef PISTORM_ANY_MODEL
++#if !defined(PISTORM_ANY_MODEL) && !defined(THEA_H6)
+     /* Non pistorm machines wait for interrupt only */
+     EMIT(ctx, wfi());
+ #else
 diff --git a/src/aarch64/mmu.c b/src/aarch64/mmu.c
 index 704f194..a5421c3 100644
 --- a/src/aarch64/mmu.c
@@ -60,7 +88,7 @@ index 704f194..a5421c3 100644
                  update_needed = 1;
                  mmu_ploc = addr + size;
 diff --git a/src/aarch64/start.c b/src/aarch64/start.c
-index b42b7a2..f1b0167 100644
+index b42b7a2..859d89d 100644
 --- a/src/aarch64/start.c
 +++ b/src/aarch64/start.c
 @@ -1213,6 +1213,11 @@ void boot(void *dtree)
@@ -83,11 +111,34 @@ index b42b7a2..f1b0167 100644
  
      __asm__ volatile("msr VBAR_EL1, %0"::"r"((uintptr_t)&__vectors_start));
      kprintf("[BOOT] VBAR set to %p\n", (uintptr_t)&__vectors_start);
+@@ -1877,6 +1883,12 @@ __asm__ volatile(
+     /* Save the context to CTX_POINTER_ASM, it will be fetched in main loop */
+     __asm__ volatile("mov "CTX_POINTER_ASM", %0"::"r"(&__m68k));
+ 
++#ifdef THEA_H6
++    /* the timer interrupt, now that there is a CPU context to raise interrupts in */
++    void h6_irq_start(void);
++    h6_irq_start();
++#endif
++
+     /* Fire PPC */
+     extern spinlock_t PPCStart;
+     spinlock_release(&PPCStart);
 diff --git a/src/aarch64/vectors.c b/src/aarch64/vectors.c
-index 6f5c14f..ae51b48 100644
+index 6f5c14f..f2ff46d 100644
 --- a/src/aarch64/vectors.c
 +++ b/src/aarch64/vectors.c
-@@ -715,10 +715,19 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
+@@ -148,6 +148,9 @@ void  __attribute__((used)) __stub_vectors()
+ "                                       \n"
+ "       .balign 0x80                    \n"
+ "curr_el_spx_irq:                       \n" // The exception handler for an IRQ exception from 
++#ifdef THEA_H6
++"       b h6_irq_entry                  \n" // h6/irq_h6.c; what follows is not reached
++#endif
+ "       stp x0, x1, [sp, -16]!          \n" // the current EL using the current SP.
+ "       mrs x0, MPIDR_EL1               \n" // Check CPU core id
+ "       tst x0, #3                      \n" // if Core ID != 0
+@@ -715,10 +718,19 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
  
  #else
  
@@ -107,7 +158,7 @@ index 6f5c14f..ae51b48 100644
      if (far == globals.debug_port_addr && size == 1) {
          kprintf("%c", value);
          return 1;
-@@ -750,6 +759,11 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
+@@ -750,6 +762,11 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
  int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far)
  {
      D(kprintf("[JIT:SYS] SYSReadValFromAddr(%d, %p)\n", size, far));

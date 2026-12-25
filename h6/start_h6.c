@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 #include "chip_h6.h"
+#include "devicetree.h"
 #include "A64.h"
 #include "config.h"
 #include "support.h"
@@ -101,5 +102,14 @@ void platform_post_init()
     mmu_map(chip_phys, 0, H6_CHIP_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
     /* Emu68 leaves the low 16 MB mapped straight through: the chip registers must fault, to reach h6_chip_*() */
     mmu_unmap(0x00dff000, 0x1000);
+    mmu_unmap(0x00bfd000, 0x2000);      /* the CIAs */
     h6_chip_init(chip_phys, framebuffer);
+
+    /* the interrupt controller: on the H6, or on QEMU's virt machine, where this is tested */
+    int qemu = dt_find_node("/intc@8000000") != NULL;
+    uintptr_t gicd = qemu ? 0x08000000 : 0x03021000;
+    uintptr_t gicc = qemu ? 0x08010000 : 0x03022000;
+    map_device(gicd);
+    map_device(gicc);
+    h6_irq_init(gicd, gicc);
 }
