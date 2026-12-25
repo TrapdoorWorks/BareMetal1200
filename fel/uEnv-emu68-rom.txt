@@ -4,4 +4,4 @@ stdin=serial
 stdout=serial,vidconsole
 fdt_high=0xffffffffffffffff
 initrd_high=0xffffffffffffffff
-bootcmd=fdt addr 0x4fa00000; fdt resize 4096; booti 0x44000000 0x48000000:80000 0x4fa00000
+bootcmd=setexpr.l axi *0x03001500; setexpr xtal ${axi} "&" 0xfcffffff; mw.l 0x03001500 ${xtal}; setexpr.l pll *0x03001000; setexpr pll ${pll} "&" 0xffff00ff; setexpr pll ${pll} "|" 0x4a00; mw.l 0x03001000 ${pll}; sleep 0.1; mw.l 0x03001500 ${axi}; md.l 0x03001000 1; fdt addr 0x4fa00000; fdt resize 4096; booti 0x44000000 0x48000000:80000 0x4fa00000

@@ -48,6 +48,7 @@ interrupt (vertical blank, CIA-A, CIA-B). Neither has been tried on a machine.
 A1200) reaches its insert-disk screen, in QEMU and on a machine. The stand-in ROM here (`testrom.rom`, from
 `m68k/rom/`) checks, in QEMU, the places a Kickstart looks at. `start.cmd rom kick.rom disk.adf` also puts an 880 KB disk image in DF0, write protected. `testdisk.adf` (from
 `m68k/disk/`) is a boot disk of our own for testing it. Workbench 3.1 booted from a disk image this way on a machine, 2026-12-24.
+`start.cmd rom` runs the processor at 1.8 GHz. SysInfo on a machine, 2026-12-24: 205,832 Dhrystones (58,775 at 888 MHz).
 Kickstart ROMs are licensed
 software and are not part of this repository.
 
