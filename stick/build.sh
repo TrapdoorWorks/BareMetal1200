@@ -26,16 +26,17 @@ assert len(at) == 1
 old = lines[at[0]][len("BOOTCMD='"):-1]
 start, linux = old.split('then setenv bootargs', 1)
 # the sockets' 5 V (PM0 out, high), first thing, so that a stick is awake by the time the button is pressed
-power = ('setexpr.l a *0x07022024; setexpr a ${a} "|" 7; setexpr a ${a} "^" 6; mw.l 0x07022024 ${a}; '
-         'setexpr.l d *0x07022034; setexpr d ${d} "|" 1; mw.l 0x07022034 ${d}; ')
+# (names of its own: an environment variable hides a loop variable of the same name, and "d" once cost the stick search)
+power = ('setexpr.l thea_pc *0x07022024; setexpr thea_pc ${thea_pc} "|" 7; setexpr thea_pc ${thea_pc} "^" 6; mw.l 0x07022024 ${thea_pc}; '
+         'setexpr.l thea_pd *0x07022034; setexpr thea_pd ${thea_pd} "|" 1; mw.l 0x07022034 ${thea_pd}; ')
 # The stick is looked at after the button, so that it can be put in while the machine waits; the wait itself reads the
 # sockets (thea_stick.h).
 # Every drive is tried. What the stick's script can rely on: thea_loader, the version of this arrangement, and
 # thea_dev, the drive it was found on, and thea_taps, how often the button was tapped. A script that loads anything
 # sets thea_reload first. If the script comes back, Linux starts at once.
 stick = ('if thea_nand wait; then setenv thea_loader 1; setenv thea_dev; '
-         'for d in 0 1 2 3; do if test -z "${thea_dev}"; then '
-         'if load usb ${d} 0x43200000 baremetal/boot.txt; then setenv thea_dev ${d}; fi; fi; done; '
+         'for thea_n in 0 1 2 3; do if test -z "${thea_dev}"; then '
+         'if load usb ${thea_n} 0x43200000 baremetal/boot.txt; then setenv thea_dev ${thea_n}; fi; fi; done; '
          'if test -n "${thea_dev}"; then env import -t 0x43200000 ${filesize} thea_stick; '
          'setenv fdt_high 0xffffffffffffffff; setenv initrd_high 0xffffffffffffffff; '
          'setenv thea_reload; run thea_stick; setenv fdt_high; setenv initrd_high; '
