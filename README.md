@@ -28,7 +28,7 @@ the same kind of processor cores (Cortex-A53).
 1. Start Emu68 over FEL. Done. Nothing is written to the NAND.
 2. Measure it. Done.
 3. A picture. Done.
-4. The AGA chips, up to the Kickstart boot screen. In progress.
+4. The AGA chips, up to the Kickstart boot screen. Reached in QEMU, not yet on a machine.
 5. The keyboard, sound and the rest.
 
 Each step has to work before the next is worth starting.
@@ -44,8 +44,8 @@ The kit then runs `bars.hunk`, colour bars and a moving square (`m68k/`), also s
 square moved by the blitter. `start.cmd irq` runs one where the 68000 sleeps and three squares move, each from its own
 interrupt (vertical blank, CIA-A, CIA-B). Neither has been tried on a machine.
 
-`start.cmd rom c:\path\to\kick.rom` boots a ROM image of your own (256 or 512 KB, not encrypted). Only the stand-in
-ROM here (`testrom.rom`, from `m68k/rom/`) has been run, in QEMU: no real Kickstart yet. Kickstart ROMs are licensed
+`start.cmd rom c:\path\to\kick.rom` boots a ROM image of your own (256 or 512 KB, not encrypted). In QEMU, the stand-in ROM here (`testrom.rom`, from `m68k/rom/`) passes and Kickstart 3.1 (40.068, A1200) reaches its
+insert-disk screen. Neither has been tried on a machine. Kickstart ROMs are licensed
 software and are not part of this repository.
 
 ## HDMI
