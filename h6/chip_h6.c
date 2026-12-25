@@ -244,7 +244,7 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
     if (!chip_address(&far)) {
         if (!cia_address(far))
-            return nothing_there(far);      /* and the ROM: writes are dropped */
+            return h6_board_write(far) || nothing_there(far);   /* and the ROM: writes are dropped */
         catch_up();
         /* byte by byte, the first one highest */
         for (int i = 0; i < size && i < 8; i++) {
@@ -280,6 +280,8 @@ int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
 {
     if (!chip_address(&far)) {
         if (!cia_address(far)) {
+            if (h6_board_read(value, size, far))
+                return 1;
             if (!nothing_there(far))
                 return 0;
             *value = size >= 8 ? ~0ULL : (1ULL << (8 * size)) - 1;

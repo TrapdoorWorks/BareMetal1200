@@ -42,6 +42,10 @@ static void map_device(uintptr_t addr)
 static uintptr_t screen_addr;
 static uintptr_t chip_phys;
 static uintptr_t rom_phys;
+static uintptr_t fast_phys;
+
+#define FAST_SIZE       0x00800000UL    /* 8 MB, all that Zorro II has room for */
+#define FAST_ADDR       0x00200000UL
 
 #define ROM_ADDR        0x00f80000UL
 #define ROM_SIZE        0x00080000UL
@@ -70,7 +74,58 @@ uintptr_t h6_memory_size(uintptr_t base, uintptr_t size)
 
     /* and below that, a place for a ROM */
     rom_phys = chip_phys - 0x200000;
-    return rom_phys - base;
+
+    /* and below that, the Amiga's fast memory */
+    fast_phys = rom_phys - FAST_SIZE;
+    return fast_phys - base;
+}
+
+/*
+ * The fast memory is a Zorro II board, which Kickstart finds and places itself (autoconfig): it reads what the board is
+ * from 0xE80000, a nibble in the top half of every other byte, then writes the address the board is to answer at. There
+ * is only one place for 8 MB, 0x200000. The identity is that of Emu68's own memory board (src/boards/z2ram.c).
+ */
+static const uint8_t board_nibbles[0x30] = {
+    /* 00 */ 0xe, 0x0,                             /* Zorro II, add to the free memory; 8 MB */
+    /* 04 */ 0xe, 0xf,                             /* product 0x10 */
+    /* 08 */ 0x7, 0xf, 0xf, 0xf,                   /* memory, in the Zorro II area */
+    /* 10 */ 0x9, 0x2, 0x8, 0xc,                   /* manufacturer 0x6d73 */
+    /* 18 */ 0xe, 0x1, 0xf, 0x5, 0x1, 0x4, 0x9, 0x7,  /* serial number 0x1e0aeb68 */
+    /* 28 */ 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf,
+};
+static int board_done;
+
+/* 1 if the address was the board's */
+int h6_board_read(uint64_t *value, int size, uint64_t far)
+{
+    if (board_done || !fast_phys || far < 0xe80000 || far > 0xe8ffff)
+        return 0;
+
+    uint64_t v = 0;
+    for (int i = 0; i < size && i < 8; i++) {
+        uint32_t at = (far + i) & 0xffff;
+        uint8_t byte = at < 0x40 ? 0xff : 0;
+        if (!(at & 1))
+            byte = at / 2 < sizeof board_nibbles ? board_nibbles[at / 2] << 4 : (at < 0x40 ? 0xf0 : 0);
+        v = v << 8 | byte;
+    }
+    *value = v;
+    return 1;
+}
+
+int h6_board_write(uint64_t far)
+{
+    if (board_done || !fast_phys || far < 0xe80000 || far > 0xe8ffff)
+        return 0;
+
+    if (far == 0xe80048) {
+        mmu_map(fast_phys, FAST_ADDR, FAST_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
+        board_done = 1;
+        kprintf("[H6] 8 MB of fast memory\n");
+    } else if (far == 0xe8004c) {
+        board_done = 1;             /* told to keep quiet */
+    }
+    return 1;
 }
 
 static void find_screen(void)
