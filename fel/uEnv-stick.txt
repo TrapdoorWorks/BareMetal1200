@@ -1,0 +1,7 @@
+#=uEnv
+stderr=serial,vidconsole
+stdin=serial
+stdout=serial,vidconsole
+fdt_high=0xffffffffffffffff
+initrd_high=0xffffffffffffffff
+bootcmd=usb start; if load usb 0 0x43200000 baremetal/boot.txt; then env import -t 0x43200000 ${filesize} thea_stick; run thea_stick; else echo No baremetal folder on a stick.; fi
