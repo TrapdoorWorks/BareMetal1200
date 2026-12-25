@@ -11,12 +11,19 @@
 #define DMA     0x46000000UL            /* 1 MB nothing else is using */
 #define AMIGA   0x88                    /* either "GUI" key of a USB keyboard */
 
+#define TRACE   0x45f00000UL            /* what the keyboard said, for looking at from the boot loader (md.b) */
+
 static int held;
+static int reports;
 
 void kprintf(const char *format, ...) { (void)format; }
 void usb_h6_mouse(int buttons, int dx, int dy) { (void)buttons; (void)dx; (void)dy; }
 void usb_h6_keyboard(const uint8_t report[8])
 {
+    if (reports < 8)
+        for (int i = 0; i < 8; i++)
+            ((volatile uint8_t *)TRACE)[8 + reports * 8 + i] = report[i];
+    *(volatile uint32_t *)TRACE = ++reports;
     if (report[0] & AMIGA)
         held = 1;
 }
@@ -40,7 +47,10 @@ static void stop(uintptr_t xhci)
 
 static int look(uintptr_t xhci, uintptr_t dma)
 {
-    usb_h6_init(xhci, dma, 0x100000);
+    for (int i = 0; i < 18; i++)
+        ((volatile uint32_t *)TRACE)[i] = 0;
+    int found = usb_h6_init(xhci, dma, 0x100000);
+    ((volatile uint32_t *)TRACE)[1] = found;
     for (uint64_t end = ticks() + 24000000 / 4; !held && ticks() < end; )     /* a quarter of a second */
         usb_h6_poll();
     stop(xhci);
