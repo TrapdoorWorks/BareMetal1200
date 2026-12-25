@@ -56,7 +56,8 @@ open(path, 'w', newline='\n').write(s)
 open(keep, 'w', newline='\n').write(new)
 EOF
 # the wait for the power button also watches the sockets
-cp "$here/thea_stick.h" "$T/boot/u-boot/new/cmd/"
+cp "$here/thea_stick.h" "$here/thea_splash.h" "$T/boot/u-boot/new/cmd/"
+python3 -I "$here/splash.py" "$here/splash.raw.xz" "$T/boot/u-boot/new/cmd/thea_splash_data.h"
 python3 -I - "$T/boot/u-boot/new/cmd/thea_leds.h" <<'EOF'
 import sys
 path = sys.argv[1]

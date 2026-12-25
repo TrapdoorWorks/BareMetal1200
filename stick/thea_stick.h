@@ -7,9 +7,44 @@
  */
 #include <cyclic.h>
 #include <dm.h>
+#include <gzip.h>
+#include <malloc.h>
+#include <video.h>
 #include <memalign.h>
 #include <usb.h>
 #include <dm/uclass.h>
+
+#include "thea_splash.h"
+
+/* the picture, its zoom through the door, and black to start from */
+static void stick_splash(struct udevice *dev)
+{
+	struct video_priv *priv = dev_get_uclass_priv(dev);
+	unsigned long len = sizeof(splash_gz);
+	unsigned int *pix;
+	ulong start;
+	unsigned int t;
+
+	pix = malloc(SPLASH_W * SPLASH_H * 4);
+	if (!pix || priv->xsize != SPLASH_W || priv->ysize != SPLASH_H ||
+	    gunzip(pix, SPLASH_W * SPLASH_H * 4, (unsigned char *)splash_gz, &len)) {
+		printf("THEA: no splash\n");
+		free(pix);
+		return;
+	}
+	splash_frame(priv->fb, pix, 0);
+	video_sync(dev, true);
+	mdelay(SPLASH_STILL_MS);
+	start = get_timer(0);
+	do {
+		ulong ms = get_timer(start);
+
+		t = ms >= SPLASH_DIVE_MS ? SPLASH_END : ms * SPLASH_END / SPLASH_DIVE_MS;
+		splash_frame(priv->fb, pix, t);
+		video_sync(dev, true);
+	} while (t < SPLASH_END);
+	free(pix);
+}
 
 /* `thea_screen`: HDMI stays off on the way to Linux; this switches it on. The hard drive light says that it did. */
 static int do_thea_screen(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
@@ -24,6 +59,7 @@ static int do_thea_screen(struct cmd_tbl *cmdtp, int flag, int argc, char *const
 		return CMD_RET_FAILURE;
 	}
 	led_set(PL_HDD, 1);
+	stick_splash(dev);
 	return 0;
 }
 
