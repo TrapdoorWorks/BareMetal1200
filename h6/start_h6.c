@@ -29,6 +29,9 @@ uint32_t fb_height;
 #define DE_FB_ADDR      0x01101810UL    /* mixer 0, first UI channel: the address it is showing */
 #define PL_DATA         0x07022010UL    /* lights: PL6 hard drive, PL7 floppy */
 
+/* in src/aarch64/mmu.c; mmu.h does not declare it */
+void mmu_unmap(uintptr_t virt, uintptr_t length);
+
 static void map_device(uintptr_t addr)
 {
     mmu_map(addr & ~0xfffUL, addr & ~0xfffUL, 0x1000, MMU_ACCESS | MMU_NS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
