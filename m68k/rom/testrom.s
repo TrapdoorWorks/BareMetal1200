@@ -9,22 +9,27 @@ start:
 entry:  lea     0x2000,%sp
         move.b  #3,0xbfe201             | CIA-A: LED and overlay are outputs
         move.b  #0,0xbfe001             | overlay off
-        move.w  #0x0f00,%d7             | red, until all has passed
+        | each check has its own colour, shown if it fails; green if none does
 
+        move.w  #0x0f00,%d7             | red: chip memory
         move.l  #0x12345678,0x1000      | chip memory
         cmpi.l  #0x12345678,0x1000
         bne     show
 
+        move.w  #0x0ff0,%d7             | yellow: above chip memory
         move.l  #0,0x200000             | nothing above it: reads back all ones
         cmpi.l  #-1,0x200000
         bne     show
+        move.w  #0x00ff,%d7             | cyan: high up
         move.l  #0,0x08000000           | nothing high up either
         cmpi.w  #-1,0x08000000
         bne     show
+        move.w  #0x0f0f,%d7             | magenta: diagnostic ROM
         move.w  #0,0xf00000             | nor a diagnostic ROM
         cmpi.w  #-1,0xf00000
         bne     show
 
+        move.w  #0x000f,%d7             | blue: registers at 0xC00000
         move.w  #0x7fff,0xc0009a        | no memory at 0xC00000: the chip registers show through
         move.w  #0x8008,0xc0009a        | set PORTS in INTENA
         move.w  0xc0001c,%d0            | INTENAR
@@ -32,12 +37,15 @@ entry:  lea     0x2000,%sp
         beq     show
         move.w  #0x7fff,0xdff09a
 
+        move.w  #0x0fff,%d7             | white: floppy
         btst    #2,0xbfe001             | the floppy drive is empty
         bne     show
 
+        move.w  #0x0f80,%d7             | orange: the ROM was written
         move.l  #0,0xf80000            | the ROM cannot be written
         cmpi.l  #0x11114ef9,0xf80000
         bne     show
+        move.w  #0x0888,%d7             | grey: no second copy
         cmpi.l  #0x11114ef9,0xfc0000    | and is seen twice
         bne     show
 
