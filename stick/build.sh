@@ -31,13 +31,15 @@ power = ('setexpr.l a *0x07022024; setexpr a ${a} "|" 7; setexpr a ${a} "^" 6; m
 # The stick is looked at after the button, so that it can be put in while the machine waits; the wait itself reads the
 # sockets (thea_stick.h).
 # Every drive is tried. What the stick's script can rely on: thea_loader, the version of this arrangement, and
-# thea_dev, the drive it was found on. If the script comes back, Linux starts at once.
+# thea_dev, the drive it was found on, and thea_taps, how often the button was tapped. A script that loads anything
+# sets thea_reload first. If the script comes back, Linux starts at once.
 stick = ('if thea_nand wait; then setenv thea_loader 1; setenv thea_dev; '
          'for d in 0 1 2 3; do if test -z "${thea_dev}"; then '
          'if load usb ${d} 0x43200000 baremetal/boot.txt; then setenv thea_dev ${d}; fi; fi; done; '
          'if test -n "${thea_dev}"; then env import -t 0x43200000 ${filesize} thea_stick; '
          'setenv fdt_high 0xffffffffffffffff; setenv initrd_high 0xffffffffffffffff; '
-         'run thea_stick; setenv fdt_high; setenv initrd_high; thea_nand load 64; fi; usb stop; fi; ')
+         'setenv thea_reload; run thea_stick; setenv fdt_high; setenv initrd_high; '
+         'if test -n "${thea_reload}"; then thea_nand load 64; fi; fi; usb stop; fi; ')
 assert start.count('if thea_nand load 64; ') == 1
 start = start.replace('if thea_nand load 64; ', power + 'if thea_nand load 64; ')
 # the build writes this with sed, where an & would stand for something else
@@ -66,14 +68,17 @@ sub('static int led_wait(void)\n{\n\tled_loading = 0;\n',
     '#include "thea_stick.h"\n\nstatic int led_wait(void)\n{\n\tled_loading = 0;\n\tstick_first();\n')
 # the button is asked for once: if the stick's script comes back, Linux is loaded again and started without a press
 sub('\tif (!led_pressed && !led_reboot) {\n', '\tif (!led_pressed && !led_reboot && !stick_waited) {\n')
-sub('\tled_set(PL_POWER, 1);\n\tprintf("THEA: %s', '\tstick_waited = 1;\n\tled_set(PL_POWER, 1);\n\tprintf("THEA: %s')
+sub('\tled_set(PL_POWER, 1);\n\tprintf("THEA: %s', '\tif (!stick_waited)\n\t\tstick_count();\n\tstick_waited = 1;\n\tled_set(PL_POWER, 1);\n\tprintf("THEA: %s')
+# taps are counted wherever the button is looked at (thea_stick.h)
+sub('/* two low reads in a row count as a press */\n', 'static void stick_tap(void);\n\n/* two low reads in a row count as a press */\n')
+sub('\tif (led_low_reads >= 2 && !led_pressed) {\n', '\tstick_tap();\n\tif (led_low_reads >= 2 && !led_pressed) {\n')
 sub('\t\t\tled_button();\n\t\t\tmdelay(10);\n', '\t\t\tled_button();\n\t\t\tstick_watch();\n\t\t\tmdelay(10);\n')
 open(path, 'w', newline='\n').write(s)
 EOF
 # the screen stays dark on the way to Linux: HDMI is only switched on once thea_screen is set. Its driver leaves the
 # lights to the boot loader's own code
 python3 -I - "$T/boot/u-boot/new/drivers/video/thea_h6_video.c" <<'EOF'
-import sys
+import os, sys
 path = sys.argv[1]
 s = open(path).read().replace('\r\n', '\n')
 def sub(a, b):
@@ -81,8 +86,10 @@ def sub(a, b):
     assert s.count(a) == 1, a
     s = s.replace(a, b)
 sub('#include <dw_hdmi.h>\n', '#include <dw_hdmi.h>\n#include <env.h>\n')
-sub('\twritel(0x11717777, PL_CFG);\n\tsetbits_le32(PL_DATA, BIT(7));\t\t/* floppy light: started */\n',
-    '\tif (!env_get("thea_screen"))\n\t\treturn -ENODEV;\n')
+# THEA_ALWAYS_SCREEN=1: a build to look into things with, its screen on from the start so that its messages show
+if not os.environ.get('THEA_ALWAYS_SCREEN'):
+    sub('\twritel(0x11717777, PL_CFG);\n\tsetbits_le32(PL_DATA, BIT(7));\t\t/* floppy light: started */\n',
+        '\tif (!env_get("thea_screen"))\n\t\treturn -ENODEV;\n')
 sub('\tsetbits_le32(PL_DATA, BIT(6));\t\t/* hard drive light: done */\n', '')
 open(path, 'w', newline='\n').write(s)
 EOF

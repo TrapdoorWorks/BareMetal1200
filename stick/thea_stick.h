@@ -29,6 +29,44 @@ static int do_thea_screen(struct cmd_tbl *cmdtp, int flag, int argc, char *const
 
 U_BOOT_CMD(thea_screen, 1, 0, do_thea_screen, "switch the HDMI picture on", "");
 
+/*
+ * Taps of the power button: one starts Linux, two are for the stick's script to act on (thea_taps). Presses more than
+ * STICK_GAP apart are not a double tap, so that pressing again out of impatience while Linux loads means nothing.
+ */
+#define STICK_GAP       500     /* ms from letting go to the next press */
+
+static int stick_taps, stick_down;
+static ulong stick_up_at;
+
+/* from led_button(), wherever the button is looked at */
+static void stick_tap(void)
+{
+	if (led_low_reads >= 2 && !stick_down) {
+		ulong since = get_timer(stick_up_at);
+
+		stick_down = 1;
+		if (!stick_taps || since > STICK_GAP)
+			stick_taps = 1;
+		else if (since >= 40)           /* less than that is the contact bouncing */
+			stick_taps++;
+	} else if (!led_low_reads && stick_down) {
+		stick_down = 0;
+		stick_up_at = get_timer(0);
+	}
+}
+
+/* once the button has been pressed: allow for more taps, then say how many there were */
+static void stick_count(void)
+{
+	ulong start = get_timer(0);
+
+	while (stick_taps && get_timer(start) < 3000 && (stick_down || get_timer(stick_up_at) <= STICK_GAP)) {
+		led_button();
+		mdelay(10);
+	}
+	env_set_ulong("thea_taps", stick_taps);
+}
+
 static struct cyclic_info stick_cyclic;
 static u64 stick_was;           /* the hub ports that had something on them */
 static ulong stick_looked;
