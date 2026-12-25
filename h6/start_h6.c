@@ -10,6 +10,7 @@
 /* What Emu68 has to map for the Allwinner H6 (THE A1200). Modelled on src/pine64/start_pbpro.c. */
 
 #include <stdint.h>
+#include "chip_h6.h"
 #include "A64.h"
 #include "config.h"
 #include "support.h"
@@ -34,6 +35,7 @@ static void map_device(uintptr_t addr)
 }
 
 static uintptr_t screen_addr;
+static uintptr_t chip_phys;
 
 /*
  * The boot loader put the picture near the top of memory, where Emu68 puts its MMU tables, JIT cache and itself.
@@ -52,7 +54,10 @@ uintptr_t h6_memory_size(uintptr_t base, uintptr_t size)
         return size;
 
     screen_addr = addr;
-    return (addr - base) & ~0x1fffffUL;
+
+    /* below the picture, the Amiga's chip memory */
+    chip_phys = base + ((addr - base) & ~0x1fffffUL) - H6_CHIP_SIZE;
+    return chip_phys - base;
 }
 
 static void find_screen(void)
@@ -87,5 +92,9 @@ void platform_init()
 
 void platform_post_init()
 {
+    if (!chip_phys)
+        return;
 
+    mmu_map(chip_phys, 0, H6_CHIP_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
+    h6_chip_init(chip_phys, framebuffer);
 }

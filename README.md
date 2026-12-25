@@ -21,7 +21,7 @@ the same kind of processor cores (Cortex-A53).
 | Sound over HDMI | not started |
 | The built-in keyboard | not started; it is a USB device behind the xHCI controller |
 | Mice, gamepads, USB sticks | not started |
-| AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): the core is linked in, not yet used |
+| AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected; no interrupts or CIA timers yet |
 
 ## Steps
 
@@ -39,6 +39,9 @@ The GitHub build makes `emu68-h6-fel`: Emu68 for the H6, the boot loader with HD
 trapdoor-linux release, and `start.cmd`. Emu68 writes its messages to the TV (and the serial port). `h6/` holds the port.
 Seen on a machine: Emu68 starts, prints on the TV and runs its 68000 emulation.
 The kit then runs `bars.hunk`, colour bars and a moving square (`m68k/`), also seen on a machine.
+
+`start.cmd chips` runs a test that draws through the chip registers: colour bars in bitplanes, stripes from the copper and a
+square moved by the blitter. Not yet tried on a machine.
 
 ## HDMI
 
