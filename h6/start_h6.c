@@ -18,6 +18,9 @@
 #include "config.h"
 #include "support.h"
 #include "mmu.h"
+#include "ide_h6.h"
+#include "stick_h6.h"
+#include "rtg_h6.h"
 
 /* The screen: set up by the boot loader, and passed by Emu68 to the program it runs. Zero without a picture. */
 uint16_t *framebuffer;
@@ -46,6 +49,8 @@ static uintptr_t screen_addr;
 static uintptr_t chip_phys;
 static uintptr_t rom_phys;
 static uintptr_t fast_phys;
+static uintptr_t drive_phys;
+static uintptr_t vram_phys;
 
 #define FAST_SIZE       0x00800000UL    /* 8 MB, all that Zorro II has room for */
 #define FAST_ADDR       0x00200000UL
@@ -53,6 +58,7 @@ static uintptr_t fast_phys;
 #define ROM_ADDR        0x00f80000UL
 #define ROM_SIZE        0x00080000UL
 #define ADF_SIZE        901120          /* a double density disk */
+#define DRIVE_ROOM      0x04000000UL    /* 64 MB for the hard drive's image, which may grow as it is written */
 
 /*
  * The boot loader put the picture near the top of memory, where Emu68 puts its MMU tables, JIT cache and itself.
@@ -80,7 +86,13 @@ uintptr_t h6_memory_size(uintptr_t base, uintptr_t size)
 
     /* and below that, the Amiga's fast memory */
     fast_phys = rom_phys - FAST_SIZE;
-    return fast_phys - base;
+
+    /* and below that, the hard drive */
+    drive_phys = fast_phys - DRIVE_ROOM;
+
+    /* and below that, the graphics card's memory */
+    vram_phys = drive_phys - H6_VRAM_SIZE;
+    return vram_phys - base;
 }
 
 /*
@@ -96,37 +108,55 @@ static const uint8_t board_nibbles[0x30] = {
     /* 18 */ 0xe, 0x1, 0xf, 0x5, 0x1, 0x4, 0x9, 0x7,  /* serial number 0x1e0aeb68 */
     /* 28 */ 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf,
 };
-static int board_done;
+static int board_done;              /* boards placed: the fast memory, then the graphics card (rtg_h6.c) */
+#define BOARDS          2
 
-/* 1 if the address was the board's */
+/* 1 if the address was a board's */
 int h6_board_read(uint64_t *value, int size, uint64_t far)
 {
-    if (board_done || !fast_phys || far < 0xe80000 || far > 0xe8ffff)
+    if (h6_rtg_address(far)) {
+        *value = h6_rtg_read(far, size);
+        return 1;
+    }
+    if (board_done >= BOARDS || !fast_phys || far < 0xe80000 || far > 0xe8ffff)
         return 0;
 
+    const uint8_t *nibbles = board_done ? h6_rtg_nibbles : board_nibbles;
     uint64_t v = 0;
     for (int i = 0; i < size && i < 8; i++) {
         uint32_t at = (far + i) & 0xffff;
         uint8_t byte = at < 0x40 ? 0xff : 0;
         if (!(at & 1))
-            byte = at / 2 < sizeof board_nibbles ? board_nibbles[at / 2] << 4 : (at < 0x40 ? 0xf0 : 0);
+            byte = at / 2 < sizeof board_nibbles ? nibbles[at / 2] << 4 : (at < 0x40 ? 0xf0 : 0);
         v = v << 8 | byte;
     }
     *value = v;
     return 1;
 }
 
-int h6_board_write(uint64_t far)
+int h6_board_write(uint64_t value, int size, uint64_t far)
 {
-    if (board_done || !fast_phys || far < 0xe80000 || far > 0xe8ffff)
+    if (h6_rtg_address(far)) {
+        h6_rtg_write(far, value, size);
+        return 1;
+    }
+    if (board_done >= BOARDS || !fast_phys || far < 0xe80000 || far > 0xe8ffff)
         return 0;
 
     if (far == 0xe80048) {
-        mmu_map(fast_phys, FAST_ADDR, FAST_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
-        board_done = 1;
-        kprintf("[H6] 8 MB of fast memory\n");
+        if (!board_done) {
+            mmu_map(fast_phys, FAST_ADDR, FAST_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
+            kprintf("[H6] 8 MB of fast memory\n");
+        } else {
+            mmu_map(vram_phys, H6_VRAM_ADDR, H6_VRAM_SIZE,
+                    MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
+            h6_rtg_memory((const void *)(0xffffff9000000000UL + vram_phys));
+            /* the byte written is bits 23..16 of the board's address */
+            h6_rtg_placed((uint32_t)((value >> (8 * (size - 1))) & 0xff) << 16);
+        }
+        board_done++;
     } else if (far == 0xe8004c) {
-        board_done = 1;             /* told to keep quiet */
+        board_done++;               /* told to keep quiet */
     }
     return 1;
 }
@@ -206,6 +236,26 @@ static void usb_start_qemu(void)
         usb_h6_init(0x10000000, usb_memory(), 0x100000);
         return;
     }
+}
+
+static int stick_raw(uint32_t lba, uint32_t count, void *data, int write)
+{
+    return usb_h6_disk(lba, count, data, write);
+}
+
+/* without a drive in the ROM file, the one on the stick */
+static void drive_from_stick(void)
+{
+    if (!usb_h6_disk_sectors())
+        return;
+
+    uint32_t sectors = h6_stick_open(stick_raw);
+    if (!sectors) {
+        kprintf("[H6] no baremetal/drive.hdf or fixed drive.vhd on the stick\n");
+        return;
+    }
+    h6_ide_attach_disk(sectors, h6_stick_rw);
+    kprintf("[H6] hard drive from the stick, %d MB\n", (int)(sectors / 2048));
 }
 
 /* sound goes out with the picture: only where the boot loader started HDMI */
@@ -307,6 +357,39 @@ void platform_post_init()
 }
 
 /*
+ * Behind the 512 KB of ROM may come a disk image for DF0, a hard drive image, or both in that order. A hard drive is
+ * a VHD or starts with a rigid disk block; anything else of a floppy's size is DF0's.
+ */
+static int is_drive(const uint8_t *p, uint32_t size)
+{
+    if (size >= 512 && p[0] == 'c' && p[1] == 'o' && p[2] == 'n' && p[3] == 'e')
+        return 1;
+    for (uint32_t i = 0; i < 16 && (i + 1) * 512 <= size; i++) {
+        const uint8_t *s = p + i * 512;
+        if (s[0] == 'R' && s[1] == 'D' && s[2] == 'S' && s[3] == 'K')
+            return 1;
+    }
+    return 0;
+}
+
+static void drive_from_stick(void);
+
+static void drive_insert(const uint8_t *p, uint32_t size)
+{
+    if (size > DRIVE_ROOM) {
+        kprintf("[H6] the hard drive image is too big\n");
+        return;
+    }
+    uint8_t *at = (uint8_t *)(0xffffff9000000000UL + drive_phys);
+    for (uint32_t i = 0; i < size; i++)
+        at[i] = p[i];
+    if (h6_ide_attach(at, size, DRIVE_ROOM) == 0)
+        kprintf("[H6] hard drive on the IDE port\n");
+    else
+        kprintf("[H6] that is not a hard drive image\n");
+}
+
+/*
  * A ROM image starts with 0x1111 or 0x1114 (256 or 512 KB) and a jump; the first long word is also the first stack
  * pointer and the second the first program counter. A 256 KB one is seen twice.
  */
@@ -314,10 +397,13 @@ int h6_rom_install(const void *image, uint32_t size)
 {
     const uint8_t *p = image;
 
-    uint32_t adf = 0;
+    uint32_t adf = 0, drive = 0;
 
-    if (size == ROM_SIZE + ADF_SIZE) {
-        adf = ADF_SIZE;
+    if (size > ROM_SIZE) {
+        uint32_t rest = size - ROM_SIZE;
+        if (rest >= ADF_SIZE && !is_drive(p + ROM_SIZE, rest))
+            adf = ADF_SIZE;
+        drive = rest - adf;
         size = ROM_SIZE;
     }
     if (!rom_phys || (size != ROM_SIZE && size != ROM_SIZE / 2))
@@ -333,5 +419,10 @@ int h6_rom_install(const void *image, uint32_t size)
     kprintf("[H6] %d KB ROM at 0xF80000\n", (int)(size >> 10));
     if (adf)
         h6_disk_insert(p + ROM_SIZE, adf);
+    /* this runs after the USB has started: a drive in the ROM file wins, and without one it is the stick's */
+    if (drive)
+        drive_insert(p + ROM_SIZE + adf, drive);
+    else
+        drive_from_stick();
     return 1;
 }

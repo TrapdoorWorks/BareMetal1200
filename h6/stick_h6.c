@@ -1,0 +1,459 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * The hard drive as a file on a USB stick: baremetal/drive.hdf, or baremetal/drive.vhd of the fixed kind, on exFAT or
+ * FAT32. The file system is only read, once, to find where the file's sectors are. After that reads and writes go to
+ * those sectors and nowhere else: the file never grows, moves or changes its name, so nothing of the file system has to
+ * be written, and a mistake cannot reach other files. Nothing here touches the H6, so the file also builds on a PC.
+ */
+
+#include <stdint.h>
+
+#include "stick_h6.h"
+
+#define SECTOR      512
+#define EXTENTS     1024        /* pieces the file may be in */
+#define WINDOW      32          /* sectors read at a time */
+#define WINDOWS     8
+
+static stick_raw_t stick;
+
+static struct {
+    uint32_t in_file, on_stick, count;
+} extent[EXTENTS];
+static int extents;
+static uint32_t file_sectors;
+
+static struct {
+    uint32_t first, count, used;
+    uint8_t data[WINDOW * SECTOR];
+} window[WINDOWS];
+static uint32_t ticks;
+
+static struct {
+    int exfat;
+    uint32_t fat, heap, cluster, clusters, root;    /* cluster: sectors in one */
+} fs;
+
+static uint8_t sector[SECTOR], fat_sector[SECTOR];
+static uint32_t fat_at;
+
+static uint32_t le(const uint8_t *p, int n)
+{
+    uint32_t v = 0;
+    while (n--)
+        v = v << 8 | p[n];
+    return v;
+}
+
+static int same(const uint8_t *p, const char *text)
+{
+    while (*text)
+        if (*p++ != (uint8_t)*text++)
+            return 0;
+    return 1;
+}
+
+static int get(uint32_t lba, uint8_t *to)
+{
+    return stick(lba, 1, to, 0);
+}
+
+/* the cluster after this one, by the table; 0 at the end or on trouble */
+static uint32_t next_cluster(uint32_t c)
+{
+    uint32_t at = fs.fat + c / (SECTOR / 4);
+    if (at != fat_at) {
+        if (get(at, fat_sector)) {
+            fat_at = 0;
+            return 0;
+        }
+        fat_at = at;
+    }
+    uint32_t n = le(fat_sector + 4 * (c % (SECTOR / 4)), 4);
+    if (!fs.exfat)
+        n &= 0x0fffffff;
+    return n >= 2 && n < fs.clusters + 2 ? n : 0;
+}
+
+static uint32_t sector_of(uint32_t c)
+{
+    return fs.heap + (c - 2) * fs.cluster;
+}
+
+/* every cluster lies inside the volume, and the volume's sectors can be counted in 32 bits */
+static int sound(uint32_t base, uint64_t length)
+{
+    uint64_t heap = (uint64_t)fs.heap - base;
+
+    return base + length <= 0xffffffffu && fs.heap > base && fs.fat > base && fs.clusters &&
+           fs.clusters < 0x0ffffff0 && heap + (uint64_t)fs.clusters * fs.cluster <= length;
+}
+
+/* is this the start of a file system we read? fills fs */
+static int volume(uint32_t base)
+{
+    if (get(base, sector) || le(sector + 510, 2) != 0xaa55)
+        return 0;
+    if (same(sector + 3, "EXFAT   ")) {
+        if (sector[108] != 9 || sector[109] > 16)
+            return 0;                       /* sectors of 512 bytes only */
+        fs.exfat = 1;
+        fs.fat = base + le(sector + 80, 4);
+        fs.heap = base + le(sector + 88, 4);
+        fs.clusters = le(sector + 92, 4);
+        fs.root = le(sector + 96, 4);
+        fs.cluster = 1u << sector[109];
+        uint64_t length = le(sector + 72, 4) | (uint64_t)le(sector + 76, 4) << 32;
+        return sound(base, length);
+    }
+    if (same(sector + 82, "FAT32   ") && le(sector + 11, 2) == SECTOR && sector[13]) {
+        uint32_t reserved = le(sector + 14, 2), fats = sector[16], size = le(sector + 36, 4);
+        fs.exfat = 0;
+        fs.cluster = sector[13];
+        fs.fat = base + reserved;
+        fs.heap = base + reserved + fats * size;
+        fs.clusters = (le(sector + 32, 4) - reserved - fats * size) / fs.cluster;
+        fs.root = le(sector + 44, 4);
+        /* with the two tables no longer kept alike, the one in use is named here */
+        if (sector[40] & 0x80) {
+            if ((sector[40] & 15u) >= fats)
+                return 0;
+            fs.fat += (sector[40] & 15) * size;
+        }
+        return reserved + (uint64_t)fats * size < le(sector + 32, 4) && sound(base, le(sector + 32, 4));
+    }
+    return 0;
+}
+
+/* the whole stick, or one of its partitions */
+static int find_volume(void)
+{
+    static uint8_t table[SECTOR];
+
+    if (volume(0))
+        return 1;
+    if (get(0, table) || le(table + 510, 2) != 0xaa55)
+        return 0;
+    for (int i = 0; i < 4; i++) {
+        const uint8_t *p = table + 446 + 16 * i;
+        if (p[4] == 0xee) {                             /* GPT: its entries from sector 2 */
+            for (uint32_t s = 2; s < 6; s++) {
+                if (get(s, table))
+                    return 0;
+                for (int e = 0; e < 4; e++)
+                    if (le(table + 128 * e + 32, 4) && volume(le(table + 128 * e + 32, 4)))
+                        return 1;
+            }
+            return 0;
+        }
+        if (p[4] && le(p + 8, 4) && volume(le(p + 8, 4)))
+            return 1;
+    }
+    return 0;
+}
+
+struct found {
+    uint32_t cluster, size, valid;
+    int contiguous, directory;
+};
+
+static char lower(uint32_t c)
+{
+    return c >= 'A' && c <= 'Z' ? c + 32 : c < 128 ? c : '?';
+}
+
+static int name_is(const char *have, const char *want)
+{
+    while (*want && *have == *want)
+        have++, want++;
+    return !*want && !*have;
+}
+
+/* look a name up in a directory. size_in_bytes: of a directory without a table chain (exFAT), 0 to follow the chain */
+static int look(const struct found *dir, const char *want, struct found *out)
+{
+    static uint8_t block[SECTOR];
+    uint32_t c = dir->cluster, left = dir->contiguous ? dir->size : 0;
+    char name[64];
+    int n = 0, secondaries = 0, length = 0;
+    uint8_t checksum = 0;
+    struct found f = { 0 };
+
+    for (uint32_t hops = 0; c && hops < 4096; hops++) {
+        for (uint32_t s = 0; s < fs.cluster; s++) {
+            if (get(sector_of(c) + s, block))
+                return 0;
+            for (int i = 0; i < SECTOR; i += 32) {
+                const uint8_t *e = block + i;
+                if (!e[0])
+                    return 0;                           /* nothing after this */
+                if (fs.exfat) {
+                    if (e[0] == 0x85) {
+                        secondaries = e[1];
+                        f = (struct found){ 0 };
+                        f.directory = (e[4] & 0x10) != 0;
+                        n = length = 0;
+                    } else if (e[0] == 0xc0 && secondaries) {
+                        f.contiguous = (e[1] & 2) != 0;
+                        length = e[3];
+                        f.valid = le(e + 12, 4) ? 0xffffffff : le(e + 8, 4);
+                        f.cluster = le(e + 20, 4);
+                        f.size = le(e + 28, 4) ? 0xffffffff : le(e + 24, 4);
+                        secondaries--;
+                    } else if (e[0] == 0xc1 && secondaries) {
+                        for (int k = 0; k < 15 && n < length && n < 63; k++)
+                            name[n++] = lower(le(e + 2 + 2 * k, 2));
+                        if (!--secondaries) {
+                            name[n] = 0;
+                            if (n == length && name_is(name, want)) {
+                                *out = f;
+                                return 1;
+                            }
+                        }
+                    } else {
+                        secondaries = 0;
+                    }
+                    continue;
+                }
+                if (e[0] == 0xe5) {
+                    n = 0;
+                    continue;
+                }
+                if (e[11] == 0x0f) {                    /* a piece of a long name, last piece first */
+                    static const uint8_t at[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+                    int base = ((e[0] & 0x1f) - 1) * 13;
+                    if (e[0] & 0x40) {
+                        for (int k = 0; k < 64; k++)
+                            name[k] = 0;
+                        n = 1;
+                        checksum = e[13];
+                    }
+                    if (e[13] != checksum)
+                        n = 0;
+                    for (int k = 0; k < 13 && base >= 0 && base + k < 63; k++) {
+                        uint32_t ch = le(e + at[k], 2);
+                        if (ch && ch != 0xffff)
+                            name[base + k] = lower(ch);
+                    }
+                    continue;
+                }
+                if (n) {                                /* a long name left over from something else? */
+                    uint8_t sum = 0;
+                    for (int k = 0; k < 11; k++)
+                        sum = (uint8_t)((sum >> 1 | sum << 7) + e[k]);
+                    if (sum != checksum)
+                        n = 0;
+                }
+                if (!n) {                               /* only a short name: NAME    EXT */
+                    int m = 0;
+                    for (int k = 0; k < 8 && e[k] != ' '; k++)
+                        name[m++] = lower(e[k]);
+                    if (e[8] != ' ')
+                        name[m++] = '.';
+                    for (int k = 8; k < 11 && e[k] != ' '; k++)
+                        name[m++] = lower(e[k]);
+                    name[m] = 0;
+                }
+                n = 0;
+                if (!(e[11] & 0x08) && name_is(name, want)) {
+                    out->directory = (e[11] & 0x10) != 0;
+                    out->contiguous = 0;
+                    out->cluster = le(e + 20, 2) << 16 | le(e + 26, 2);
+                    out->size = out->valid = le(e + 28, 4);
+                    return 1;
+                }
+            }
+        }
+        if (dir->contiguous) {
+            if (left <= fs.cluster * SECTOR)
+                return 0;
+            left -= fs.cluster * SECTOR;
+            c++;
+        } else {
+            c = next_cluster(c);
+        }
+    }
+    return 0;
+}
+
+/* where the file's sectors are */
+static int map(const struct found *f, uint32_t sectors)
+{
+    uint32_t c = f->cluster, done = 0;
+
+    extents = 0;
+    if (f->contiguous && (c < 2 || (uint64_t)(c - 2) + (sectors + (uint64_t)fs.cluster - 1) / fs.cluster > fs.clusters))
+        return 0;
+    while (done < sectors) {
+        if (c < 2 || c >= fs.clusters + 2)
+            return 0;
+        uint32_t at = sector_of(c), n = fs.cluster;
+        if (f->contiguous)
+            n = sectors - done;
+        if (n > sectors - done)
+            n = sectors - done;
+        if (extents && extent[extents - 1].on_stick + extent[extents - 1].count == at) {
+            extent[extents - 1].count += n;
+        } else {
+            if (extents == EXTENTS)
+                return 0;
+            extent[extents].in_file = done;
+            extent[extents].on_stick = at;
+            extent[extents].count = n;
+            extents++;
+        }
+        done += n;
+        if (done < sectors)
+            c = next_cluster(c);
+    }
+    /* a chain that goes on past the file's end is not this file's, or runs in a circle */
+    if (!f->contiguous) {
+        uint32_t at = fs.fat + c / (SECTOR / 4);
+        if (get(at, fat_sector))
+            return 0;
+        fat_at = at;
+        if (le(fat_sector + 4 * (c % (SECTOR / 4)), 4) < (fs.exfat ? 0xfffffff8 : 0x0ffffff8) &&
+            (le(fat_sector + 4 * (c % (SECTOR / 4)), 4) & 0x0fffffff) < 0x0ffffff8)
+            return 0;
+    }
+    return 1;
+}
+
+/* the piece that holds this sector of the file */
+static int piece(uint32_t lba)
+{
+    int low = 0, high = extents - 1;
+
+    while (low < high) {
+        int middle = (low + high + 1) / 2;
+        if (extent[middle].in_file <= lba)
+            low = middle;
+        else
+            high = middle - 1;
+    }
+    return low;
+}
+
+static int fixed_vhd_footer(const uint8_t *p)
+{
+    return same(p, "conectix") && p[60] == 0 && p[61] == 0 && p[62] == 0 && p[63] == 2;
+}
+
+uint32_t h6_stick_open(stick_raw_t raw)
+{
+    static const char *const names[] = { "drive.hdf", "drive.vhd" };
+    struct found root = { 0 }, dir, file;
+
+    stick = raw;
+    file_sectors = 0;
+    fat_at = 0;
+    for (int i = 0; i < WINDOWS; i++)
+        window[i].count = 0;
+
+    if (!find_volume())
+        return 0;
+    root.cluster = fs.root;
+    if (!look(&root, "baremetal", &dir) || !dir.directory)
+        return 0;
+
+    for (int i = 0; i < 2; i++) {
+        if (!look(&dir, names[i], &file) || file.directory)
+            continue;
+        /* all of it must have been written: beyond that point exFAT counts the content as zeros */
+        if (file.size == 0xffffffff || file.size < 1024 || file.size % SECTOR || file.valid != file.size)
+            continue;
+        uint32_t sectors = file.size / SECTOR;
+        if (!map(&file, sectors))
+            continue;
+
+        /* a fixed VHD is the drive and a footer; anything else must be the drive itself, with its rigid disk block */
+        if (stick(extent[extents - 1].on_stick + extent[extents - 1].count - 1, 1, sector, 0))
+            continue;
+        if (fixed_vhd_footer(sector))
+            sectors--;
+        else if (same(sector, "conectix"))
+            continue;                   /* a footer of another kind: a sparse VHD's sectors are not the drive's */
+        if (stick(extent[0].on_stick, 1, sector, 0) || same(sector, "conectix"))
+            continue;
+        int rdb = 0;
+        for (uint32_t s = 0; s < 16 && s < extent[0].count; s++)
+            if (!stick(extent[0].on_stick + s, 1, sector, 0))
+                rdb |= same(sector, "RDSK");
+        if (!rdb)
+            continue;
+        file_sectors = sectors;
+        return sectors;
+    }
+    return 0;
+}
+
+static void copy(uint8_t *to, const uint8_t *from, uint32_t n)
+{
+    while (n--)
+        *to++ = *from++;
+}
+
+static int read_sector(uint32_t lba, uint8_t *to)
+{
+    int oldest = 0;
+
+    for (int i = 0; i < WINDOWS; i++) {
+        if (lba - window[i].first < window[i].count) {
+            window[i].used = ++ticks;
+            copy(to, window[i].data + (lba - window[i].first) * SECTOR, SECTOR);
+            return 0;
+        }
+        if (window[i].used < window[oldest].used)
+            oldest = i;
+    }
+
+    int p = piece(lba);
+    uint32_t in = lba - extent[p].in_file, n = extent[p].count - in;
+    if (n > WINDOW)
+        n = WINDOW;
+    window[oldest].count = 0;
+    if (stick(extent[p].on_stick + in, n, window[oldest].data, 0))
+        return -1;
+    window[oldest].first = lba;
+    window[oldest].count = n;
+    window[oldest].used = ++ticks;
+    copy(to, window[oldest].data, SECTOR);
+    return 0;
+}
+
+int h6_stick_rw(uint32_t lba, uint32_t count, uint8_t *data, int write)
+{
+    if (lba >= file_sectors || count > file_sectors - lba)
+        return -1;
+
+    if (!write) {
+        for (uint32_t i = 0; i < count; i++)
+            if (read_sector(lba + i, data + i * SECTOR))
+                return -1;
+        return 0;
+    }
+
+    while (count) {
+        int p = piece(lba);
+        uint32_t in = lba - extent[p].in_file, n = extent[p].count - in;
+        if (n > count)
+            n = count;
+        int failed = stick(extent[p].on_stick + in, n, data, 1);
+        /* what is held of these sectors is brought up to date, or dropped if it is not known what the stick has */
+        for (int w = 0; w < WINDOWS; w++)
+            for (uint32_t i = 0; i < n; i++)
+                if (lba + i - window[w].first < window[w].count) {
+                    if (failed)
+                        window[w].count = 0;
+                    else
+                        copy(window[w].data + (lba + i - window[w].first) * SECTOR, data + i * SECTOR, SECTOR);
+                }
+        if (failed)
+            return -1;
+        lba += n;
+        data += n * SECTOR;
+        count -= n;
+    }
+    return 0;
+}

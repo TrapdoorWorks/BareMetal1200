@@ -2,13 +2,13 @@
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * A small USB host driver for THE A1200: the H6's xHCI controller (in a DesignWare USB3 block), the hub behind it,
- * and the boot protocol of a keyboard and a mouse. No interrupts: usb_h6_poll() looks for what has arrived. Each
+ * the boot protocol of a keyboard and a mouse, and one USB stick (bulk-only mass storage). No interrupts: usb_h6_poll() looks for what has arrived. Each
  * keyboard and mouse always has one request waiting, which the device answers when something happens.
  *
  * Everything the controller reads or writes is little-endian, so all of it goes through rd32le()/wr32le(); the CPU
  * may be either way round (Emu68 is big-endian). The H6 parts follow U-Boot's phy-sun50i-usb3.c and xhci-dwc3.c.
  *
- * Not handled: plugging in or out after the start, more than one controller, bulk and isochronous transfers.
+ * Not handled: plugging in or out after the start, more than one controller or stick, isochronous transfers.
  */
 
 #include <stddef.h>
@@ -96,6 +96,18 @@ static int max_ports;
 static struct device devices[MAX_SLOTS + 1];
 static struct hid hids[MAX_HID];
 static int hid_count;
+
+#define BULK_MOST       0x10000         /* one transfer: what one TRB can point at without crossing 64 KB */
+
+static struct stick {
+    int slot, in, out;                  /* the endpoints' context numbers; slot 0: no stick */
+    struct ring in_ring, out_ring;
+    uintptr_t wrapper, buffer;          /* the command and status blocks; the data */
+    uint32_t sectors, tag;
+    volatile int code;                  /* of the bulk transfer waited for */
+    uint32_t left;
+    uint32_t missing;                   /* of the last command's data */
+} stick;
 
 /* the completion being waited for */
 static uint64_t wait_trb;
@@ -240,6 +252,12 @@ void usb_h6_poll(void)
                 }
                 continue;
             }
+        }
+
+        if (type == EV_TRANSFER && stick.slot && slot == stick.slot && (dci == stick.in || dci == stick.out)) {
+            stick.left = status & 0xffffff;
+            stick.code = code;
+            continue;
         }
 
         if (type == EV_TRANSFER && slot == wait_slot && dci == 1) {
@@ -459,6 +477,183 @@ static void interface_start(struct device *d, int keyboard, int number, int addr
     hid_queue(h);
 }
 
+/* ---- the stick: a command wrapper out, the data, a status wrapper back --------------------------------------- */
+
+/* after a stall the endpoint is halted, on both sides */
+static void bulk_recover(struct device *d, int dci, struct ring *r, int address)
+{
+    uint32_t ep = ((uint32_t)d->slot << 24) | (dci << 16);
+
+    command(0, (TRB_RESET_EP << 10) | ep, NULL);
+    command((r->base + r->next * 16) | r->cycle, (TRB_SET_DEQUEUE << 10) | ep, NULL);
+    control(d, 0x02, 1, 0, address, 0);             /* CLEAR_FEATURE(ENDPOINT_HALT) */
+}
+
+/* one transfer on a bulk endpoint; returns the completion code, 0 for none */
+static int bulk(int dci, struct ring *r, uintptr_t buffer, uint32_t length)
+{
+    stick.code = 0;
+    stick.left = 0;
+    push(r, buffer, length, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+    doorbell(stick.slot, dci);
+
+    uint64_t end = now_us() + 30000000;     /* a stick may sit on a write for many seconds */
+    while (!stick.code && now_us() < end)
+        usb_h6_poll();
+    return stick.code;
+}
+
+/*
+ * A SCSI command to the stick, with its data in stick.buffer. Returns 0 when the stick says it did it, 1 when it says
+ * it failed, -1 when the exchange itself broke: the stick is then given up.
+ */
+static int scsi(const uint8_t *cdb, int cdb_length, uint32_t length, int in)
+{
+    struct device *d = &devices[stick.slot];
+    uint32_t tag = ++stick.tag;
+
+    if (!stick.slot)
+        return -1;
+
+    wr32le(stick.wrapper, 0x43425355);              /* "USBC" */
+    wr32le(stick.wrapper + 4, tag);
+    wr32le(stick.wrapper + 8, length);
+    for (int i = 12; i < 32; i += 4)
+        wr32le(stick.wrapper + i, 0);
+    volatile uint8_t *w = (volatile uint8_t *)stick.wrapper;
+    w[12] = in ? 0x80 : 0;
+    w[14] = cdb_length;
+    for (int i = 0; i < cdb_length; i++)
+        w[15 + i] = cdb[i];
+    barrier();
+
+    if (bulk(stick.out, &stick.out_ring, stick.wrapper, 31) != CC_SUCCESS)
+        goto broken;
+
+    uint32_t short_by = 0;
+
+    if (length) {
+        int dci = in ? stick.in : stick.out;
+        struct ring *r = in ? &stick.in_ring : &stick.out_ring;
+        int code = bulk(dci, r, stick.buffer, length);
+        short_by = code == CC_STALL ? length : stick.left;
+        if (code == CC_STALL)
+            bulk_recover(d, dci, r, (dci >> 1) | (dci & 1 ? 0x80 : 0));
+        else if (code != CC_SUCCESS && code != CC_SHORT)
+            goto broken;
+    }
+
+    uintptr_t status = stick.wrapper + 64;
+    wr32le(status, 0);
+    int code = bulk(stick.in, &stick.in_ring, status, 13);
+    if (code == CC_STALL) {
+        bulk_recover(d, stick.in, &stick.in_ring, (stick.in >> 1) | 0x80);
+        code = bulk(stick.in, &stick.in_ring, status, 13);
+    }
+    if (code != CC_SUCCESS || stick.left || rd32le(status) != 0x53425355 || rd32le(status + 4) != tag)
+        goto broken;
+    int result = ((volatile uint8_t *)status)[12];
+    if (result > 1)
+        goto broken;                                /* the stick has lost its place */
+    stick.missing = short_by ? short_by : rd32le(status + 8);
+    return result;
+
+broken:
+    kprintf("[USB] the stick stopped answering\n");
+    stick.slot = 0;
+    return -1;
+}
+
+static uint32_t big32(const volatile uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+}
+
+/* wait until the stick is ready, and ask how large it is */
+static void stick_ready(void)
+{
+    static const uint8_t ready[6] = { 0x00 }, sense[6] = { 0x03, 0, 0, 0, 18, 0 }, capacity[10] = { 0x25 };
+    int result = 1;
+
+    for (int i = 0; i < 50 && result > 0; i++) {
+        result = scsi(ready, 6, 0, 0);
+        if (result > 0) {
+            scsi(sense, 6, 18, 1);                  /* which also takes back "I have just been switched on" */
+            delay_ms(100);
+        }
+    }
+    if (result || scsi(capacity, 10, 8, 1)) {
+        kprintf("[USB] the stick is not ready\n");
+        stick.slot = 0;
+        return;
+    }
+    const volatile uint8_t *b = (const volatile uint8_t *)stick.buffer;
+    uint32_t last = big32(b), size = big32(b + 4);
+    if (size != 512) {
+        kprintf("[USB] the stick has sectors of %d bytes\n", (int)size);
+        stick.slot = 0;
+        return;
+    }
+    stick.sectors = last + 1;
+    kprintf("[USB] stick ready, %d MB\n", (int)(stick.sectors / 2048));
+}
+
+static void stick_start(struct device *d, int in_address, int in_packet, int out_address, int out_packet)
+{
+    int in = 2 * (in_address & 15) + 1, out = 2 * (out_address & 15);
+
+    stick.wrapper = alloc(128, 128);
+    stick.buffer = alloc(BULK_MOST, BULK_MOST);
+    if (!stick.wrapper || !stick.buffer || !ring_new(&stick.in_ring) || !ring_new(&stick.out_ring))
+        return;
+
+    if (in > d->entries)
+        d->entries = in;
+    if (out > d->entries)
+        d->entries = out;
+    input_clear(1 | (1u << in) | (1u << out));
+    slot_context(d, 0, 0);
+    endpoint_context(in, 6, in_packet, 0, &stick.in_ring, 3072);
+    endpoint_context(out, 2, out_packet, 0, &stick.out_ring, 3072);
+    if (command(input, (TRB_CONFIGURE << 10) | ((uint32_t)d->slot << 24), NULL) != CC_SUCCESS) {
+        kprintf("[USB] the controller did not accept the stick\n");
+        return;
+    }
+    stick.slot = d->slot;
+    stick.in = in;
+    stick.out = out;
+    stick_ready();
+}
+
+uint32_t usb_h6_disk_sectors(void)
+{
+    return stick.slot ? stick.sectors : 0;
+}
+
+int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write)
+{
+    uint8_t *p = data;
+
+    while (count) {
+        uint32_t n = count < BULK_MOST / 512 ? count : BULK_MOST / 512;
+        volatile uint8_t *b = (volatile uint8_t *)stick.buffer;
+        const uint8_t cdb[10] = { write ? 0x2a : 0x28, 0, lba >> 24, lba >> 16, lba >> 8, lba, 0, n >> 8, n, 0 };
+
+        if (write)
+            for (uint32_t i = 0; i < n * 512; i++)
+                b[i] = p[i];
+        if (scsi(cdb, 10, n * 512, !write) || stick.missing)
+            return -1;
+        if (!write)
+            for (uint32_t i = 0; i < n * 512; i++)
+                p[i] = b[i];
+        p += n * 512;
+        lba += n;
+        count -= n;
+    }
+    return 0;
+}
+
 static void enumerate(int root_port, int speed, uint32_t route, int depth, int tt_slot, int tt_port)
 {
     int slot = 0;
@@ -545,6 +740,29 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
     for (int i = 0; i < n; i++)
         interface_start(d, found[i].keyboard, found[i].number, found[i].address, found[i].max_packet,
                         found[i].interval);
+
+    /* a stick: mass storage, SCSI commands, bulk-only transport, with one bulk endpoint each way */
+    int storage = 0, in = 0, out = 0, in_packet = 0, out_packet = 0;
+
+    for (int i = 0; i + 2 <= total && data8(i) >= 2; i += data8(i)) {
+        if (data8(i + 1) == 4) {
+            if (storage && in && out)
+                break;
+            storage = data8(i + 5) == 8 && data8(i + 6) == 6 && data8(i + 7) == 0x50 && data8(i + 3) == 0;
+            in = out = 0;
+        } else if (data8(i + 1) == 5 && storage && (data8(i + 3) & 3) == 2) {
+            int packet = data8(i + 4) | ((data8(i + 5) & 7) << 8);
+            if (data8(i + 2) & 0x80) {
+                in = data8(i + 2);
+                in_packet = packet;
+            } else {
+                out = data8(i + 2);
+                out_packet = packet;
+            }
+        }
+    }
+    if (storage && in && out && !stick.slot)
+        stick_start(d, in, in_packet, out, out_packet);
 }
 
 static int wait_bit(uintptr_t reg, uint32_t mask, uint32_t value, uint32_t ms)
@@ -572,6 +790,7 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
     dma_end = dma + dma_size;
     events.base = 0;
     hid_count = 0;
+    stick.slot = 0;
 
     wr32le(op + USBCMD, rd32le(op + USBCMD) & ~1u);
     wait_bit(op + USBSTS, 1, 1, 100);

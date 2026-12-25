@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * A small USB host driver: an xHCI controller, hubs, and the boot protocol of keyboards and mice. See usb_h6.c.
+ * A small USB host driver: an xHCI controller, hubs, the boot protocol of keyboards and mice, and a USB stick. See usb_h6.c.
  */
 
 #ifndef USB_H6_H
@@ -14,6 +14,12 @@
  * with the same address for both. Returns the number of keyboards and mice found. Takes a few seconds.
  */
 int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size);
+
+/* the stick's size in 512-byte sectors, 0 without one */
+uint32_t usb_h6_disk_sectors(void);
+
+/* read or write sectors; waits until it is done. 0, or -1 */
+int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write);
 
 /* handle what has arrived; returns at once */
 void usb_h6_poll(void);

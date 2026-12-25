@@ -2,7 +2,7 @@
 
 An Amiga on THE A1200 with no operating system underneath.
 
-**Status: early. Emu68 starts on a machine, over FEL, and prints on the TV; it runs a first small 68000 program (`m68k/`). There is nothing to install.**
+**Status: early. On a real THE A1200 it boots Kickstart 3.1 and Workbench from a hard drive image on a USB stick, and changes are kept. Keyboard and mouse work, sound comes out over HDMI and the picture fills the screen's height. A drive set up for WinUAE's `uaegfx` graphics card gets a 1280x720 Workbench on the card. It is started from a PC over FEL; there is no installer or release. You supply your own Kickstart and drive.**
 
 ## The idea
 
@@ -17,10 +17,12 @@ the same kind of processor cores (Cortex-A53).
 |---|---|
 | Starting our own code on the machine | done in [trapdoor-linux](https://github.com/TrapdoorWorks/trapdoor-linux): boot chain, FEL loading, backup and restore |
 | Emu68 on the H6 | runs the 68000 on one core and the chips on a second (`h6/`); seen on a machine |
-| Picture over HDMI | a fixed 720p picture, set up by the boot loader (`hdmi/`) |
+| Picture over HDMI | a fixed 720p picture, set up by the boot loader (`hdmi/`); the Amiga's picture fills its height |
 | Sound over HDMI | works on the machine (`h6/audio_h6.c`): Paula at 48 kHz, two short notes at the start |
 | Mouse and keyboard | our own USB driver (`h6/usb_h6.c`, tested in QEMU by `usbtest/run.sh`); mouse and keyboard work on a machine, 2026-12-24 |
-| Mice, gamepads, USB sticks | not started |
+| USB sticks | one stick, for the boot files and the hard drive |
+| Hard drive | a Gayle IDE drive, from an image file (below) |
+| Gamepads | not started |
 | AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; a floppy drive that reads a disk image; a USB mouse and keyboard |
 
 ## Steps
@@ -29,7 +31,7 @@ the same kind of processor cores (Cortex-A53).
 2. Measure it. Done.
 3. A picture. Done.
 4. The AGA chips, up to the Kickstart boot screen. Done: seen on a machine, 2026-12-24.
-5. The keyboard, sound and the rest.
+5. The keyboard, sound and the rest. Keyboard, mouse, sound and the hard drive work on a machine.
 
 Each step has to work before the next is worth starting.
 
@@ -56,6 +58,30 @@ With the files in a `baremetal` folder on a USB stick, only the boot loader has 
 `fel/stick-boot.txt`): Workbench came up this way on a machine, 2026-12-24.
 Kickstart ROMs are licensed
 software and are not part of this repository.
+
+## Hard drive
+
+The Amiga sees a Gayle IDE drive. Put its image on a FAT32 or exFAT USB stick as `baremetal/drive.hdf` (with a rigid disk
+block) or `baremetal/drive.vhd` (a fixed VHD of such a drive). It is read and written in place, so keep a backup copy. A
+growing (dynamic) VHD has to be converted first:
+
+    python stick/make-drive.py system.vhd E:/baremetal/drive.vhd
+
+The stick has to be in at power-on, as do the keyboard and mouse. Pull it out or switch off only after disk activity has
+ended. Seen on a machine: Workbench boots from the stick, and a new drawer was still there after a power cycle.
+
+A drive image of up to 64 MB can instead be appended to a 512 KB ROM file (after the disk image, if there is one). It is
+held in memory, and changes to it are lost.
+
+## Graphics card
+
+A `uaegfx.card` of our own (`h6/uaegfx/`, on a Zorro II board, `h6/rtg_h6.c`), for drives set up under WinUAE with RTG:
+the drive needs no change. Screen modes up to 1280x720, a hardware pointer, and the copies the Amiga's software asks
+for, done by the ARM core. Seen on a machine with a 256 colour Workbench. 16 and 32 bit screens are untested, and the
+card draws no lines.
+
+After changing `h6/uaegfx/uaegfx.s`, run `h6/uaegfx/build.sh` (it needs `vasmm68k_mot`): the assembled code is in the
+repository as `h6/uaegfx_rom.h`.
 
 ## HDMI
 

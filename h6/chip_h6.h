@@ -15,7 +15,7 @@ int h6_chip_start(struct M68KState *ctx);
 
 /* start_h6.c: the fast memory board's autoconfig; 1 if the address was its */
 int h6_board_read(uint64_t *value, int size, uint64_t far);
-int h6_board_write(uint64_t far);
+int h6_board_write(uint64_t value, int size, uint64_t far);
 void h6_disk_insert(const void *adf, uint32_t size);
 
 /* start_h6.c: take a Kickstart-like ROM image and map it at 0xF80000; 0 if it is not one. 512 KB of ROM may be followed by a disk

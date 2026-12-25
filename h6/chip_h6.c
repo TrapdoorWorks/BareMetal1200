@@ -24,13 +24,16 @@
 #include "keys_h6.h"
 #include "screen_h6.h"
 #include "audio_h6.h"
+#include "ide_h6.h"
+#include "rtg_h6.h"
 #include "M68k.h"
 #include "support.h"
 
 #define TV_W        1280
 #define TV_H        720
-#define LEFT        ((TV_W - AGA_OUT_W) / 2)
-#define TOP         ((TV_H - 2 * AGA_OUT_H) / 2)    /* every line twice */
+/* the picture fills the TV's height, as wide as it was shaped with every line doubled, between black bars */
+#define PIC_W       (AGA_OUT_W * TV_H / (2 * AGA_OUT_H) & ~1)
+#define LEFT        ((TV_W - PIC_W) / 2 & ~1)
 #define CCK_HZ      3546895ULL                      /* PAL colour clock */
 #define FRAME_CCK   70937ULL
 
@@ -133,6 +136,8 @@ static void interrupts(void)
     /* the CIAs hold their interrupt lines until their ICR is read */
     if (irq & CIA_IRQ_PORTS)
         aga_custom_wput(aga, 0x09c, 0x8008);
+    if (h6_ide_irq())                       /* Gayle shares that line */
+        aga_custom_wput(aga, 0x09c, 0x8008);
     if (irq & CIA_IRQ_EXTER)
         aga_custom_wput(aga, 0x09c, 0xa000);
 
@@ -177,13 +182,26 @@ static void present(void)
             tv[i] = 0;
         shown = 1;
     }
-    for (uint32_t y = 0; y < AGA_OUT_H; y++, src += AGA_OUT_W) {
-        volatile uint32_t *row = tv + (TOP + 2 * y) * TV_W + LEFT;
-        for (uint32_t x = 0; x < AGA_OUT_W; x++) {
-            uint32_t p = le(src[x]);
-            row[x] = p;
-            row[x + TV_W] = p;
+    /* one line at a time is scaled in ordinary memory, then written out as often as it is tall */
+    static union {
+        uint64_t two[PIC_W / 2];
+        uint32_t one[PIC_W];
+    } line;
+    uint32_t made = ~0u;
+    /* an interlaced picture comes with both its fields woven together, twice as many lines */
+    uint32_t lines = aga_frame_woven(aga, 0) ? 2 * AGA_OUT_H : AGA_OUT_H;
+
+    for (uint32_t y = 0; y < TV_H; y++) {
+        uint32_t from = y * lines / TV_H;
+        if (from != made) {
+            const uint32_t *pixels = src + from * AGA_OUT_W;
+            for (uint32_t x = 0; x < PIC_W; x++)
+                line.one[x] = le(pixels[x * AGA_OUT_W / PIC_W]);
+            made = from;
         }
+        volatile uint64_t *row = (volatile uint64_t *)(tv + y * TV_W + LEFT);
+        for (uint32_t x = 0; x < PIC_W / 2; x++)
+            row[x] = line.two[x];
     }
 }
 
@@ -213,8 +231,32 @@ static void catch_up(void)
  * Copy a finished picture to the TV. Only the core that runs the chips draws, so the picture holds still meanwhile
  * without the lock, and the 68000 is not kept waiting for the copy.
  */
+/* the graphics card's picture, a few rows at each turn so the chips are not kept waiting */
+#define RTG_ROWS    16
+
 static void show_frame(void)
 {
+    if (tv && h6_rtg_active()) {
+        uint64_t start = counter(), hz = counter_hz();
+        static uint64_t due;
+        static uint32_t done;
+        shown = 0;                      /* wipe the screen when the chips' picture is back */
+        if (done >= TV_H && start >= due) {
+            done = 0;
+            due = start + hz / 50;
+            speed_pictures++;
+        }
+        if (done < TV_H) {
+            h6_rtg_show(tv, RTG_ROWS);
+            done += RTG_ROWS;
+            uint64_t end = counter();
+            if (!threaded)
+                last += end - start;    /* one core: the beam stands still while the picture is copied */
+            speed_copy += end - start;
+        }
+        frame_ready = 0;
+        return;
+    }
     if (!frame_ready)
         return;
     frame_ready = 0;
@@ -318,7 +360,7 @@ static int chip_address(uint64_t *far)
     if ((*far >> 32) == 1 || (*far >> 32) == 0xffffffff)
         *far &= 0xffffffff;
     /* With no memory at 0xC00000 the chip registers show through there, which is how Kickstart finds that out. Between
-     * lie the IDE port and the clock, which are not here. */
+     * lie the IDE port and the clock. */
     return aga && ((*far >= 0x00c00000 && *far < 0x00da0000) || (*far >= 0x00df0000 && *far < 0x00e00000));
 }
 
@@ -333,9 +375,20 @@ static int nothing_there(uint64_t far)
 
 int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
+    if (aga && h6_ide_address(far)) {
+        enter();
+        if (size == 16) {
+            h6_ide_write(far, value, 8);
+            h6_ide_write(far + 8, value2, 8);
+        } else {
+            h6_ide_write(far, value, size);
+        }
+        leave();
+        return 1;
+    }
     if (!chip_address(&far)) {
         if (!cia_address(far))
-            return h6_board_write(far) || nothing_there(far);   /* and the ROM: writes are dropped */
+            return h6_board_write(value, size, far) || nothing_there(far);   /* and the ROM: writes are dropped */
         enter();
         /* byte by byte, the first one highest */
         for (int i = 0; i < size && i < 8; i++) {
@@ -370,6 +423,17 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 
 int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
 {
+    if (aga && h6_ide_address(far)) {
+        enter();
+        if (size == 16) {
+            *value = h6_ide_read(far, 8);
+            *value2 = h6_ide_read(far + 8, 8);
+        } else {
+            *value = h6_ide_read(far, size);
+        }
+        leave();
+        return 1;
+    }
     if (!chip_address(&far)) {
         if (!cia_address(far)) {
             if (h6_board_read(value, size, far))
@@ -420,7 +484,7 @@ void h6_chip_init(uint64_t phys, void *screen)
     for (uint32_t i = 0; i < H6_CHIP_SIZE / 8; i++)
         ((uint64_t *)ram)[i] = 0;
 
-    aga_config_t cfg = { .blit_immediate = 1, .render = 1 };
+    aga_config_t cfg = { .blit_immediate = 1, .render = 1, .weave = 1 };     /* weave: the flicker fixer */
     aga = aga_create(ram, H6_CHIP_SIZE, &cfg);
     if (!aga) {
         kprintf("[H6] no memory for the chip core\n");
