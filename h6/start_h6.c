@@ -210,6 +210,24 @@ static void usb_start_qemu(void)
 static int has_button;
 
 /*
+ * The floppy light shows DF0's motor, as on an A1200: the drive takes over the motor line (bit 7, low is on) at the
+ * moment it is selected (bit 3 going low). Called on every write to CIA-B, with the chips' lock held.
+ */
+void h6_drive_light(uint8_t prb)
+{
+    static uint8_t last = 0xff;
+    int selected = (last & 0x08) && !(prb & 0x08);
+
+    last = prb;
+    if (!has_button || !selected)          /* has_button: this is the real machine, with its lights */
+        return;
+    if (prb & 0x80)
+        wr32le(PL_DATA, rd32le(PL_DATA) & ~(1 << 7));
+    else
+        wr32le(PL_DATA, rd32le(PL_DATA) | (1 << 7));
+}
+
+/*
  * The power button restarts the machine, into the boot loader, which then waits for the button as after a shutdown: one
  * press for Linux, two for the Amiga. It acts when the button is let go: the boot loader would take a button still held
  * for a press of its own.

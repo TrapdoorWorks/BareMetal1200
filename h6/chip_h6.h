@@ -25,6 +25,9 @@ int h6_rom_install(const void *image, uint32_t size);
 /* start_h6.c: watch the power button (from the loop around the machine) */
 void h6_power_poll(void);
 
+/* start_h6.c: the floppy light, from what CIA-B tells the drives */
+void h6_drive_light(uint8_t prb);
+
 /* irq_h6.c */
 void h6_irq_init(uintptr_t distributor, uintptr_t cpu_interface);
 void h6_irq_start(void);

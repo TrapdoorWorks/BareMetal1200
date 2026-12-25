@@ -339,6 +339,7 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
         for (int i = 0; i < size && i < 8; i++) {
             cia_write(far + i, value >> (8 * (size - 1 - i)));
             aga_disk_cia_prb(aga, cia_drive_control());
+            h6_drive_light(cia_drive_control());
         }
         leave();
         return 1;
