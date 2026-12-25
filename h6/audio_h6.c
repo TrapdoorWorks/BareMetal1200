@@ -11,6 +11,7 @@
 
 #include "aga/chipset.h"
 #include "audio_h6.h"
+#include "screen_h6.h"
 #include "support.h"
 
 #define CCU             0x03001000UL
@@ -25,6 +26,7 @@
 #define MOST            3072                /* more than this waiting is sound falling behind: new samples are dropped */
 #define LEAST           256
 #define CHIME           (RATE / 4)
+#define READOUT         1                   /* 1: the hardware's state around the picture, until sound works */
 
 static volatile uint16_t *ring;             /* uncached; little-endian, as the DMA reads it */
 static uintptr_t ring_at;
@@ -91,7 +93,7 @@ static void i2s_start(void)
 {
     wr32le(I2S + 0x00, (1u << 18) | (1u << 17) | (1u << 4));     /* drive BCLK and LRCK; I2S mode */
     wr32le(I2S + 0x04, (31u << 8) | (3u << 4) | 7u);             /* LRCK period, sample and slot width */
-    wr32le(I2S + 0x08, 0x30);
+    wr32le(I2S + 0x08, 0);                                      /* as Linux leaves it */
     wr32le(I2S + 0x24, (1u << 8) | (5u << 4) | 3u);              /* MCLK on, BCLK /8, MCLK /4 */
     wr32le(I2S + 0x30, 0x11);                                    /* two slots */
     wr32le(I2S + 0x34, (1u << 20) | (1u << 16) | 3u);            /* one bit late, two channels, both on */
@@ -146,6 +148,18 @@ static void hdmi_start(void)
     hdmi_write(0x3101, 0x10);                               /* AUD_CONF1: 16 bits, standard I2S */
 
     hdmi_write(0x4001, hdmi_read(0x4001) & ~0x08);          /* MC_CLKDIS: the audio clock runs */
+
+    /* the picture's information packet: RGB, 16:9, 1280x720 at 60 Hz (VIC 4) */
+    hdmi_write(0x1019, 0x60);
+    hdmi_write(0x101a, 0x28);
+    hdmi_write(0x101b, 0x04);
+    hdmi_write(0x101c, 0x04);
+
+    /* a change to the frame composer counts after a reset of the TMDS side and another write (dw-hdmi.c) */
+    hdmi_write(0x4002, (uint8_t)~0x02);
+    uint8_t invidconf = hdmi_read(0x1000);
+    for (int i = 0; i < 4; i++)
+        hdmi_write(0x1000, invidconf);
 }
 
 /*
@@ -186,6 +200,37 @@ static int16_t chime_sample(uint32_t i)
     return (i % period) < period / 2 ? 3000 : -3000;
 }
 
+/* every two seconds, above and below the picture: whether the clocks, the DMA, I2S and HDMI are doing their part */
+static uint32_t heard;              /* the loudest sample since the last readout */
+
+static void readout(void)
+{
+    static uint64_t since;
+    uint64_t now, hz;
+
+    __asm__ volatile("mrs %0, CNTVCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(now), "=r"(hz));
+    if (now - since < 2 * hz)
+        return;
+    since = now;
+
+    screen_text = 1;
+    screen_row(0);
+    kprintf("PLL %08x CLK %08x %08x %08x %08x", rd32le(CCU + 0x078), rd32le(CCU + 0xa14), rd32le(CCU + 0xa1c),
+            rd32le(CCU + 0x70c), rd32le(CCU + 0x804));
+    screen_row(1);
+    kprintf("I2S %08x %08x %08x sta %08x sent %08x", rd32le(I2S), rd32le(I2S + 4), rd32le(I2S + 0x14),
+            rd32le(I2S + 0x18), rd32le(I2S + 0x28));
+    screen_row(39);
+    kprintf("DMA %08x cfg %08x at %08x left %08x   ", rd32le(DMA_CH), rd32le(DMA_CH + 0x0c), rd32le(DMA_CH + 0x10),
+            rd32le(DMA_CH + 0x18));
+    screen_row(40);
+    kprintf("HDMI %02x %02x %02x %02x %02x cts %02x%02x%02x peak %d    ", hdmi_read(0x1000), hdmi_read(0x3100),
+            hdmi_read(0x3101), hdmi_read(0x4001), hdmi_read(0x10e3), hdmi_read(0x3205) & 0x0f, hdmi_read(0x3204),
+            hdmi_read(0x3203), (int)heard);
+    screen_text = 0;
+    heard = 0;
+}
+
 /* often enough that the ring never runs dry: every turn of the chips' loop */
 void h6_audio_poll(aga_t *aga)
 {
@@ -215,9 +260,14 @@ void h6_audio_poll(aga_t *aga)
                 left = right = chime_sample(chime);
                 chime++;
             }
+            uint32_t loud = left < 0 ? -left : left;
+            if (loud > heard)
+                heard = loud;
             put(wr++, left, right);
         }
         if (got < 256)
             break;
     }
+    if (READOUT)
+        readout();
 }
