@@ -2,10 +2,15 @@
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * Connects the AGA chip core (aga/) and the CIAs (cia_h6.c) to Emu68 on the H6. The 68000's accesses to the chip
- * registers at 0xDFF000 and the CIAs at 0xBFD000 fault, and Emu68's fault handler hands them here. There is one core, so
- * the chips have no core of their own: each access, and a timer interrupt every millisecond (irq_h6.c), first brings
- * them up to date with the time that has passed, which runs the copper, blitter, playfield and CIA timers up to now and,
- * at the end of a frame, puts the picture on the TV. What Paula then asks for is Emu68's interrupt level.
+ * registers at 0xDFF000 and the CIAs at 0xBFD000 fault, and Emu68's fault handler hands them here.
+ *
+ * The chips run on the second core (h6_core1): it keeps bringing them up to date with the time that has passed, which
+ * runs the copper, blitter, playfield and CIA timers, puts each finished picture on the TV, and looks after USB and the
+ * keyboard. The first core runs the 68000 and only comes here for its accesses; a lock lets the two take turns. What
+ * Paula asks for is Emu68's interrupt level, written where the first core looks for it.
+ *
+ * Without a second core, the first does it all: each access, and a timer interrupt every millisecond (irq_h6.c), first
+ * brings the chips up to date.
  */
 
 #include <stdbool.h>
@@ -33,6 +38,29 @@ static volatile uint32_t *tv;
 static uint64_t last;       /* counter value up to which the beam has run */
 static int frame_ready, shown;
 static int ipl;             /* the level Paula asks for */
+static struct M68KState *m68k;      /* where its interrupt level goes */
+static volatile int core1_here;     /* the second core is waiting to start */
+static volatile int threaded;       /* and has the chips */
+static uint32_t ticket_next, ticket_now;
+
+#define SLICE_MIN   113             /* half a line: less is not worth a turn */
+#define SLICE_MAX   908             /* four lines: the longest the other core waits */
+
+/* a ticket lock: the two cores are served in the order they came */
+static void lock(void)
+{
+    if (!threaded)
+        return;
+    uint32_t mine = __atomic_fetch_add(&ticket_next, 1, __ATOMIC_RELAXED);
+    while (__atomic_load_n(&ticket_now, __ATOMIC_ACQUIRE) != mine)
+        __asm__ volatile("yield");
+}
+
+static void unlock(void)
+{
+    if (threaded)
+        __atomic_store_n(&ticket_now, ticket_now + 1, __ATOMIC_RELEASE);
+}
 
 static inline uint64_t counter(void)
 {
@@ -107,9 +135,11 @@ static void interrupts(void)
     if (irq & CIA_IRQ_EXTER)
         aga_custom_wput(aga, 0x09c, 0xa000);
 
-    struct M68KState *ctx;
-    __asm__ volatile("mov %0, " CTX_POINTER_ASM : "=r"(ctx));
-    ctx->INTF.IPL = ipl;
+    if (!m68k || m68k->INTF.IPL == ipl)
+        return;
+    m68k->INTF.IPL = ipl;
+    /* a 68000 that has stopped waits for an event */
+    __asm__ volatile("dsb ish; sev");
 }
 
 /*
@@ -161,42 +191,100 @@ static void catch_up(void)
     uint64_t now = counter(), hz = counter_hz();
     uint64_t cck = (now - last) * CCK_HZ / hz;
 
-    if (cck == 0)
+    if (cck < (threaded ? SLICE_MIN : 1))
         return;
     if (cck > FRAME_CCK) {      /* too far behind: drop the time, keep the beam */
         cck = FRAME_CCK;
-        last = now;
-    } else {
-        last += cck * hz / CCK_HZ;
+        last = now - cck * hz / CCK_HZ;
     }
+    if (threaded && cck > SLICE_MAX)
+        cck = SLICE_MAX;
+    last += cck * hz / CCK_HZ;
+
     uint64_t start = counter();
     aga_run_cycles(aga, (int)cck);
     cia_run((uint32_t)cck, frame_ready);
     speed_chips += counter() - start;
     speed_cck += cck;
+}
 
-    if (frame_ready) {
-        frame_ready = 0;
-        if (tv && aga_native_active(aga)) {
-            start = counter();
-            present();
-            last = counter();   /* the beam stands still while the picture is copied */
-            speed_copy += last - start;
-            speed_pictures++;
-        }
+/*
+ * Copy a finished picture to the TV. Only the core that runs the chips draws, so the picture holds still meanwhile
+ * without the lock, and the 68000 is not kept waiting for the copy.
+ */
+static void show_frame(void)
+{
+    if (!frame_ready)
+        return;
+    frame_ready = 0;
+    if (tv && aga_native_active(aga)) {
+        uint64_t start = counter();
+        present();
+        uint64_t end = counter();
+        if (!threaded)
+            last = end;         /* one core: the beam stands still while the picture is copied */
+        speed_copy += end - start;
+        speed_pictures++;
     }
 }
 
-/* from the timer interrupt, which is only on once the 68000 runs */
-void h6_chip_tick(void)
+/* one turn of the machine around the 68000 */
+static void machine(void)
 {
-    if (!aga)
-        return;
+    lock();
     usb_h6_poll();
     catch_up();
-    speed_report(counter(), counter_hz());
     h6_keys_tick();
     interrupts();
+    unlock();
+    show_frame();
+    speed_report(counter(), counter_hz());
+}
+
+/* from the timer interrupt, which is only on once the 68000 runs, and only without a second core */
+void h6_chip_tick(void)
+{
+    if (aga)
+        machine();
+}
+
+/* the second core: it waits for the 68000 to be about to start, then keeps the machine going */
+void h6_core1(void)
+{
+    core1_here = 1;
+    __asm__ volatile("dsb ish; sev");
+    while (!threaded)
+        __asm__ volatile("wfe");
+    last = counter();
+    for (;;)
+        machine();
+}
+
+/* on the first core, as the 68000 is about to start; 1 if the second core takes the chips */
+int h6_chip_start(struct M68KState *ctx)
+{
+    m68k = ctx;
+    if (!core1_here || !aga)
+        return 0;
+    threaded = 1;
+    __asm__ volatile("dsb ish; sev");
+    return 1;
+}
+
+/* around an access by the 68000: the chips as they are now, then the interrupts that follow from it */
+static void enter(void)
+{
+    lock();
+    if (!threaded)
+        catch_up();
+}
+
+static void leave(void)
+{
+    interrupts();
+    unlock();
+    if (!threaded)
+        show_frame();
 }
 
 /* the CIAs answer all over their 64 KB */
@@ -245,16 +333,16 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
     if (!chip_address(&far)) {
         if (!cia_address(far))
             return h6_board_write(far) || nothing_there(far);   /* and the ROM: writes are dropped */
-        catch_up();
+        enter();
         /* byte by byte, the first one highest */
         for (int i = 0; i < size && i < 8; i++) {
             cia_write(far + i, value >> (8 * (size - 1 - i)));
             aga_disk_cia_prb(aga, cia_drive_control());
         }
-        interrupts();
+        leave();
         return 1;
     }
-    catch_up();
+    enter();
 
     uint32_t reg = far & 0x1ff;
     switch (size) {
@@ -272,7 +360,7 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
         aga_write(aga, reg + 4, (uint32_t)value, 4);
         break;
     }
-    interrupts();
+    leave();
     return 1;
 }
 
@@ -289,16 +377,16 @@ int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
                 *value2 = ~0ULL;
             return 1;
         }
-        catch_up();
+        enter();
         drive_status();
         uint64_t v = 0;
         for (int i = 0; i < size && i < 8; i++)
             v = v << 8 | cia_read(far + i);
         *value = v;
-        interrupts();
+        leave();
         return 1;
     }
-    catch_up();
+    enter();
 
     uint32_t reg = far & 0x1ff;
     switch (size) {
@@ -316,7 +404,7 @@ int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
         *value |= aga_read(aga, reg + 4, 4);
         break;
     }
-    interrupts();
+    leave();
     return 1;
 }
 

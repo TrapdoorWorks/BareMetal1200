@@ -8,6 +8,11 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far);
 int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far);
 void h6_chip_tick(void);
 
+/* the second core (see chip_h6.c): its program, and the hand-over as the 68000 starts */
+struct M68KState;
+void h6_core1(void);
+int h6_chip_start(struct M68KState *ctx);
+
 /* start_h6.c: the fast memory board's autoconfig; 1 if the address was its */
 int h6_board_read(uint64_t *value, int size, uint64_t far);
 int h6_board_write(uint64_t far);

@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "chip_h6.h"
+#include "M68k.h"
 #include "support.h"
 
 #define GICD_CTLR       0x000
@@ -49,6 +50,12 @@ void h6_irq_init(uintptr_t distributor, uintptr_t cpu_interface)
 /* called once, when the 68000 is about to start */
 void h6_irq_start(void)
 {
+    struct M68KState *ctx;
+    __asm__ volatile("mov %0, " CTX_POINTER_ASM : "=r"(ctx));
+
+    /* with a second core for the chips, this one needs no timer */
+    if (h6_chip_start(ctx))
+        return;
     if (!gicd)
         return;
     timer_arm();
