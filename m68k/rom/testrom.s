@@ -21,8 +21,8 @@ entry:  lea     0x2000,%sp
         cmpi.l  #-1,0x200000
         bne     show
         move.w  #0x00ff,%d7             | cyan: high up
-        move.l  #0,0x08000000           | nothing high up either
-        cmpi.w  #-1,0x08000000
+        move.l  #0,0x10000000           | nothing high up either
+        cmpi.w  #-1,0x10000000
         bne     show
         move.w  #0x0f0f,%d7             | magenta: diagnostic ROM
         move.w  #0,0xf00000             | nor a diagnostic ROM
