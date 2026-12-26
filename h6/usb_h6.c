@@ -88,6 +88,7 @@ struct device {
     int entries;                /* highest endpoint context in use */
     uintptr_t context;          /* the controller's copy */
     struct ring ep0;
+    int is_hub, hub_ports;      /* set once hub() has configured it: its own ports need watching too */
 };
 
 struct hid {
@@ -557,6 +558,59 @@ static int interval_of(int speed, int interval)
 
 static void enumerate(int root_port, int speed, uint32_t route, int depth, int tt_slot, int tt_port);
 
+/* a hub port just found with something on it, whether at the hub's own first scan or found again later: reset it
+   and enumerate whatever answers */
+static void hub_port_connected(struct device *d, int p)
+{
+    control(d, 0x23, 1, 16, p, 0);
+    delay_ms(100);
+
+    control(d, 0x23, 3, 4, p, 0);               /* reset */
+    int status = 0;
+    for (int i = 0; i < 50; i++) {
+        delay_ms(10);
+        if (control(d, 0xa3, 0, 0, p, 4) != 4)
+            break;
+        status = data8(0) | (data8(1) << 8);
+        if (data8(2) & 0x10)
+            break;
+    }
+    control(d, 0x23, 1, 20, p, 0);
+    if (!(status & 2)) {
+        kprintf("[USB] hub port %d did not come up\n", p);
+        return;
+    }
+    delay_ms(50);
+
+    int speed = (status & 0x200) ? SPEED_LOW : (status & 0x400) ? SPEED_HIGH : SPEED_FULL;
+    int slow = speed != SPEED_HIGH && d->speed == SPEED_HIGH;
+
+    if (d->depth < 5)
+        enumerate(d->root_port, speed, d->route | ((uint32_t)p << (4 * d->depth)), d->depth + 1,
+                  slow ? d->slot : d->tt_slot, slow ? p : d->tt_port);
+}
+
+/* a hub port that no longer answers: whatever was under it, however deep its own hub tree went, is gone with it */
+static void hub_port_gone(struct device *hubdev, int p)
+{
+    uint32_t prefix = hubdev->route | ((uint32_t)p << (4 * hubdev->depth));
+    uint32_t mask = (1u << (4 * (hubdev->depth + 1))) - 1;
+
+    for (int slot = 1; slot <= MAX_SLOTS; slot++)
+        if (devices[slot].slot && devices[slot].root_port == hubdev->root_port &&
+            devices[slot].depth > hubdev->depth && (devices[slot].route & mask) == prefix) {
+            if (stick.slot == slot)
+                stick.slot = 0;
+            if (net.slot == slot)
+                net.slot = 0;
+            for (int i = 0; i < hid_count; i++)
+                if (hids[i].slot == slot)
+                    for (int k = hids[i].first_pad; k < hids[i].first_pad + hids[i].pads; k++)
+                        usb_h6_pad(k, 0);
+            devices[slot].slot = 0;
+        }
+}
+
 static void hub(struct device *d)
 {
     int type = d->speed == SPEED_SUPER ? 0x2a : 0x29;
@@ -585,36 +639,54 @@ static void hub(struct device *d)
         control(d, 0x23, 3, 8, p, 0);               /* power */
     delay_ms(power_delay + 200);
 
+    d->is_hub = 1;
+    d->hub_ports = ports;
     for (int p = 1; p <= ports; p++) {
         /* a device may take a while to appear; do not wait long for an empty socket */
         if (control(d, 0xa3, 0, 0, p, 4) != 4 || !(data8(0) & 1))
             continue;
-        control(d, 0x23, 1, 16, p, 0);
-        delay_ms(100);
+        hub_port_connected(d, p);
+    }
+}
 
-        control(d, 0x23, 3, 4, p, 0);               /* reset */
-        int status = 0;
-        for (int i = 0; i < 50; i++) {
-            delay_ms(10);
-            if (control(d, 0xa3, 0, 0, p, 4) != 4)
-                break;
-            status = data8(0) | (data8(1) << 8);
-            if (data8(2) & 0x10)
-                break;
-        }
-        control(d, 0x23, 1, 20, p, 0);
-        if (!(status & 2)) {
-            kprintf("[USB] port %d did not come up\n", p);
+static volatile uint32_t hub_port_events;       /* how many times a hub's own port status-change has been seen */
+
+/* the board's sockets sit behind a hub (see the file header): hub() above only ever looked at its ports once, when
+   the hub itself was first enumerated, so this is what actually notices a stick that came or went afterward. A
+   hub's own status-change pipe needs a periodic interrupt transfer we do not have queued, so its ports are asked
+   for directly instead, a few times a second rather than one that never comes. Never called from usb_h6_poll():
+   like hub() itself, it waits on a control transfer completing, which waits on usb_h6_poll() in its own turn. */
+void usb_h6_service_hubs(void)
+{
+    static uint64_t last;
+    uint64_t now = now_us();
+
+    if (now - last < 250000)
+        return;
+    last = now;
+
+    for (int s = 1; s <= MAX_SLOTS; s++) {
+        struct device *d = &devices[s];
+
+        if (!d->slot || !d->is_hub)
             continue;
+        for (int p = 1; p <= d->hub_ports; p++) {
+            if (control(d, 0xa3, 0, 0, p, 4) != 4)
+                continue;
+            int status = data8(0) | (data8(1) << 8);
+            int change = data8(2) | (data8(3) << 8);
+
+            if (!(change & 1))
+                continue;
+            control(d, 0x23, 1, 16, p, 0);          /* CLEAR_FEATURE(C_PORT_CONNECTION) */
+            hub_port_events++;
+            if (status & 1) {
+                kprintf("[USB] hub port %d, something plugged in\n", p);
+                hub_port_connected(d, p);
+            } else {
+                hub_port_gone(d, p);
+            }
         }
-        delay_ms(50);
-
-        int speed = (status & 0x200) ? SPEED_LOW : (status & 0x400) ? SPEED_HIGH : SPEED_FULL;
-        int slow = speed != SPEED_HIGH && d->speed == SPEED_HIGH;
-
-        if (d->depth < 5)
-            enumerate(d->root_port, speed, d->route | ((uint32_t)p << (4 * d->depth)), d->depth + 1,
-                      slow ? d->slot : d->tt_slot, slow ? p : d->tt_port);
     }
 }
 
@@ -1356,8 +1428,9 @@ void usb_h6_debug_line(char *buf, uint32_t len)
 
     if (len)
         *buf = 0;
-    kprintf_pc(dbg_putc, &b, "PORTS=%d EV=%u POLL=%u PEND=%08x STICK=%u", max_ports, port_change_events,
-               port_poll_detects, port_pending, stick.slot);
-    for (int p = 1; p <= max_ports && p <= 8; p++)
-        kprintf_pc(dbg_putc, &b, " P%d=%08x", p, op ? rd32le(op + PORTSC(p)) : 0);
+    kprintf_pc(dbg_putc, &b, "PORTS=%d EV=%u POLL=%u HUBEV=%u STICK=%u", max_ports, port_change_events,
+               port_poll_detects, hub_port_events, stick.slot);
+    for (int s = 1; s <= MAX_SLOTS; s++)
+        if (devices[s].slot && devices[s].is_hub)
+            kprintf_pc(dbg_putc, &b, " HUB%d@%d=%d", s, devices[s].root_port, devices[s].hub_ports);
 }

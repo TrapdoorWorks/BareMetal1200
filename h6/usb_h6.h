@@ -32,6 +32,10 @@ void usb_h6_poll(void);
    usb_h6_poll() itself, since enumerating a new device waits on usb_h6_poll() in turn */
 void usb_h6_service_ports(void);
 
+/* the board's sockets sit behind a hub with no status-change pipe of its own queued yet: its ports are asked for
+   directly, a few times a second. Never called from usb_h6_poll(), for the same reason as usb_h6_service_ports(). */
+void usb_h6_service_hubs(void);
+
 /* on the H6 only, before usb_h6_init(): power, clocks and PHY. The registers it uses must be mapped. */
 void usb_h6_power_on(void);
 

@@ -417,6 +417,7 @@ static void machine(void)
     h6_power_poll();
     usb_h6_poll();
     usb_h6_service_ports();
+    usb_h6_service_hubs();
     catch_up();
     floppy_save();
     h6_audio_poll(aga);

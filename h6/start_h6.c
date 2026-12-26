@@ -489,6 +489,7 @@ static void clock_start(void)
             break;
         usb_h6_poll();
         usb_h6_service_ports();
+        usb_h6_service_hubs();
         net_poll();
         h6_clock_poll();
     }
