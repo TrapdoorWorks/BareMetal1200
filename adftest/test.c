@@ -14,9 +14,9 @@
 #include "adf_h6.h"
 #include "aga/chipset.h"
 
-#define SECTORS     120000
-#define CLUSTERS    12000
-#define FAT_SIZE    96          /* sectors, room for 12288 clusters */
+#define SECTORS     170000
+#define CLUSTERS    20000
+#define FAT_SIZE    160         /* sectors, room for 20480 clusters */
 #define SPD         11
 
 static uint8_t *image, *expect;
@@ -126,6 +126,8 @@ static void format(int exfat, uint32_t base, uint32_t per)
 }
 
 /* a name of up to 13 characters into a directory cluster, at entry *used */
+static int lock_next;       /* the next file gets the read-only attribute */
+
 static void add(uint32_t dir, uint32_t *used, const char *name, int is_dir, uint32_t first, uint32_t size,
                 uint32_t valid, int contiguous)
 {
@@ -135,7 +137,7 @@ static void add(uint32_t dir, uint32_t *used, const char *name, int is_dir, uint
     if (v.exfat) {
         e[0] = 0x85;
         e[1] = 2;
-        e[4] = is_dir ? 0x10 : 0x20;
+        e[4] = is_dir ? 0x10 : lock_next ? 0x21 : 0x20;
         e[32] = 0xc0;
         e[33] = contiguous ? 3 : 1;
         e[35] = (uint8_t)n;
@@ -167,20 +169,22 @@ static void add(uint32_t dir, uint32_t *used, const char *name, int is_dir, uint
         put(e + place[k], k < n ? (uint8_t)name[k] : k == n ? 0 : 0xffff, 2);
     e += 32;
     memcpy(e, s, 11);
-    e[11] = is_dir ? 0x10 : 0x20;
+    e[11] = is_dir ? 0x10 : lock_next ? 0x21 : 0x20;
     put(e + 20, first >> 16, 2);
     put(e + 26, first, 2);
     put(e + 28, is_dir ? 0 : size, 4);
     *used += 2;
 }
 
-/* a stick with three disks: split.adf in pieces, whole.adf in one (exFAT: without a chain), big.adf an HD one */
-enum { SPLIT, WHOLE, BIG, FILES };
+/* a stick with disks: split.adf in pieces, whole.adf in one (exFAT: without a chain), big.adf an HD one, locked.adf
+ * read-only, and games/deep.adf a folder further down, also in pieces */
+enum { SPLIT, WHOLE, BIG, LOCKED, DEEP, FILES };
 
 static struct file {
     const char *name;
     uint32_t size, step, first;
-} files[FILES] = { { "split.adf", ADF_H6_DD, 2, 0 }, { "whole.adf", ADF_H6_DD, 1, 0 }, { "big.adf", ADF_H6_HD, 1, 0 } };
+} files[FILES] = { { "split.adf", ADF_H6_DD, 2, 0 }, { "whole.adf", ADF_H6_DD, 1, 0 }, { "big.adf", ADF_H6_HD, 1, 0 },
+                   { "locked.adf", ADF_H6_DD, 1, 0 }, { "games/deep.adf", ADF_H6_DD, 3, 0 } };
 
 /* where sector s of a file is, worked out from how the stick was built, not by the code under test */
 static uint32_t where(int f, uint32_t s)
@@ -218,6 +222,8 @@ static void build(int exfat, int table, uint32_t per)
     used = 0;
     add(metal, &used, "floppies", 1, disks, per * 512, per * 512, 0);
     used = 0;
+    uint32_t games = take(1, 1, 1), deep = 0;
+    add(disks, &used, "games", 1, games, per * 512, per * 512, 0);
     for (int f = 0; f < FILES; f++) {
         struct file *file = &files[f];
         uint32_t n = (file->size / 512 + per - 1) / per;
@@ -226,7 +232,12 @@ static void build(int exfat, int table, uint32_t per)
         for (uint32_t s = 0; s < file->size / 512; s++)
             for (int i = 0; i < 512; i++)
                 image[(size_t)where(f, s) * 512 + i] = pattern(f, s * 512 + i);
-        add(disks, &used, file->name, 0, file->first, file->size, file->size, contiguous);
+        lock_next = f == LOCKED;
+        if (f == DEEP)
+            add(games, &deep, "deep.adf", 0, file->first, file->size, file->size, contiguous);
+        else
+            add(disks, &used, file->name, 0, file->first, file->size, file->size, contiguous);
+        lock_next = 0;
     }
     writes = write_limit = 0;
 }
@@ -272,6 +283,8 @@ static void saving(void)
             for (uint32_t per = 1; per <= 8; per *= 8) {
                 build(exfat, table, per);
                 for (int f = 0; f < FILES; f++) {
+                    if (f == LOCKED)
+                        continue;
                     uint32_t n = files[f].size / 512;
                     CHECK(insert(0, f, disk) == 0);
                     CHECK(h6_adf_writable(0));
@@ -372,39 +385,7 @@ static void changed_stick(void)
     }
 }
 
-static void timing(void)
-{
-    adf_h6_state_t st = { 0, 0, 1, 0 };
-
-    build(1, PLAIN, 8);
-    CHECK(insert(0, WHOLE, disk) == 0);
-    CHECK(h6_adf_poll(0, &st, disk, 0) == 0);
-    scribble(disk, 1, 1);
-    st.dirty = 1, st.writes = 1;
-    CHECK(h6_adf_poll(0, &st, disk, 1000) == 0);
-    CHECK(h6_adf_poll(0, &st, disk, 4999) == 0 && !writes);             /* the motor runs */
-    CHECK(h6_adf_poll(0, &st, disk, 5000) == 1 && writes == 1);         /* but not for ever */
-    st.writes = 2;
-    scribble(disk, 1, 2);
-    CHECK(h6_adf_poll(0, &st, disk, 6000) == 0);
-    st.motor = 0;
-    CHECK(h6_adf_poll(0, &st, disk, 6499) == 0);
-    st.writing = 1;
-    CHECK(h6_adf_poll(0, &st, disk, 7000) == 0);
-    st.writing = 0;
-    write_limit = writes + 1;
-    CHECK(h6_adf_poll(0, &st, disk, 7001) == -1);
-    write_limit = 0;
-    CHECK(h6_adf_poll(0, &st, disk, 7002) == 0);                        /* not at once again */
-    CHECK(h6_adf_poll(0, &st, disk, 12001) == 1);
-    st.writes = 3;                                                      /* across the clock's wrap */
-    scribble(disk, 1, 3);
-    CHECK(h6_adf_poll(0, &st, disk, 0xffffff00u) == 0);
-    CHECK(h6_adf_poll(0, &st, disk, 0x200) == 1);
-    h6_adf_close(0);
-}
-
-/* ---- with the chip core: the Amiga writes a track ---- */
+/* ---- with the chip core: the Amiga writes a track, and it is saved ---- */
 
 #define TRACK_WORDS 6815        /* a gap and eleven sectors, more than a turn */
 
@@ -461,78 +442,276 @@ static void run(aga_t *a, int lines)
         aga_run_line(a);
 }
 
-static void core(void)
+/* drive's select line low (bit 3 + drive), motor on, lower head: CIA-B PRB as trackdisk.device moves it */
+static void motor_on(aga_t *a, int drive)
 {
-    aga_config_t cfg = { 0 };
-    int dirty = 0;
-    uint32_t size = 0;
-
-    build(0, MBR, 8);
-    aga_t *a = aga_create(chip, sizeof chip, &cfg);
-    CHECK(a != 0);
-    if (!a)
-        return;
-    CHECK(insert(0, SPLIT, disk) == 0);
-    CHECK(aga_disk_insert(a, 0, disk, ADF_H6_DD, !h6_adf_writable(0)) == 0);
-
-    /* motor on and DF0 selected, three cylinders in, lower head: track 7 */
     aga_disk_cia_prb(a, 0x7f);
-    aga_disk_cia_prb(a, 0x75);
-    for (int i = 0; i < 3; i++) {
-        aga_disk_cia_prb(a, 0x70);
-        aga_disk_cia_prb(a, 0x71);
-    }
-    aga_disk_cia_prb(a, 0x71);
-    CHECK(aga_disk_motor(a, 0) && !aga_disk_motor(a, 1));
+    aga_disk_cia_prb(a, (uint8_t)(0x79 & ~(8 << drive)));
+}
 
-    uint8_t data[SPD * 512];
+static void step_in(aga_t *a, int drive, int times)
+{
+    uint8_t sel = (uint8_t)(0x79 & ~(8 << drive));
+    while (times--) {
+        aga_disk_cia_prb(a, sel & ~1);
+        aga_disk_cia_prb(a, sel);
+    }
+}
+
+static uint8_t data[SPD * 512];
+
+static void fill_data(uint8_t with)
+{
     for (int i = 0; i < SPD * 512; i++)
-        data[i] = (uint8_t)(i * 11 + 3);
-    mfm_track(0x1000, 7, data);
+        data[i] = (uint8_t)(i * 11 + with);
+}
+
+static void start_write(aga_t *a, int track)
+{
+    mfm_track(0x1000, track, data);
     run(a, 10);
     aga_write(a, 0xdff096, 0x8210, 2);              /* DMACON: DMAEN, DSKEN */
     aga_write(a, 0xdff020, 0x1000, 4);              /* DSKPT */
+    aga_write(a, 0xdff024, 0x4000, 2);
     aga_write(a, 0xdff024, 0xc000 | TRACK_WORDS, 2);
     aga_write(a, 0xdff024, 0xc000 | TRACK_WORDS, 2);
-    run(a, 100);
-    CHECK(aga_disk_writing(a) && !aga_disk_writes(a, 0));
-    run(a, TRACK_WORDS / 2 + 10);
-    CHECK(!aga_disk_writing(a) && aga_disk_writes(a, 0) == 1);
+}
 
-    const uint8_t *now = aga_disk_image(a, 0, &size, &dirty);
-    CHECK(now && dirty && size == ADF_H6_DD);
-    CHECK(now && !memcmp(now + 7 * SPD * 512, data, sizeof data));
-    CHECK(now && !memcmp(now, disk, 7 * SPD * 512));
-    CHECK(now && !memcmp(now + 8 * SPD * 512, disk + 8 * SPD * 512, ADF_H6_DD - 8 * SPD * 512));
-    CHECK(aga_disk_swap(a, 0, disk, ADF_H6_DD, 0) == -4);
+static void write_track(aga_t *a, int track)
+{
+    start_write(a, track);
+    run(a, TRACK_WORDS / 2 + 20);
+}
 
-    memcpy(expect, image, (size_t)SECTORS * 512);
-    aga_disk_cia_prb(a, 0xf9);
-    aga_disk_cia_prb(a, 0xf1);                      /* selected with the motor line high: off */
-    CHECK(!aga_disk_motor(a, 0));
-    adf_h6_state_t st = { dirty, aga_disk_writes(a, 0), aga_disk_motor(a, 0), aga_disk_writing(a) };
-    CHECK(h6_adf_poll(0, &st, now, 0) == 0);
-    CHECK(h6_adf_poll(0, &st, now, 600) == 1);
-    CHECK(only_the_file(SPLIT, now));
-    aga_disk_clean(a, 0);
-    aga_disk_image(a, 0, &size, &dirty);
-    CHECK(!dirty);
+/* the track as it is on the stick now, read the way the boot would */
+static int on_stick(int f, int track, const uint8_t *want)
+{
+    for (int s = 0; s < SPD; s++)
+        if (memcmp(image + (size_t)where(f, track * SPD + s) * 512, want + s * 512, 512))
+            return 0;
+    return 1;
+}
 
-    /* protected: a write reaches nothing and leaves the disk clean */
-    aga_disk_protect(a, 0);
-    memset(data, 0x77, sizeof data);
-    mfm_track(0x1000, 7, data);
-    aga_disk_cia_prb(a, 0x7f);
-    aga_disk_cia_prb(a, 0x71);
-    aga_write(a, 0xdff020, 0x1000, 4);
-    aga_write(a, 0xdff024, 0xc000 | TRACK_WORDS, 2);
-    aga_write(a, 0xdff024, 0xc000 | TRACK_WORDS, 2);
-    run(a, TRACK_WORDS / 2 + 10);
-    now = aga_disk_image(a, 0, &size, &dirty);
-    CHECK(now && !dirty && aga_disk_writes(a, 0) == 1);
-    CHECK(aga_disk_swap(a, 0, disk, ADF_H6_DD, 0) == 0);
-    aga_destroy(a);
-    h6_adf_close(0);
+/* as floppy_h6.c does it: saved, then read, then put */
+static int change(aga_t *a, int drive, int f, int at_once)
+{
+    share_entry_t entry;
+    if (h6_disk_ready(a, drive))
+        return -2;
+    if (!find(f, &entry) || share_read(&entry, 0, other, files[f].size) != (int32_t)files[f].size)
+        return -100;
+    return h6_disk_put(a, drive, raw, &entry, other, files[f].size, at_once);
+}
+
+static int dirty_disk(aga_t *a, int drive)
+{
+    uint32_t size;
+    int dirty = 0;
+    return aga_disk_image(a, drive, &size, &dirty) && dirty;
+}
+
+static aga_t *machine(int exfat, uint32_t per)
+{
+    static aga_t *a;
+    aga_config_t cfg = { 0 };
+
+    if (a)
+        aga_destroy(a);
+    for (int d = 0; d < ADF_H6_DRIVES; d++)
+        h6_adf_close(d);
+    build(exfat, MBR, per);
+    memset(chip, 0, sizeof chip);
+    a = aga_create(chip, sizeof chip, &cfg);
+    if (!a)
+        exit(1);
+    aga_disk_connect(a, 4);
+    return a;
+}
+
+static void core(void)
+{
+    for (int exfat = 0; exfat < 2; exfat++) {
+        /* each of the four drives, a subfolder among them */
+        static const int in[4] = { SPLIT, WHOLE, DEEP, BIG };
+        aga_t *a = machine(exfat, 8);
+        for (int d = 0; d < 3; d++)
+            CHECK(change(a, d, in[d], 1) == 0 && h6_adf_writable(d));
+        CHECK(h6_disk_poll(a, 0) == 0 && !writes);
+        for (int d = 0; d < 3; d++) {
+            motor_on(a, d);
+            step_in(a, d, 3);
+            CHECK(aga_disk_motor(a, d));
+            fill_data((uint8_t)(d + 1));
+            memcpy(expect, image, (size_t)SECTORS * 512);
+            start_write(a, 7);
+            run(a, 100);
+            CHECK(aga_disk_writing(a) && !dirty_disk(a, d) && h6_disk_busy(a, 0));
+            run(a, TRACK_WORDS / 2 + 10);
+            CHECK(!aga_disk_writing(a) && dirty_disk(a, d) && h6_disk_busy(a, 0));
+            CHECK(h6_disk_poll(a, 1000 + d) == 1);
+            CHECK(!dirty_disk(a, d) && on_stick(in[d], 7, data) && !h6_disk_busy(a, 0) && h6_disk_busy(a, 1));
+            for (int s = 0; s < SPD; s++)
+                memcpy(expect + (size_t)where(in[d], 7 * SPD + s) * 512, data + s * 512, 512);
+            CHECK(!memcmp(expect, image, (size_t)SECTORS * 512));       /* and nothing else on the stick */
+        }
+
+        /* a read-only file is a protected disk */
+        a = machine(exfat, 8);
+        CHECK(change(a, 0, LOCKED, 1) == 0 && !h6_adf_writable(0));
+        motor_on(a, 0);
+        uint8_t bits = 0xff;
+        CHECK(aga_disk_cia_pra(a, &bits) && !(bits & 0x08));
+        fill_data(9);
+        write_track(a, 1);
+        CHECK(!dirty_disk(a, 0) && h6_disk_poll(a, 0) == 0 && !writes);
+
+        /* one file in two drives: the second is protected; released, it can move and stay writable */
+        a = machine(exfat, 8);
+        CHECK(change(a, 0, WHOLE, 1) == 0 && change(a, 1, WHOLE, 1) == 0);
+        CHECK(h6_adf_writable(0) && !h6_adf_writable(1));
+        motor_on(a, 1);
+        fill_data(3);
+        write_track(a, 1);
+        CHECK(!dirty_disk(a, 1) && h6_disk_poll(a, 0) == 0 && !writes);
+        CHECK(change(a, 1, SPLIT, 1) == 0 && h6_adf_writable(1));
+        CHECK(h6_disk_release(a, 0) == 0 && h6_disk_release(a, 1) == 0);    /* and now they change places */
+        CHECK(change(a, 0, SPLIT, 0) == 0 && change(a, 1, WHOLE, 0) == 0);
+        CHECK(h6_adf_writable(0) && h6_adf_writable(1));
+        run(a, 9000);                                   /* the drives are empty for a moment */
+        CHECK(aga_disk_inserted(a, 0) && aga_disk_inserted(a, 1));
+
+        /* swapped and ejected before the machine has had a turn to save */
+        for (int how = 0; how < 3; how++) {
+            a = machine(exfat, 8);
+            CHECK(change(a, 0, SPLIT, 1) == 0);
+            motor_on(a, 0);
+            fill_data((uint8_t)(20 + how));
+            write_track(a, 1);
+            CHECK(dirty_disk(a, 0));
+            if (how == 0)
+                CHECK(change(a, 0, WHOLE, 0) == 0);
+            else if (how == 1)
+                CHECK(h6_disk_take(a, 0) == 0);
+            else
+                CHECK(change(a, 0, SPLIT, 0) == 0);     /* the same file again: the new copy has the write */
+            CHECK(on_stick(SPLIT, 1, data));
+            if (how == 2) {
+                uint32_t size;
+                run(a, 9000);
+                const uint8_t *now = aga_disk_image(a, 0, &size, 0);
+                CHECK(now && !memcmp(now + SPD * 512, data, sizeof data));
+            }
+        }
+
+        /* and in the middle of a write: it is finished first */
+        for (int how = 0; how < 2; how++) {
+            a = machine(exfat, 8);
+            CHECK(change(a, 0, SPLIT, 1) == 0);
+            motor_on(a, 0);
+            fill_data((uint8_t)(30 + how));
+            aga_write(a, 0xdff09a, 0xc002, 2);
+            start_write(a, 1);
+            run(a, 200);
+            CHECK(aga_disk_writing(a));
+            CHECK(how ? h6_disk_take(a, 0) == 0 : change(a, 0, WHOLE, 0) == 0);
+            CHECK(!aga_disk_writing(a) && on_stick(SPLIT, 1, data));
+        }
+
+        /* the stick fails: the disk stays, is tried again later, and only asking twice to eject throws it away */
+        a = machine(exfat, 8);
+        CHECK(change(a, 0, SPLIT, 1) == 0);
+        motor_on(a, 0);
+        fill_data(40);
+        write_track(a, 1);
+        write_limit = 1;
+        CHECK(h6_disk_poll(a, 100) == -1 && dirty_disk(a, 0));
+        write_limit = 0;
+        CHECK(h6_disk_poll(a, 101) == 0 && dirty_disk(a, 0));              /* not at once again */
+        CHECK(h6_disk_poll(a, 5100) == 1 && !dirty_disk(a, 0) && on_stick(SPLIT, 1, data));
+        fill_data(41);
+        write_track(a, 1);
+        write_limit = writes + 1;
+        CHECK(change(a, 0, WHOLE, 0) == -2 && dirty_disk(a, 0) && h6_adf_writable(0));
+        write_limit = writes + 1;
+        CHECK(h6_disk_release(a, 0) == -1 && h6_adf_writable(0));
+        write_limit = writes + 1;
+        CHECK(h6_disk_take(a, 0) == -1 && aga_disk_inserted(a, 0) && dirty_disk(a, 0));
+        write_limit = writes + 1;
+        CHECK(h6_disk_take(a, 0) == 0 && !aga_disk_inserted(a, 0));
+        write_limit = 0;
+
+        /* the stick is not what it was: nothing written, and the disk is protected from then on */
+        a = machine(exfat, 8);
+        CHECK(change(a, 0, SPLIT, 1) == 0);
+        motor_on(a, 0);
+        image[(size_t)where(SPLIT, SPD) * 512] ^= 1;
+        fill_data(50);
+        write_track(a, 1);
+        CHECK(h6_disk_poll(a, 0) == -2 && !writes && !dirty_disk(a, 0) && !h6_adf_writable(0));
+        CHECK(aga_disk_cia_pra(a, &bits) && !(bits & 0x08));
+        write_track(a, 1);
+        CHECK(!dirty_disk(a, 0));
+
+        /* with no drive selected the head writes nothing */
+        a = machine(exfat, 8);
+        CHECK(change(a, 0, SPLIT, 1) == 0);
+        motor_on(a, 0);
+        fill_data(60);
+        start_write(a, 1);
+        aga_disk_cia_prb(a, 0x7f);
+        run(a, TRACK_WORDS / 2 + 20);
+        memcpy(expect, image, (size_t)SECTORS * 512);
+        h6_disk_poll(a, 0);
+        CHECK(!aga_disk_writing(a) && !writes && !memcmp(expect, image, (size_t)SECTORS * 512));
+    }
+}
+
+/*
+ * The power goes at the n-th sector of a save: whatever n is, everything outside the file is as it was, each of the
+ * file's sectors is the old one or the new one, and the stick still reads as before
+ */
+static uint32_t cut_after, sectors_written;
+
+static int cut_raw(uint32_t lba, uint32_t count, void *to, int write)
+{
+    if (!write)
+        return raw(lba, count, to, 0);
+    for (uint32_t i = 0; i < count; i++, sectors_written++) {
+        if (sectors_written >= cut_after)
+            return -1;
+        memcpy(image + (size_t)(lba + i) * 512, (uint8_t *)to + i * 512, 512);
+    }
+    return 0;
+}
+
+static void power_cut(void)
+{
+    static const uint32_t changed[] = { 0, 1, 2, 30, 31, 32, 33, 34, 700, 880, 881, 1759 };
+    const uint32_t n = sizeof changed / sizeof *changed;
+    static uint8_t before[ADF_H6_DD];
+
+    for (int exfat = 0; exfat < 2; exfat++)
+        for (cut_after = 0; cut_after <= n; cut_after++) {
+            share_entry_t entry;
+            build(exfat, GPT, 8);
+            CHECK(find(SPLIT, &entry) && share_read(&entry, 0, disk, ADF_H6_DD) == (int32_t)ADF_H6_DD);
+            CHECK(h6_adf_open(0, cut_raw, &entry, disk, ADF_H6_DD) == 0);
+            memcpy(before, disk, ADF_H6_DD);
+            memcpy(expect, image, (size_t)SECTORS * 512);
+            for (uint32_t i = 0; i < n; i++)
+                scribble(disk, changed[i], 0x77);
+            sectors_written = 0;
+            CHECK(h6_adf_save(0, disk) == (cut_after < n ? -1 : 0));
+            h6_adf_close(0);                        /* the power is off */
+            for (uint32_t i = 0; i < n; i++)
+                memcpy(expect + (size_t)where(SPLIT, changed[i]) * 512,
+                       (i < cut_after ? disk : before) + changed[i] * 512, 512);
+            CHECK(!memcmp(expect, image, (size_t)SECTORS * 512));
+            CHECK(find(SPLIT, &entry) && entry.size == ADF_H6_DD && share_read(&entry, 0, other, ADF_H6_DD) ==
+                  (int32_t)ADF_H6_DD);
+            CHECK(h6_adf_open(0, raw, &entry, other, ADF_H6_DD) == 0);  /* and after the restart it is writable */
+            h6_adf_close(0);
+        }
 }
 
 int main(void)
@@ -544,8 +723,8 @@ int main(void)
     saving();
     refusing();
     changed_stick();
-    timing();
     core();
+    power_cut();
     free(image);
     free(expect);
     printf("%d checks, %d failed\n", checks, failures);

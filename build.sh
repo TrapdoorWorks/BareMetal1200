@@ -14,6 +14,8 @@ rm -rf "$src/src/aga" && cp -r "$here/aga/machine/core" "$src/src/aga"
 # our fix to it, on the copy only (a Windows checkout has CRLF line ends, which the patch would not match)
 sed -i 's/\r$//' "$src/src/aga/src/disk.c" "$src/src/aga/src/internal.h" "$src/src/aga/include/aga/chipset.h"
 git -C "$src" apply -p3 --directory=src/aga ../h6/aga-disk.patch
+# and what is needed to save the disks' writes
+git -C "$src" apply -p3 --directory=src/aga ../h6/aga-disk-save.patch
 cmake -G Ninja -S "$src" -B "$out/build" -DCMAKE_BUILD_TYPE=Release -DTARGET=h6 \
   -DCMAKE_TOOLCHAIN_FILE="$src/toolchains/aarch64-linux-gnu.cmake"
 cmake --build "$out/build"

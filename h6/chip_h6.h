@@ -1,6 +1,8 @@
 /* The Amiga's chip registers and chip memory: see chip_h6.c */
 #include <stdint.h>
 
+#include "share_h6.h"
+
 #define H6_CHIP_SIZE    0x200000UL      /* 2 MB, at 68000 address 0 */
 
 void h6_chip_init(uint64_t phys, void *screen);
@@ -27,9 +29,22 @@ void h6_disk_connect(int count);        /* how many floppy drives the machine se
 /* start_h6.c: at a reset, take the configuration that was chosen */
 void h6_setup_reset(void);
 void h6_disk_insert(const void *adf, uint32_t size);
-/* another disk for DF0 or DF1, or with adf 0 none. While the Amiga runs the drive is empty for a moment first, so that
- * it sees the change; at_once, for a restart, has no such moment: Kickstart would look in the drive and find nothing */
-void h6_disk_change(int drive, const void *adf, uint32_t size, int at_once);
+/*
+ * The floppy drives' files (adf_h6.c). Before the disk in a drive is changed, h6_floppy_ready() saves what was written,
+ * and only then is the new file read; h6_floppy_release() also gives up the old file, for another drive to take. 0, or
+ * -1 when the stick would not take it: leave the disk in. h6_disk_eject() refuses once, and then throws the changes away
+ */
+int h6_floppy_ready(int drive);
+int h6_floppy_release(int drive);
+int h6_disk_eject(int drive);
+/* a file that has just been read into a ready drive, as adf. While the Amiga runs the drive is empty for a moment first,
+ * so that it sees the change; at_once, for a restart, has no such moment: Kickstart would look in the drive and find
+ * nothing */
+void h6_disk_change(int drive, const share_entry_t *file, const void *adf, uint32_t size, int at_once);
+/* something is not on the stick yet; with motors, or a writable drive still turns */
+int h6_floppy_busy(int motors);
+/* start_h6.c: the stick has just been written to */
+void h6_wrote(void);
 
 /* reset the Amiga, keeping its memory, the hard drive and the disk in DF0. The first only asks, with the chips held; the
  * second is Emu68's, on the 68000's core, and does it */

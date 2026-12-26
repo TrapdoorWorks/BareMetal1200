@@ -4,7 +4,8 @@
  * The popup on the side button (or F12): a dialog over the dimmed picture, with the configurations on the USB stick
  * and a page for the machine. It is made to look like no Amiga window, so that nobody takes it for the Amiga's. It has
  * its own pointer for the mouse, and works from the keyboard too. The floppy drives are settings of a configuration:
- * saving those of the running one changes the disks at once. Disks are write protected. The Amiga runs on while the
+ * saving those of the running one changes the disks at once. What the Amiga writes is saved in the .adf file, unless it
+ * is read-only (adf_h6.c). The Amiga runs on while the
  * popup is up, but its picture stands still and it gets no keys or mouse.
  *
  * Keys and mouse arrive while the USB driver looks at what has come in, so they only note what happened; drawing and
@@ -973,6 +974,11 @@ static void hf_scan(void)
     if (!h6_machine_stopped())
         for (int i = 0; i < hf_count; i++)
             hf[i].live = names_file(h6_setup()->harddrive, hf[i].name) || names_file(h6_setup()->harddrive1, hf[i].name);
+    /* a floppy's file in this folder is in use too: it is written to */
+    if (!h6_machine_stopped())
+        for (int i = 0; i < hf_count; i++)
+            for (int d = 0; d < units; d++)
+                hf[i].live |= names_file(in_path[d], hf[i].name);
     if (hf_chosen >= hf_count)
         hf_chosen = hf_count ? hf_count - 1 : 0;
     want_lists = 1;
@@ -1370,18 +1376,44 @@ static void scan(void)
     }
 }
 
-/* read an image and put it in DF0, with the change of disk the Amiga can see */
+static int disk_kept;                   /* the drives whose disk could not be saved and has stayed, a bit each */
+
+static void kept(int d)
+{
+    static char t[] = "DF0 could not be saved and keeps its disk. Eject twice to lose the changes";
+    t[2] = (char)('0' + d);
+    disk_kept |= 1 << d;
+    say_note(t);
+    kprintf("[H6] %s\n", t);
+}
+
+static int eject(int d)
+{
+    if (h6_disk_eject(d)) {
+        kept(d);
+        return -1;
+    }
+    in_path[d][0] = 0;
+    return 0;
+}
+
+/* read an image and put it in DF0, with the change of disk the Amiga can see. -2: the disk in there has to stay */
 static int insert(int into, const share_entry_t *file, int at_once)
 {
     if (file->size != 901120 && file->size != 1802240) {
         kprintf("[H6] not a disk image: wrong size\n");
         return -1;
     }
+    /* saved first: the new file may be the old one */
+    if (h6_floppy_ready(into)) {
+        kept(into);
+        return -2;
+    }
     uint32_t size = (uint32_t)file->size;
     uint8_t *image = calloc(1, size);
     int ok = image && share_read(file, 0, image, size) == (int32_t)size;
     if (ok) {
-        h6_disk_change(into, image, size, at_once);
+        h6_disk_change(into, file, image, size, at_once);
         utf8_path(in_path[into], "floppies/", file->name);
     } else
         kprintf("[H6] could not read the disk image\n");
@@ -1399,7 +1431,10 @@ void h6_floppy_drives(int count)
 
 void h6_floppy_set(int into, const share_entry_t *file)
 {
-    if (file && !insert(into, file, 1)) {
+    int r = file ? insert(into, file, 1) : -1;
+    if (r == -2)
+        return;
+    if (!r) {
         /* it may be from another folder than the popup's: keep the configuration's own path */
         h6_config_t *now = (h6_config_t *)h6_setup();
         const char *path = disk_of(now, into);
@@ -1408,8 +1443,7 @@ void h6_floppy_set(int into, const share_entry_t *file)
                 break;
         return;
     }
-    h6_disk_change(into, 0, 0, 1);
-    in_path[into][0] = 0;
+    eject(into);
 }
 
 static int ends(const char *name, const char *suffix)
@@ -1645,22 +1679,43 @@ static void apply_disks(void)
 
     if (!running_machine() || !usb_h6_disk_sectors())
         return;
+    disk_kept = 0;
+    /* the files that are leaving let go of first, so that one can move from a drive to another and stay writable */
+    for (int d = 0; d < units; d++) {
+        const char *want = disk_of(&edit, d);
+        if (same_text(want, in_path[d]))
+            continue;
+        if (want[0])
+            h6_floppy_release(d);
+        else
+            eject(d);
+    }
     for (int d = 0; d < units; d++) {
         const char *want = disk_of(&edit, d);
         share_entry_t file;
-        if (same_text(want, in_path[d]))
+        if (!want[0] || same_text(want, in_path[d]))
             continue;
         for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
             if (!(path[i] = want[i]))
                 break;
-        if (path[0] && !share_open(raw_read) && h6_config_file(path, &file) == 1 && !insert(d, &file, 0)) {
+        int r = path[0] && !share_open(raw_read) && h6_config_file(path, &file) == 1 ? insert(d, &file, 0) : -1;
+        if (!r) {
             /* insert() takes it to be from floppies/: keep the path the settings have */
             for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
                 if (!(in_path[d][i] = path[i]))
                     break;
-        } else {
-            h6_disk_change(d, 0, 0, 0);
-            in_path[d][0] = 0;
+        } else if (r != -2) {
+            eject(d);
+        }
+    }
+    /* what stayed is what the settings show, so that its Eject button is still there for the second time */
+    for (int d = 0; d < units; d++) {
+        char *to = disk_of(&edit, d);
+        if (disk_kept & 1 << d) {
+            for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
+                if (!(to[i] = in_path[d][i]))
+                    break;
+            kept(d);                    /* said last */
         }
     }
 }
@@ -2779,6 +2834,12 @@ int h6_menu_poll(volatile uint32_t *tv)
         want_swap = 0;
         apply_disks();
         save();
+        if (running_machine() && disk_kept) {
+            for (int d = 0; d < units; d++)
+                if (disk_kept & 1 << d)
+                    kept(d);            /* over save()'s "Saved." */
+            quick_return = 0;
+        }
         want_draw = 1;
     }
     if (quick_return && drop < 0 && !want_pick) {

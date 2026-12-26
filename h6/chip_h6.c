@@ -31,6 +31,7 @@
 #include "rtg_h6.h"
 #include "bsd_h6.h"
 #include "floppy_h6.h"
+#include "adf_h6.h"
 #include "M68k.h"
 #include "support.h"
 
@@ -366,6 +367,48 @@ static void show_frame(void)
     }
 }
 
+/* ---- what the Amiga writes to a floppy goes into its .adf file: adf_h6.c ---- */
+
+static int floppy_stored;               /* sectors have gone to the stick since it was last asked to keep them */
+
+static int floppy_raw(uint32_t lba, uint32_t count, void *data, int write)
+{
+    if (write)
+        floppy_stored = 1;
+    return usb_h6_disk(lba, count, data, write);
+}
+
+/* have the stick keep them, and let the power button know */
+static void floppy_sync(void)
+{
+    if (!floppy_stored)
+        return;
+    floppy_stored = 0;
+    usb_h6_disk_flush();                /* many sticks do not know the command: nothing to do about that */
+    h6_wrote();
+}
+
+static void floppy_save(void)
+{
+    static int told;
+
+    if (!aga)
+        return;
+    int r = h6_disk_poll(aga, (uint32_t)(counter() / (counter_hz() / 1000)));
+    floppy_sync();
+    if (r == -1 && !told)
+        kprintf("[H6] a floppy could not be saved, trying again\n");
+    else if (r == -2)
+        kprintf("[H6] the stick has changed: a floppy is now write protected, its changes are lost\n");
+    if (r)
+        told = r == -1;
+}
+
+int h6_floppy_busy(int motors)
+{
+    return aga && h6_disk_busy(aga, motors);
+}
+
 /* one turn of the machine around the 68000 */
 static void machine(void)
 {
@@ -373,6 +416,7 @@ static void machine(void)
     h6_power_poll();
     usb_h6_poll();
     catch_up();
+    floppy_save();
     h6_audio_poll(aga);
     h6_bsd_poll();
     h6_keys_tick();
@@ -660,6 +704,7 @@ void h6_disk_insert(const void *adf, uint32_t size)
 {
     if (!aga)
         return;
+    h6_adf_close(0);                    /* this one has no file to save to */
     if (aga_disk_insert(aga, 0, adf, size, 1) == 0)
         kprintf("[H6] disk image in DF0\n");
     else
@@ -686,14 +731,31 @@ void h6_disk_connect(int count)
         aga_disk_connect(aga, count);
 }
 
-void h6_disk_change(int drive, const void *adf, uint32_t size, int at_once)
+int h6_floppy_ready(int drive)
 {
-    if (!aga)
-        return;
-    if (!adf)
-        aga_disk_eject(aga, drive);
-    else if ((at_once ? aga_disk_insert(aga, drive, adf, size, 1) : aga_disk_swap(aga, drive, adf, size, 1)) != 0)
+    int r = aga ? h6_disk_ready(aga, drive) : 0;
+    floppy_sync();
+    return r;
+}
+
+int h6_floppy_release(int drive)
+{
+    int r = aga ? h6_disk_release(aga, drive) : 0;
+    floppy_sync();
+    return r;
+}
+
+void h6_disk_change(int drive, const share_entry_t *file, const void *adf, uint32_t size, int at_once)
+{
+    if (aga && h6_disk_put(aga, drive, floppy_raw, file, adf, size, at_once))
         kprintf("[H6] that disk did not go in\n");
+}
+
+int h6_disk_eject(int drive)
+{
+    int r = aga ? h6_disk_take(aga, drive) : 0;
+    floppy_sync();
+    return r;
 }
 
 void h6_reset_request(void)
@@ -707,6 +769,7 @@ void h6_reset_request(void)
 void h6_machine_reset(void)
 {
     lock();
+    aga_disk_settle(aga);               /* a floppy write under way is not to be lost */
     aga_reset(aga);
     cia_reset();
     h6_keys_reset();

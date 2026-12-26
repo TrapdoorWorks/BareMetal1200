@@ -314,6 +314,12 @@ static uint64_t counter_now(uint64_t *hz)
 /* when AmigaDOS last wrote to the stick: the power button waits for this to be a while ago */
 static uint64_t wrote_at;
 
+void h6_wrote(void)
+{
+    uint64_t hz;
+    wrote_at = counter_now(&hz);
+}
+
 static int drive_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write)
 {
     int result = h6_stick_rw(unit, lba, count, data, write);
@@ -417,7 +423,9 @@ void h6_power_poll(void)
     now = counter_now(&hz);
 
     if (asked) {
-        if ((!wrote_at || now - wrote_at >= 2 * hz) || now - asked_at >= 30 * hz)
+        /* a floppy that still turns may have more to come, but a game may leave one turning: 5 seconds for that */
+        if (((!wrote_at || now - wrote_at >= 2 * hz) && !h6_floppy_busy(now - asked_at < 5 * hz)) ||
+            now - asked_at >= 30 * hz)
             power_reset(asked == 2);
         else
             floppy_light((now - asked_at) / (hz / 8) & 1);
@@ -551,6 +559,9 @@ static void setup_apply(void)
     }
 
     h6_floppy_drives(config->floppydrives);
+    /* all files let go of first, so that one can move from a drive to another and stay writable */
+    for (int i = 0; i < config->floppydrives; i++)
+        h6_floppy_release(i);
     for (int i = 0; i < config->floppydrives; i++) {
         const char *path = i == 0 ? config->df0 : i == 1 ? config->df1 : i == 2 ? config->df2 : config->df3;
         h6_floppy_set(i, path[0] && h6_config_file(path, &file) == 1 ? &file : 0);

@@ -78,8 +78,15 @@ held in memory, and changes to it are lost.
 Put `.adf` files in `baremetal/floppies` on the stick. The side button (or F12) opens a dialog over the dimmed picture,
 made to look like no Amiga window. Use the mouse, or the keys: up and down choose a disk, left and right the drive (DF0
 or DF1), Return puts it in, Shift+Return also restarts the Amiga (to boot a game), Esc closes. Putting a disk in leaves
-the dialog open. `baremetal/df0.adf` and `baremetal/df1.adf` are in their drives from power-on. Disks are write
-protected. The lettering is DejaVu Sans (its licence is in `h6/gui_font.h`).
+the dialog open. `baremetal/df0.adf` and `baremetal/df1.adf` are in their drives from power-on. The lettering is DejaVu Sans (its licence is in `h6/gui_font.h`).
+
+What the Amiga writes to a disk goes into its `.adf` file on the stick, a track at a time, as the drive writes it. Only
+the file's own sectors are written: its size, date and place, and the rest of the stick, are left as they are. To
+write protect a disk, give its file the read-only attribute on a PC. Also protected: a file already in another drive,
+and a disk appended to a ROM file. If the power goes while the Amiga is writing, the disk is left as a real floppy would
+be. Without a read-only attribute, any game can write to its disk, so keep copies of the ones that matter. Custom disk
+formats cannot be held in an `.adf` and are not saved. Should the stick not take a write, the disk stays in its drive
+and is tried again; Eject twice to give up the changes.
 
 Ctrl and both Amiga keys restart the Amiga. Memory, the hard drive and the disks stay.
 

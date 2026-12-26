@@ -11,20 +11,23 @@
  *    A stick that was changed, or a file that moved, is left alone.
  * A save that is cut short (power, stick pulled) leaves some sectors new and some old, as a real floppy would.
  *
- * Nothing here touches the H6 or the chip core, so the file also builds on a PC (adftest/).
+ * A track is saved as soon as the Amiga has written it, so the stick sees the writes in the order the Amiga made them:
+ * what a power cut leaves is what a real floppy would have held. AmigaDOS repairs such a disk as it would that one.
+ * A .adf file with the read-only attribute is a disk with its write protect tab open.
+ *
+ * Nothing here touches the H6, so the file also builds on a PC (adftest/), with the chip core.
  */
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "adf_h6.h"
+#include "aga/chipset.h"
 
 #define SECTOR      512
 #define SECTORS     (ADF_H6_HD / SECTOR)
 #define RUN         32                  /* sectors moved at a time */
 
-#define QUIET_MS    500                 /* after a write, with the motor off */
-#define LONGEST_MS  4000                /* after a write, with a motor left running */
 #define RETRY_MS    5000                /* after the stick failed */
 
 extern void *calloc(size_t n, size_t size);
@@ -38,8 +41,9 @@ static struct drive {
     uint8_t boot[SECTOR];               /* its first sector */
     uint32_t lba[SECTORS];              /* where each sector of the file is */
     uint8_t unsure[SECTORS];            /* a write to it failed: the stick may hold anything there */
-    uint32_t writes, written_at, failed_at;
-    int seen, failed;
+    uint32_t failed_at;
+    int failed;                         /* the last save did not work: not again at once */
+    int warned;                         /* an eject has been refused for it */
 } drives[ADF_H6_DRIVES];
 
 static uint8_t buffer[RUN * SECTOR];
@@ -210,7 +214,7 @@ void h6_adf_close(int drive)
     struct drive *d = &drives[drive];
     free(d->shadow);
     d->shadow = 0;
-    d->seen = d->failed = 0;
+    d->failed = d->warned = 0;
 }
 
 int h6_adf_writable(int drive)
@@ -223,7 +227,7 @@ int h6_adf_open(int drive, adf_raw_t raw, const share_entry_t *file, const void 
     if (drive < 0 || drive >= ADF_H6_DRIVES)
         return -1;
     h6_adf_close(drive);
-    if (!raw || file->directory || (size != ADF_H6_DD && size != ADF_H6_HD) || file->size != size ||
+    if (!raw || file->directory || file->readonly || (size != ADF_H6_DD && size != ADF_H6_HD) || file->size != size ||
         file->valid != size)            /* beyond what was written exFAT counts the content as zeros */
         return -1;
 
@@ -317,29 +321,102 @@ int h6_adf_save(int drive, const void *image)
     return result;
 }
 
-int h6_adf_poll(int drive, const adf_h6_state_t *state, const void *image, uint32_t now_ms)
+/* ---- the drives of the chip core ---- */
+
+/* the image of a drive that has something to save, or 0 */
+static const uint8_t *unsaved(const aga_t *a, int drive)
 {
-    if (!h6_adf_writable(drive) || !state->dirty)
-        return 0;
-    struct drive *d = &drives[drive];
+    int dirty = 0;
+    const uint8_t *image = aga_disk_image(a, drive, 0, &dirty);
+    return dirty ? image : 0;
+}
 
-    if (!d->seen || state->writes != d->writes) {
-        d->seen = 1;
-        d->writes = state->writes;
-        d->written_at = now_ms;
-    }
-    if (state->writing)
-        return 0;
-    if (d->failed && now_ms - d->failed_at < RETRY_MS)
-        return 0;
-    if (now_ms - d->written_at < (state->motor ? LONGEST_MS : QUIET_MS))
-        return 0;
-
+/* save a drive's image: as h6_adf_save() */
+static int store(aga_t *a, int drive, const uint8_t *image)
+{
     int result = h6_adf_save(drive, image);
-    d->failed = result == -1;
-    d->failed_at = now_ms;
-    if (result)
-        return result;
-    d->seen = 0;
-    return 1;
+
+    if (result != -1)
+        aga_disk_clean(a, drive);       /* saved, or (-2) it never will be */
+    if (result == -2)
+        aga_disk_protect(a, drive);     /* and the Amiga is not to be told that it can */
+    else
+        drives[drive].failed = result != 0;
+    if (!result)
+        drives[drive].warned = 0;
+    return result;
+}
+
+int h6_disk_ready(aga_t *a, int drive)
+{
+    if (drive < 0 || drive >= ADF_H6_DRIVES)
+        return 0;
+    aga_disk_settle(a);                 /* a write under way is finished first, or it would be lost */
+    const uint8_t *image = unsaved(a, drive);
+    return image && store(a, drive, image) == -1 ? -1 : 0;
+}
+
+int h6_disk_release(aga_t *a, int drive)
+{
+    if (h6_disk_ready(a, drive))
+        return -1;
+    h6_adf_close(drive);
+    aga_disk_protect(a, drive);
+    return 0;
+}
+
+int h6_disk_put(aga_t *a, int drive, adf_raw_t raw, const share_entry_t *file, const void *image, uint32_t size,
+                int at_once)
+{
+    int writable = !h6_adf_open(drive, raw, file, image, size);
+    int result = at_once ? aga_disk_insert(a, drive, image, size, !writable)
+                         : aga_disk_swap(a, drive, image, size, !writable);
+    if (result) {
+        h6_adf_close(drive);
+        aga_disk_protect(a, drive);     /* whatever is still in there */
+        return -1;
+    }
+    return 0;
+}
+
+int h6_disk_take(aga_t *a, int drive)
+{
+    if (h6_disk_ready(a, drive)) {
+        if (!drives[drive].warned) {
+            drives[drive].warned = 1;
+            return -1;
+        }
+        aga_disk_clean(a, drive);       /* asked twice: the changes are thrown away */
+    }
+    h6_adf_close(drive);
+    aga_disk_eject(a, drive);
+    return 0;
+}
+
+int h6_disk_poll(aga_t *a, uint32_t now_ms)
+{
+    int said = 0;
+
+    for (int i = 0; i < ADF_H6_DRIVES; i++) {
+        struct drive *d = &drives[i];
+        const uint8_t *image = d->shadow ? unsaved(a, i) : 0;
+
+        if (!image || (d->failed && now_ms - d->failed_at < RETRY_MS))
+            continue;
+        d->failed_at = now_ms;
+        int result = store(a, i, image);
+        if (result < said || !said)
+            said = result ? result : 1;
+    }
+    return said;
+}
+
+int h6_disk_busy(const aga_t *a, int motors)
+{
+    if (aga_disk_writing(a))
+        return 1;
+    for (int i = 0; i < ADF_H6_DRIVES; i++)
+        if (drives[i].shadow && (unsaved(a, i) || (motors && aga_disk_motor(a, i))))
+            return 1;
+    return 0;
 }
