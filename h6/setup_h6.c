@@ -36,7 +36,7 @@ int h6_setup_choose(const char *which, char *err, uint32_t errlen)
     chosen = 0;
     if (!usb_h6_disk_sectors() || share_open(h6_setup_raw))
         return -1;
-    if (h6_config_load(which, &next, err, errlen) || h6_config_validate(&next, err, errlen))
+    if (h6_config_load(which, &next, err, errlen) || h6_config_validate(&next, 1, err, errlen))
         return -1;
     copy_name(next_name, which);
     chosen = 1;
@@ -46,7 +46,7 @@ int h6_setup_choose(const char *which, char *err, uint32_t errlen)
 int h6_setup_use(const h6_config_t *config, const char *which, char *err, uint32_t errlen)
 {
     chosen = 0;
-    if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) || h6_config_validate(config, err, errlen))
+    if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) || h6_config_validate(config, 1, err, errlen))
         return -1;
     next = *config;
     copy_name(next_name, which);

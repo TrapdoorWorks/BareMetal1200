@@ -54,7 +54,7 @@ void h6_config_defaults(h6_config_t *config);
 int h6_config_parse(h6_config_t *config, const void *text, uint32_t size, char *err, uint32_t errlen);
 
 /* is there a Kickstart, and is every file named there and of a kind we can use? 0, or -1 with the first fault */
-int h6_config_validate(const h6_config_t *config, char *err, uint32_t errlen);
+int h6_config_validate(const h6_config_t *config, int to_run, char *err, uint32_t errlen);
 
 /* a path from a configuration: 1 found, 0 not there (or not Latin-1), -1 trouble */
 int h6_config_file(const char *path, share_entry_t *out);

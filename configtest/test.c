@@ -425,7 +425,7 @@ static void invalid(const char *text, const char *why)
     h6_config_t c;
 
     CHECK(!parse(text, &c));
-    CHECK(h6_config_validate(&c, err, sizeof err) == -1);
+    CHECK(h6_config_validate(&c, 1, err, sizeof err) == -1);
     CHECK(strstr(err, why) != 0);
 }
 
@@ -434,7 +434,7 @@ static void valid(const char *text)
     h6_config_t c;
 
     CHECK(!parse(text, &c));
-    CHECK(!h6_config_validate(&c, err, sizeof err) && !err[0]);
+    CHECK(!h6_config_validate(&c, 1, err, sizeof err) && !err[0]);
 }
 
 #define KICK "kickstart=roms/Kick 3.1.rom\n"
@@ -459,7 +459,7 @@ static void stick(void)
         if (i == 1)
             CHECK(r == -1 && strstr(err, "0 to 100"));
         else
-            CHECK(!r && !h6_config_validate(&c, err, sizeof err));
+            CHECK(!r && !h6_config_validate(&c, 1, err, sizeof err));
     }
     CHECK(h6_config_load("nothing", &c, err, sizeof err) == -1 && strstr(err, "no configuration 'nothing'"));
     CHECK(h6_config_load("../x", &c, err, sizeof err) == -1);
@@ -467,7 +467,7 @@ static void stick(void)
 
     CHECK(h6_config_default(name, err, sizeof err) == 1 && !strcmp(name, "Kickstart screen"));
     CHECK(!h6_config_load(name, &c, err, sizeof err) && !c.harddrive[0] && !c.df0[0] && !c.df1[0]);
-    CHECK(!h6_config_validate(&c, err, sizeof err));
+    CHECK(!h6_config_validate(&c, 1, err, sizeof err));
 
     valid(KICK);                                                /* no drives at all */
     valid("kickstart=ROMS/kick13.ROM\n");
@@ -475,6 +475,13 @@ static void stick(void)
     valid(KICK "harddrive=drives//fixed.vhd\ndf0=a.adf\ndf1=hd.adf\n");
     invalid("", "required");
     invalid("kickstart=\n", "required");
+    {
+        /* saved without one yet, not about to run: no kickstart= line is fine until Start asks for it */
+        h6_config_t c;
+
+        CHECK(!parse("", &c));
+        CHECK(!h6_config_validate(&c, 0, err, sizeof err) && !err[0]);
+    }
     invalid("kickstart=roms/none.rom\n", "kickstart: baremetal/roms/none.rom is not on the stick");
     invalid("kickstart=roms\n", "is a folder");
     invalid("kickstart=roms/short.rom\n", "256 KB or 512 KB");
@@ -503,7 +510,7 @@ static void stick(void)
             CHECK(err[0]);
         if (h6_config_load("workbench", &c, err, sizeof err))
             CHECK(err[0]);
-        else if (h6_config_validate(&c, err, sizeof err))
+        else if (h6_config_validate(&c, 1, err, sizeof err))
             CHECK(err[0]);
         if (h6_config_default(name, err, sizeof err) != 1)
             CHECK(err[0]);

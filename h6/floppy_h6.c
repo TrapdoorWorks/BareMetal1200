@@ -1872,7 +1872,7 @@ static int save(void)
         say_note("there is no stick");
         return -1;
     }
-    if (h6_config_validate(&edit, note_line, sizeof note_line))
+    if (h6_config_validate(&edit, 0, note_line, sizeof note_line))
         return -1;
     int length = h6_config_format(&edit, text, sizeof text);
     if (length < 0) {

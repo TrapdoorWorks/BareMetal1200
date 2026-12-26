@@ -556,13 +556,15 @@ unreadable:
 sparse:
     return fail(err, errlen, key, ": a growing VHD: convert it to a fixed one", "");
 }
-int h6_config_validate(const h6_config_t *c, char *err, uint32_t errlen)
+int h6_config_validate(const h6_config_t *c, int to_run, char *err, uint32_t errlen)
 {
     start_message(err, errlen);
-    if (!c->kickstart[0])
+    /* a configuration is worth keeping half set up: only starting it demands a working kickstart= line */
+    if (c->kickstart[0]) {
+        if (check_kickstart(c->kickstart, err, errlen))
+            return -1;
+    } else if (to_run)
         return fail(err, errlen, "no kickstart= line: a Kickstart ROM is required", "", "");
-    if (check_kickstart(c->kickstart, err, errlen))
-        return -1;
     if (c->harddrive[0] && check_drive("harddrive", c->harddrive, err, errlen))
         return -1;
     if (c->harddrive1[0] && check_drive("harddrive1", c->harddrive1, err, errlen))
