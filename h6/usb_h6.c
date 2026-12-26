@@ -597,8 +597,10 @@ static void hub_port_gone(struct device *hubdev, int p)
             devices[slot].depth > hubdev->depth && (devices[slot].route & mask) == prefix) {
             if (stick.slot == slot)
                 stick.slot = 0;
-            if (net.slot == slot)
+            if (net.slot == slot) {
                 net.slot = 0;
+                ecm_h6_reset();          /* its own "present" flag must clear too, or a new one is refused */
+            }
             for (int i = 0; i < hid_count; i++)
                 if (hids[i].slot == slot)
                     for (int k = hids[i].first_pad; k < hids[i].first_pad + hids[i].pads; k++)
@@ -1272,8 +1274,10 @@ static void port_changed(int p)
         if (devices[slot].slot && devices[slot].root_port == p && devices[slot].depth == 0) {
             if (stick.slot == slot)
                 stick.slot = 0;
-            if (net.slot == slot)
+            if (net.slot == slot) {
                 net.slot = 0;
+                ecm_h6_reset();          /* its own "present" flag must clear too, or a new one is refused */
+            }
             for (int i = 0; i < hid_count; i++)
                 if (hids[i].slot == slot)
                     for (int k = hids[i].first_pad; k < hids[i].first_pad + hids[i].pads; k++)

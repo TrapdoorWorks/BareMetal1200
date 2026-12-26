@@ -1375,7 +1375,7 @@ static void press(uint8_t k, int shift)
             cursor = 0;
             list_configs(edit_name);        /* the stick may have changed since this page was last up */
             want_draw = 1;
-        } else if (k == KEY_LEFT || k == KEY_RIGHT) {
+        } else if ((k == KEY_LEFT || k == KEY_RIGHT) && usb_h6_disk_sectors()) {
             want_zone = k == KEY_LEFT ? -1 : 1;
         }
     }
@@ -2735,7 +2735,7 @@ static void draw(volatile uint32_t *tv)
         text(tv, BOX_X + 24, BOX_Y + 100, 300, "Network", 1, INK, PANEL);
         char status[96];
         network_status(status);
-        text(tv, BOX_X + 24, BOX_Y + 126, BOX_W - 48, status, 0, FAINT, PANEL);
+        text(tv, BOX_X + 24, BOX_Y + 126, 560, status, 0, FAINT, PANEL);
         /* what the stack has got by DHCP: not to be typed in yet */
         char address[4][16] = { "", "", "", "" };
         if (net_present()) {
@@ -2763,14 +2763,25 @@ static void draw(volatile uint32_t *tv)
         text(tv, x, BOX_Y + 100, 300, "Clock", 1, INK, PANEL);
         text(tv, x, BOX_Y + 126, 456, "Set from the network at power on.", 0, FAINT, PANEL);
         text(tv, x, BOX_Y + 165, 130, "Time zone", 0, INK, PANEL);
-        button(tv, x + 140, BOX_Y + 160, 40, "-", 0, ZONE, 0);
+        if (usb_h6_disk_sectors()) {
+            button(tv, x + 140, BOX_Y + 160, 40, "-", 0, ZONE, 0);
+            button(tv, x + 330, BOX_Y + 160, 40, "+", 0, ZONE, 1);
+        } else {
+            box(tv, x + 140, BOX_Y + 160, 40, 30, PANEL, 1);
+            text(tv, x + 140 + (40 - width("-", 1)) / 2, BOX_Y + 165, 32, "-", 1, FAINT, PANEL);
+            box(tv, x + 330, BOX_Y + 160, 40, 30, PANEL, 1);
+            text(tv, x + 330 + (40 - width("+", 1)) / 2, BOX_Y + 165, 32, "+", 1, FAINT, PANEL);
+        }
         box(tv, x + 190, BOX_Y + 160, 130, 30, PANEL, 1);
         text(tv, x + 200, BOX_Y + 165, 115, zone, 0, INK, PANEL);
-        button(tv, x + 330, BOX_Y + 160, 40, "+", 0, ZONE, 1);
         text(tv, x, BOX_Y + 205, 130, "Date and time", 0, INK, PANEL);
         text(tv, x + 140, BOX_Y + 205, 240, date, 0, INK, PANEL);
-        text(tv, x, BOX_Y + 245, 456, "Change the zone for summer time.", 0, FAINT, PANEL);
-        text(tv, x, BOX_Y + 271, 456, "Left and Right change it too.", 0, FAINT, PANEL);
+        if (!usb_h6_disk_sectors())
+            text(tv, x, BOX_Y + 245, 456, "Plug in a USB drive to change the zone.", 0, FAINT, PANEL);
+        else {
+            text(tv, x, BOX_Y + 245, 456, "Change the zone for summer time.", 0, FAINT, PANEL);
+            text(tv, x, BOX_Y + 271, 456, "Left and Right change it too.", 0, FAINT, PANEL);
+        }
 
     }
 }
