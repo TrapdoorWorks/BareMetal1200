@@ -717,6 +717,7 @@ int h6_rom_install(const void *image, uint32_t size)
     const uint8_t *p = image;
 
     uint32_t adf = 0, drive = 0;
+    int none = size == 0;           /* no initial ROM at all: a chosen configuration gets its own Kickstart later */
 
     if (size > ROM_SIZE) {
         uint32_t rest = size - ROM_SIZE;
@@ -725,17 +726,20 @@ int h6_rom_install(const void *image, uint32_t size)
         drive = rest - adf;
         size = ROM_SIZE;
     }
-    if (!rom_phys || (size != ROM_SIZE && size != ROM_SIZE / 2))
+    if (!rom_phys)
         return 0;
-    if (p[0] != 0x11 || (p[1] != 0x11 && p[1] != 0x14) || p[2] != 0x4e || p[3] != 0xf9)
-        return 0;
-
-    rom_put(p, size);
+    if (!none) {
+        if (size != ROM_SIZE && size != ROM_SIZE / 2)
+            return 0;
+        if (p[0] != 0x11 || (p[1] != 0x11 && p[1] != 0x14) || p[2] != 0x4e || p[3] != 0xf9)
+            return 0;
+        rom_put(p, size);
+    }
 
     /* this runs after the USB has started */
     h6_setup_boot();
-    if (h6_setup_waiting())
-        h6_machine_stop();
+    if (h6_setup_waiting() || (none && !h6_setup_active()))
+        h6_machine_stop();          /* nothing to run yet: wait for a configuration to be chosen and started */
     setup_devices();
     if (usb_h6_disk_sectors()) {
         h6_dosdir_store(h6_store(store_raw, usb_h6_disk_flush, 0));
@@ -745,12 +749,15 @@ int h6_rom_install(const void *image, uint32_t size)
     boards_list();
 
     mmu_map(rom_phys, ROM_ADDR, ROM_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
-    kprintf("[H6] %d KB ROM at 0xF80000\n", (int)(size >> 10));
-    /* a configuration says what the machine has, whatever the ROM file holds */
+    if (!none)
+        kprintf("[H6] %d KB ROM at 0xF80000\n", (int)(size >> 10));
+    /* a configuration says what the machine has, whatever the initial ROM held, or its absence */
     if (h6_setup_active()) {
         setup_apply();
         return 1;
     }
+    if (none)
+        return 1;
     if (adf)
         h6_disk_insert(p + ROM_SIZE, adf);
     /* a drive in the ROM file wins, and without one it is the stick's */
