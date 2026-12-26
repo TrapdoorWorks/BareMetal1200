@@ -1341,10 +1341,8 @@ void usb_h6_debug_line(char *buf, uint32_t len)
 
     if (len)
         *buf = 0;
-    kprintf_pc(dbg_putc, &b, "USBSTS=%08x P1=%08x P2=%08x P3=%08x EV=%u PEND=%08x STICK=%u",
-               op ? rd32le(op + USBSTS) : 0,
-               op ? rd32le(op + PORTSC(1)) : 0,
-               op ? rd32le(op + PORTSC(2)) : 0,
-               op ? rd32le(op + PORTSC(3)) : 0,
-               port_change_events, port_pending, stick.slot);
+    kprintf_pc(dbg_putc, &b, "PORTS=%d EV=%u PEND=%08x STICK=%u", max_ports, port_change_events, port_pending,
+               stick.slot);
+    for (int p = 1; p <= max_ports && p <= 8; p++)
+        kprintf_pc(dbg_putc, &b, " P%d=%08x", p, op ? rd32le(op + PORTSC(p)) : 0);
 }
