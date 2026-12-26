@@ -24,6 +24,7 @@
 #include "write_h6.h"
 #include "config_write_h6.h"
 #include "usb_h6.h"
+#include "ecm_h6.h"
 #include "support.h"
 
 #define FOLDER      "baremetal/floppies"
@@ -2404,6 +2405,39 @@ static void draw_hardfiles(volatile uint32_t *tv)
     }
 }
 
+/* the adapter in one line: "Adapter 00:e0:4c:68:01:af, link up. Frames sent 1, received 250." */
+static void network_status(char out[96])
+{
+    struct ecm_h6_stats s;
+    int n = 0;
+
+    ecm_h6_stats(&s);
+#define PUT(text) for (const char *t = (text); *t && n < 95; t++) out[n++] = *t
+#define NUMBER(value) do { \
+        char d[11]; int k = 10; uint32_t v = (value); d[10] = 0; \
+        do { d[--k] = (char)('0' + v % 10); v /= 10; } while (v); \
+        PUT(d + k); \
+    } while (0)
+    if (!s.present) {
+        PUT("No USB network adapter found.");
+    } else {
+        PUT("Adapter ");
+        for (int i = 0; i < 6; i++) {
+            char byte[4] = { "0123456789abcdef"[s.mac[i] >> 4], "0123456789abcdef"[s.mac[i] & 15], i < 5 ? ':' : 0, 0 };
+            PUT(byte);
+        }
+        PUT(s.dead ? ", stopped after errors." : s.link == 1 ? ", link up." : s.link == 0 ? ", no link." : ".");
+        PUT(" Frames sent ");
+        NUMBER(s.tx_frames);
+        PUT(", received ");
+        NUMBER(s.rx_frames);
+        PUT(".");
+    }
+#undef NUMBER
+#undef PUT
+    out[n] = 0;
+}
+
 static void draw(volatile uint32_t *tv)
 {
     static int blanked;
@@ -2448,8 +2482,9 @@ static void draw(volatile uint32_t *tv)
     int foot = BOX_Y + BOX_H - 34;
     {                                           /* the Machine page */
         text(tv, BOX_X + 24, BOX_Y + 100, 300, "Network", 1, INK, PANEL);
-        text(tv, BOX_X + 24, BOX_Y + 126, BOX_W - 48,
-             "Shared by all configurations that use bsdsocket.library. Not available yet: there is no network driver.", 0, FAINT, PANEL);
+        char status[96];
+        network_status(status);
+        text(tv, BOX_X + 24, BOX_Y + 126, BOX_W - 48, status, 0, FAINT, PANEL);
         static const char *const network[][2] = {
             { "Addressing", "Automatic (DHCP)" }, { "IP address", "" }, { "Netmask", "" }, { "Gateway", "" },
             { "DNS server", "" }, { "Time server (NTP)", "pool.ntp.org" },

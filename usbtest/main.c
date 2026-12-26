@@ -19,6 +19,16 @@ static void number(uint32_t v, int base, int width)
     while (n) putch(s[--n]);
 }
 
+/* gcc may call this for a structure copy */
+void *memcpy(void *d, const void *s, unsigned long n)
+{
+    volatile uint8_t *a = d;
+    const uint8_t *b = s;
+    while (n--)
+        *a++ = *b++;
+    return d;
+}
+
 void kprintf(const char *f, ...)
 {
     va_list a;

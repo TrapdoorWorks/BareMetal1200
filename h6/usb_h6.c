@@ -2,7 +2,8 @@
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * A small USB host driver for THE A1200: the H6's xHCI controller (in a DesignWare USB3 block), the hub behind it,
- * the boot protocol of a keyboard and a mouse, and one USB stick (bulk-only mass storage). No interrupts: usb_h6_poll() looks for what has arrived. Each
+ * the boot protocol of a keyboard and a mouse, one USB stick (bulk-only mass storage) and one Ethernet adapter (the
+ * transport for ecm_h6.c). No interrupts: usb_h6_poll() looks for what has arrived. Each
  * keyboard and mouse always has one request waiting, which the device answers when something happens.
  *
  * Everything the controller reads or writes is little-endian, so all of it goes through rd32le()/wr32le(); the CPU
@@ -16,6 +17,7 @@
 
 #include "support.h"
 #include "usb_h6.h"
+#include "ecm_h6.h"
 
 /* operational registers */
 #define USBCMD          0x00
@@ -59,6 +61,7 @@
 #define RING_TRBS       256
 #define MAX_SLOTS       16
 #define MAX_HID         4
+#define EVENTS_AT_ONCE  64      /* a busy network must not hold the caller up for good */
 
 struct ring {
     uintptr_t base;
@@ -108,6 +111,16 @@ static struct stick {
     uint32_t left;
     uint32_t missing;                   /* of the last command's data */
 } stick;
+
+/* the Ethernet adapter's endpoints; slot 0: none */
+static struct net {
+    int slot;
+    int dci[ECM_PIPES], address[ECM_PIPES];
+    struct ring ring[ECM_PIPES];
+    unsigned halted;                    /* the pipes to get going again, a bit each; one at a time */
+    int pipe, step;                     /* the one at work and how far it is; step 0: none */
+    uintptr_t step_trb;                 /* whose completion ends the step */
+} net;
 
 /* the completion being waited for */
 static uint64_t wait_trb;
@@ -208,6 +221,99 @@ static void hid_report(struct hid *h, uint32_t got)
         usb_h6_mouse(r[0] & 7, (int8_t)r[1], (int8_t)r[2]);
 }
 
+/*
+ * Getting a halted endpoint of the adapter going again, one step at each completion: nothing here may wait, as this
+ * runs inside usb_h6_poll(). The steps: 1 reset the endpoint, 2 a new dequeue pointer, 3 CLEAR_FEATURE(ENDPOINT_HALT);
+ * when the adapter refuses that, endpoint 0 is halted too: 4 and 5 do the first two for it.
+ */
+static void net_recover_next(void)
+{
+    struct device *d = &devices[net.slot];
+    int dci = net.step < 3 ? net.dci[net.pipe] : 1;
+    struct ring *r = net.step < 3 ? &net.ring[net.pipe] : &d->ep0;
+    uint32_t ep = ((uint32_t)net.slot << 24) | ((uint32_t)dci << 16);
+
+    switch (++net.step) {
+    case 1:
+    case 4:
+        net.step_trb = push(&cmd, 0, 0, (TRB_RESET_EP << 10) | ep);
+        doorbell(0, 0);
+        break;
+    case 2:
+    case 5:
+        net.step_trb = push(&cmd, (r->base + r->next * 16) | r->cycle, 0, (TRB_SET_DEQUEUE << 10) | ep);
+        doorbell(0, 0);
+        break;
+    case 3:
+        push(&d->ep0, 0x02 | (1 << 8) | ((uint64_t)net.address[net.pipe] << 32), 8, (TRB_SETUP << 10) | (1 << 6));
+        net.step_trb = push(&d->ep0, 0, 0, (TRB_STATUS << 10) | (1 << 5) | (1 << 16));
+        doorbell(net.slot, 1);
+        break;
+    }
+}
+
+static void net_recover_start(void)
+{
+    for (int p = 0; p < ECM_PIPES && !net.step; p++)
+        if (net.halted & (1u << p)) {
+            net.pipe = p;
+            net_recover_next();
+        }
+}
+
+static void net_recover_end(int ok)
+{
+    net.step = 0;
+    net.halted &= ~(1u << net.pipe);
+    ecm_h6_recovered(net.pipe, ok);
+    net_recover_start();
+}
+
+/* an event that is the adapter's: 1 when it was */
+static int net_event(int type, int code, int slot, int dci, uint64_t param, uint32_t status)
+{
+    if (type == EV_COMMAND) {
+        if (!net.step || net.step == 3 || param != net.step_trb)
+            return 0;
+        if (code != CC_SUCCESS) {
+            kprintf("[USB] network adapter, step %d of a recovery failed, code %d\n", net.step, code);
+            net_recover_end(0);
+        } else if (net.step == 5) {
+            net_recover_end(1);
+        } else {
+            net_recover_next();
+        }
+        return 1;
+    }
+    if (type != EV_TRANSFER || slot != net.slot)
+        return 0;
+
+    if (dci == 1) {
+        /* the adapter's endpoint 0 is only used while it is set up, and by step 3 */
+        if (net.step != 3 || (param != net.step_trb && code == CC_SUCCESS))
+            return 0;
+        if (code == CC_SUCCESS)
+            net_recover_end(1);
+        else
+            net_recover_next();         /* go on: if it stays halted, the next failure says so */
+        return 1;
+    }
+    for (int p = 0; p < ECM_PIPES; p++)
+        if (net.dci[p] == dci) {
+            /* the TRB that ended says how much was asked for, the event how much is left */
+            uintptr_t trb = (uintptr_t)param, ring = net.ring[p].base;
+            uint32_t asked = trb >= ring && trb < ring + RING_TRBS * 16 ? rd32le(trb + 8) & 0x1ffff : 0;
+            uint32_t left = status & 0xffffff;
+            int ok = code == CC_SUCCESS || code == CC_SHORT;
+
+            if (!ok)
+                kprintf("[USB] network adapter, transfer code %d\n", code);
+            ecm_h6_complete(p, ok, left <= asked ? asked - left : 0);
+            return 1;
+        }
+    return 0;
+}
+
 void usb_h6_poll(void)
 {
     static int busy;
@@ -216,7 +322,7 @@ void usb_h6_poll(void)
         return;
     busy = 1;
 
-    for (;;) {
+    for (int budget = EVENTS_AT_ONCE; budget; budget--) {
         uintptr_t trb = events.base + events.next * 16;
         uint32_t control = rd32le(trb + 12);
 
@@ -236,6 +342,9 @@ void usb_h6_poll(void)
             events.cycle ^= 1;
         }
         wr64(rt + 0x38, (events.base + events.next * 16) | 8);
+
+        if (net.slot && net_event(type, code, slot, dci, param, status))
+            continue;
 
         if (type == EV_TRANSFER) {
             struct hid *h = NULL;
@@ -271,6 +380,7 @@ void usb_h6_poll(void)
             wait_slot = slot;
         }
     }
+    ecm_h6_service();
     busy = 0;
 }
 
@@ -664,6 +774,125 @@ int usb_h6_disk_flush(void)
     return scsi(cdb, 10, 0, 0) ? -1 : 0;
 }
 
+/* ---- the Ethernet adapter: what ecm_h6.c needs of the controller --------------------------------------------------- */
+
+static int net_control(void *device, int reqtype, int request, int value, int index, void *buffer, int length)
+{
+    uint8_t *b = buffer;
+
+    if (length > 512)
+        return -1;
+    int got = control(device, reqtype, request, value, index, length);
+    if (reqtype & 0x80)
+        for (int i = 0; i < got; i++)
+            b[i] = data8(i);
+    return got;
+}
+
+static int net_open(void *device, const struct ecm_h6_config *c)
+{
+    struct device *d = device;
+    const int address[ECM_PIPES] = { c->in_address, c->out_address, c->int_address };
+    const int packet[ECM_PIPES] = { c->in_packet, c->out_packet, c->int_packet };
+    const int burst[ECM_PIPES] = { c->in_burst, c->out_burst, 0 };
+    uint32_t add = 1;
+
+    net.halted = 0;
+    net.step = 0;
+
+    for (int p = 0; p < ECM_PIPES; p++) {
+        net.address[p] = address[p];
+        net.dci[p] = address[p] ? 2 * (address[p] & 15) + (address[p] >> 7) : 0;
+        if (!net.dci[p])
+            continue;
+        if (!ring_new(&net.ring[p]))
+            return -1;
+        if (net.dci[p] > d->entries)
+            d->entries = net.dci[p];
+        add |= 1u << net.dci[p];
+    }
+    input_clear(add);
+    slot_context(d, 0, 0);
+    for (int p = 0; p < ECM_PIPES; p++) {
+        if (!net.dci[p])
+            continue;
+        int interrupt = p == ECM_PIPE_INT;
+        /* endpoint types: 2 bulk out, 6 bulk in, 7 interrupt in */
+        endpoint_context(net.dci[p], interrupt ? 7 : p == ECM_PIPE_IN ? 6 : 2, packet[p],
+                         interrupt ? interval_of(d->speed, c->int_interval) : 0, &net.ring[p],
+                         interrupt ? packet[p] : 1514);
+        uintptr_t e = input_context(1 + net.dci[p]);
+        wr32le(e + 4, rd32le(e + 4) | ((uint32_t)burst[p] << 8));
+    }
+    if (command(input, (TRB_CONFIGURE << 10) | ((uint32_t)d->slot << 24), NULL) != CC_SUCCESS) {
+        kprintf("[USB] the controller did not accept the network adapter\n");
+        return -1;
+    }
+    net.slot = d->slot;
+    return 0;
+}
+
+static void *net_alloc(void *device, uint32_t size, uint32_t align)
+{
+    (void)device;
+    return (void *)alloc(size, align);
+}
+
+static void net_submit(void *device, int pipe, void *buffer, uint32_t length)
+{
+    (void)device;
+    push(&net.ring[pipe], (uintptr_t)buffer, length, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+    doorbell(net.slot, net.dci[pipe]);
+}
+
+static void net_recover(void *device, int pipe)
+{
+    (void)device;
+    net.halted |= 1u << pipe;
+    net_recover_start();
+}
+
+static void net_start(struct device *d, const struct ecm_h6_config *c)
+{
+    const struct ecm_h6_usb usb = { d, net_control, net_open, net_alloc, net_submit, net_recover };
+
+    if (ecm_h6_attach(&usb, c)) {
+        kprintf("[USB] the network adapter could not be set up\n");
+        return;
+    }
+    uint8_t m[6];
+    ecm_h6_mac(m);
+    kprintf("[USB] network adapter ready, %02x:%02x:%02x:%02x:%02x:%02x\n", m[0], m[1], m[2], m[3], m[4], m[5]);
+}
+
+/*
+ * An adapter may offer CDC-ECM as only one of its configurations (the RTL8153's first is its maker's own). Look through
+ * them all; when one has it, select it and start the adapter. 1 when the device was taken.
+ */
+static int net_other_config(struct device *d, int configs)
+{
+    static uint8_t descriptor[512];
+    struct ecm_h6_config c;
+
+    for (int i = 0; i < configs && i < 8; i++) {
+        if (control(d, 0x80, 6, 0x200 | i, 0, 9) != 9)
+            continue;
+        int total = data8(2) | (data8(3) << 8);
+        if (total > 512)
+            total = 512;
+        total = control(d, 0x80, 6, 0x200 | i, 0, total);
+        for (int j = 0; j < total; j++)
+            descriptor[j] = data8(j);
+        if (total < 9 || !ecm_h6_parse(descriptor, total, &c))
+            continue;
+        if (control(d, 0x00, 9, c.config_value, 0, 0) < 0)
+            return 0;
+        net_start(d, &c);
+        return 1;
+    }
+    return 0;
+}
+
 static void enumerate(int root_port, int speed, uint32_t route, int depth, int tt_slot, int tt_port)
 {
     int slot = 0;
@@ -709,7 +938,11 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
         return;
 
     int device_class = data8(4);
+    int configs = data8(17);
     kprintf("[USB] device %04x:%04x\n", data8(8) | (data8(9) << 8), data8(10) | (data8(11) << 8));
+
+    if (device_class != 9 && configs > 1 && !ecm_h6_present() && net_other_config(d, configs))
+        return;
 
     if (control(d, 0x80, 6, 0x200, 0, 9) != 9)
         return;
@@ -773,6 +1006,17 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
     }
     if (storage && in && out && !stick.slot)
         stick_start(d, in, in_packet, out, out_packet);
+
+    /* an adapter with CDC-ECM as its only configuration; last, as starting it reuses the buffer just read */
+    if (!storage && !n && !ecm_h6_present()) {
+        static uint8_t descriptor[512];
+        struct ecm_h6_config c;
+
+        for (int i = 0; i < total; i++)
+            descriptor[i] = data8(i);
+        if (ecm_h6_parse(descriptor, total, &c))
+            net_start(d, &c);
+    }
 }
 
 static int wait_bit(uintptr_t reg, uint32_t mask, uint32_t value, uint32_t ms)
@@ -801,6 +1045,8 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
     events.base = 0;
     hid_count = 0;
     stick.slot = 0;
+    net.slot = 0;
+    ecm_h6_reset();
 
     wr32le(op + USBCMD, rd32le(op + USBCMD) & ~1u);
     wait_bit(op + USBSTS, 1, 1, 100);
