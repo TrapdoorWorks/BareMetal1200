@@ -8,6 +8,7 @@ out=$(realpath -m "${1:-$here/out}")
 src=$here/Emu68
 git -C "$src" apply --reverse --check ../h6/emu68.patch 2>/dev/null || git -C "$src" apply ../h6/emu68.patch
 mkdir -p "$src/src/h6" && cp "$here"/h6/*.c "$here"/h6/*.h "$src/src/h6/"
+rm -rf "$src/src/h6/net" "$src/src/h6/lwip" && cp -r "$here/h6/net" "$here/h6/lwip" "$src/src/h6/"
 # the AGA chip core
 rm -rf "$src/src/aga" && cp -r "$here/aga/machine/core" "$src/src/aga"
 # our fix to it, on the copy only (a Windows checkout has CRLF line ends, which the patch would not match)

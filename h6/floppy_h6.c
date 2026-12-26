@@ -25,6 +25,8 @@
 #include "config_write_h6.h"
 #include "usb_h6.h"
 #include "ecm_h6.h"
+#include "net.h"
+#include "net_host.h"
 #include "support.h"
 
 #define FOLDER      "baremetal/floppies"
@@ -2418,6 +2420,23 @@ static void draw_hardfiles(volatile uint32_t *tv)
     }
 }
 
+static void dotted(char out[16], uint32_t address)
+{
+    int n = 0;
+
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        unsigned v = (address >> shift) & 255;
+        if (v >= 100)
+            out[n++] = (char)('0' + v / 100);
+        if (v >= 10)
+            out[n++] = (char)('0' + v / 10 % 10);
+        out[n++] = (char)('0' + v % 10);
+        if (shift)
+            out[n++] = '.';
+    }
+    out[n] = 0;
+}
+
 /* the adapter in one line: "Adapter 00:e0:4c:68:01:af, link up. Frames sent 1, received 250." */
 static void network_status(char out[96])
 {
@@ -2498,9 +2517,21 @@ static void draw(volatile uint32_t *tv)
         char status[96];
         network_status(status);
         text(tv, BOX_X + 24, BOX_Y + 126, BOX_W - 48, status, 0, FAINT, PANEL);
-        static const char *const network[][2] = {
-            { "Addressing", "Automatic (DHCP)" }, { "IP address", "" }, { "Netmask", "" }, { "Gateway", "" },
-            { "DNS server", "" }, { "Time server (NTP)", "pool.ntp.org" },
+        /* what the stack has got by DHCP: not to be typed in yet */
+        char address[4][16] = { "", "", "", "" };
+        if (net_present()) {
+            net_status_t got;
+            ns_status(&got);
+            if (got.up) {
+                dotted(address[0], got.ip);
+                dotted(address[1], got.mask);
+                dotted(address[2], got.gateway);
+                dotted(address[3], got.dns[0]);
+            }
+        }
+        const char *const network[][2] = {
+            { "Addressing", "Automatic (DHCP)" }, { "IP address", address[0] }, { "Netmask", address[1] },
+            { "Gateway", address[2] }, { "DNS server", address[3] }, { "Time server (NTP)", "pool.ntp.org" },
         };
         for (int i = 0; i < 6; i++)
             off_row(tv, BOX_X + 24, BOX_Y + 160 + i * 40, 560, network[i][0], network[i][1]);

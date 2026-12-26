@@ -13,6 +13,7 @@
 #include "chip_h6.h"
 #include "usb_h6.h"
 #include "ecm_h6.h"
+#include "net_lwip.h"
 #include "audio_h6.h"
 #include "devicetree.h"
 #include "A64.h"
@@ -268,7 +269,6 @@ static void usb_start_h6(void)
     map_device(0x05210000);                     /* PHY */
     map_registers(0x05200000, 0x10000);         /* the controller */
     usb_h6_power_on();
-    ecm_h6_probe(1);                            /* until there is a network stack: something to count */
     usb_h6_init(0x05200000, usb_memory(), 0x100000);
 }
 
@@ -292,7 +292,6 @@ static void usb_start_qemu(void)
         wr32le(config + 0x14, 0);
         wr32le(config + 4, rd32le(config + 4) | 6);
         map_registers(0x10000000, 0x10000);
-        ecm_h6_probe(1);
         usb_h6_init(0x10000000, usb_memory(), 0x100000);
         return;
     }
@@ -447,6 +446,15 @@ void h6_power_poll(void)
     }
 }
 
+/* the network, when an adapter is plugged in: an address by DHCP. The configurations cannot say otherwise yet */
+static void network_start(void)
+{
+    static const net_config_t dhcp = { .lan = 1, .dhcp = 1, .ntp = "pool.ntp.org" };
+
+    if (ecm_h6_present())
+        h6_net_configure(&dhcp);
+}
+
 void platform_post_init()
 {
     if (!chip_phys)
@@ -475,6 +483,7 @@ void platform_post_init()
         wr32le(PL_CFG, rd32le(PL_CFG) & ~(7u << 12));   /* PL3 an input */
         has_button = 1;
     }
+    network_start();
 }
 
 /*

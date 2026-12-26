@@ -124,6 +124,7 @@ Kickstart ROMs, AmigaOS, games, stock firmware and NAND dumps. You supply your o
 
 GNU General Public License, version 2 (`LICENSE`), so anything released has to come with its source. The chip core in
 `aga/` is GPL-2.0-only (AGA-Storm by Astair86, with code from UAE and WinUAE) and is linked into the build. Emu68 is
-MPL-2.0, which allows that. A file's own notice says which terms apply to it.
+MPL-2.0, which allows that. The TCP/IP stack in `h6/lwip/` is lwIP, under a BSD licence (`h6/lwip/COPYING`). A file's own
+notice says which terms apply to it.
 
 This is an independent project, not connected with Retro Games, Commodore or the projects named above.

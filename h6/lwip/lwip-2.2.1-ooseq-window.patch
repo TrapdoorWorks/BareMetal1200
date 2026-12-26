@@ -1,0 +1,31 @@
+--- a/src/core/tcp_in.c
++++ b/src/core/tcp_in.c
+@@ -1540,6 +1540,11 @@
+             }
+             pcb->ooseq = next;
+           }
++          /* BareMetal1200: a FIN taken over from the ooseq queue may not fit the window any more */
++          if (tcplen > pcb->rcv_wnd) {
++            TCPH_FLAGS_SET(inseg.tcphdr, TCPH_FLAGS(inseg.tcphdr) & ~(unsigned int)TCP_FIN);
++            tcplen = TCP_TCPLEN(&inseg);
++          }
+         }
+ #endif /* TCP_QUEUE_OOSEQ */
+ 
+@@ -1581,6 +1586,16 @@
+           struct tcp_seg *cseg = pcb->ooseq;
+           seqno = pcb->ooseq->tcphdr->seqno;
+ 
++          /* BareMetal1200: upstream does not keep every queued segment inside the window (one queued first or in
++             the middle is not trimmed, and a FIN can be moved onto a longer one), then fails the assertion below */
++          if (TCP_TCPLEN(cseg) > pcb->rcv_wnd) {
++            TCPH_FLAGS_SET(cseg->tcphdr, TCPH_FLAGS(cseg->tcphdr) & ~(unsigned int)(TCP_FIN | TCP_SYN));
++            if (cseg->len > pcb->rcv_wnd) {
++              cseg->len = (u16_t)pcb->rcv_wnd;
++              pbuf_realloc(cseg->p, cseg->len);
++            }
++          }
++
+           pcb->rcv_nxt += TCP_TCPLEN(cseg);
+           LWIP_ASSERT("tcp_receive: ooseq tcplen > rcv_wnd",
+                       pcb->rcv_wnd >= TCP_TCPLEN(cseg));
