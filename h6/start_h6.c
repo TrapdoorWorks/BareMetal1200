@@ -720,7 +720,7 @@ int h6_rom_install(const void *image, uint32_t size)
     uint32_t adf = 0, drive = 0;
     /* no real Kickstart: Emu68 only calls here at all when U-Boot passed some ramdisk, so the "no ROM yet"
        boot carries a short placeholder instead of none - too small to be a real one either way */
-    int none = size < 8;
+    int none = size <= 8;
 
     if (size > ROM_SIZE) {
         uint32_t rest = size - ROM_SIZE;
