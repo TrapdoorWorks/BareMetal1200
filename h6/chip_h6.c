@@ -250,7 +250,8 @@ static void view(int *x, int *y, int *w, int *h)
 
     if (seen[2] > 0 && seen[3] > 0) {
         span(&seen[0], &seen[2], VIEW_W, AGA_OUT_W);
-        span(&seen[1], &seen[3], VIEW_H, AGA_OUT_H);
+        /* NTSC has fewer real lines than AGA_OUT_H, which is PAL-sized: below them the core leaves the picture black */
+        span(&seen[1], &seen[3], VIEW_H, aga_active_lines(aga));
         int same = 1, moved = 0;
         for (int i = 0; i < 4; i++) {
             same &= seen[i] == next[i];

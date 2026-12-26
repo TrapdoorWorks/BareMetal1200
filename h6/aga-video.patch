@@ -1,0 +1,26 @@
+diff --git a/machine/core/include/aga/chipset.h b/machine/core/include/aga/chipset.h
+index 51306f5..a8bbb36 100644
+--- a/machine/core/include/aga/chipset.h
++++ b/machine/core/include/aga/chipset.h
+@@ -157,6 +157,9 @@ void     aga_run_frame(aga_t *a);              /* advance to the start of the ne
+    bit 15 = 1 use the register instead of the automatic detection. */
+ int      aga_native_active(const aga_t *a);
+ int      aga_last_frame_display_lines(const aga_t *a);
++/* output lines that hold real picture for the standard now running: less than AGA_OUT_H on NTSC,
++   since AGA_OUT_H is PAL-sized; rows at AGA_OUT_TOP + this and below are always black */
++int      aga_active_lines(const aga_t *a);
+ int      aga_last_frame_had_data(const aga_t *a);   /* bilo koje bitplane dohvaćanje različito od nule u posljednjem frameu */
+ /* prikazno okno na retcima posljednjeg framea sa slikom: hires pikseli
+    [x0, x1) i retci y0..y1 framea AGA_OUT_W x AGA_OUT_H (x može ležati
+diff --git a/machine/core/src/custom.c b/machine/core/src/custom.c
+index 2cae162..824d250 100644
+--- a/machine/core/src/custom.c
++++ b/machine/core/src/custom.c
+@@ -805,6 +805,7 @@ void aga_run_frame(aga_t *a)
+  * status
+  * ------------------------------------------------------------------------ */
+ int aga_last_frame_display_lines(const aga_t *a) { return a->last_display_lines; }
++int aga_active_lines(const aga_t *a) { return (a->ntsc ? AGA_NTSC_VPOS : AGA_PAL_VPOS) - AGA_OUT_TOP; }
+ int aga_last_frame_had_data(const aga_t *a)      { return a->last_frame_data; }
+ int aga_last_frame_window(const aga_t *a, int *x0, int *x1, int *y0, int *y1)
+ {
