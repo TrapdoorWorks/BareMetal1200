@@ -346,8 +346,6 @@ static int net_event(int type, int code, int slot, int dci, uint64_t param, uint
 
 static void port_changed(int p);
 static volatile uint32_t port_pending;          /* one bit per root port: noticed by usb_h6_poll(), not yet serviced */
-static volatile uint32_t port_change_events;    /* how many EV_PORT_CHANGE events have ever come in, for the debug line */
-static volatile uint32_t port_poll_detects;     /* how many times a direct PORTSC.CSC read has caught a port change */
 
 void usb_h6_poll(void)
 {
@@ -364,7 +362,6 @@ void usb_h6_poll(void)
         uint32_t sc = rd32le(op + PORTSC(p));
         if (sc & PORT_CSC) {
             wr32le(op + PORTSC(p), PORT_PP | (sc & PORT_CHANGES));
-            port_poll_detects++;
             if (p <= 32)
                 port_pending |= 1u << (p - 1);
         }
@@ -395,7 +392,6 @@ void usb_h6_poll(void)
             /* not serviced here: bringing a new device up waits on usb_h6_poll() in turn, which would deadlock
                if called while already inside it */
             int p = (int)((param >> 24) & 0xff);
-            port_change_events++;
             if (p >= 1 && p <= 32)
                 port_pending |= 1u << (p - 1);
             continue;
@@ -649,8 +645,6 @@ static void hub(struct device *d)
     }
 }
 
-static volatile uint32_t hub_port_events;       /* how many times a hub's own port status-change has been seen */
-
 /* the board's sockets sit behind a hub (see the file header): hub() above only ever looked at its ports once, when
    the hub itself was first enumerated, so this is what actually notices a stick that came or went afterward. A
    hub's own status-change pipe needs a periodic interrupt transfer we do not have queued, so its ports are asked
@@ -679,7 +673,6 @@ void usb_h6_service_hubs(void)
             if (!(change & 1))
                 continue;
             control(d, 0x23, 1, 16, p, 0);          /* CLEAR_FEATURE(C_PORT_CONNECTION) */
-            hub_port_events++;
             if (status & 1) {
                 kprintf("[USB] hub port %d, something plugged in\n", p);
                 hub_port_connected(d, p);
@@ -1409,28 +1402,3 @@ void usb_h6_power_on(void)
     delay_ms(100);
 }
 
-struct dbgbuf { char *at; uint32_t left; };
-
-static void dbg_putc(void *d, char c)
-{
-    struct dbgbuf *b = d;
-
-    if (b->left > 1) {
-        *b->at++ = c;
-        b->left--;
-        *b->at = 0;
-    }
-}
-
-void usb_h6_debug_line(char *buf, uint32_t len)
-{
-    struct dbgbuf b = { buf, len };
-
-    if (len)
-        *buf = 0;
-    kprintf_pc(dbg_putc, &b, "PORTS=%d EV=%u POLL=%u HUBEV=%u STICK=%u", max_ports, port_change_events,
-               port_poll_detects, hub_port_events, stick.slot);
-    for (int s = 1; s <= MAX_SLOTS; s++)
-        if (devices[s].slot && devices[s].is_hub)
-            kprintf_pc(dbg_putc, &b, " HUB%d@%d=%d", s, devices[s].root_port, devices[s].hub_ports);
-}

@@ -667,7 +667,9 @@ static int can(int what)
         return !h6_machine_stopped();
     if (what == ACT_CLOSE)
         return !h6_machine_stopped();
-    return what == ACT_NEW || config_count;
+    if (what == ACT_NEW)
+        return usb_h6_disk_sectors() != 0;
+    return config_count;
 }
 
 /* the next usable action from `from` going `way`, as a cursor (from 1); `from` if there is none */
@@ -1072,10 +1074,10 @@ static void hf_scan(void)
     want_lists = 1;
 }
 
-/* what the running Amiga has open must stay as it is */
+/* what the running Amiga has open must stay as it is, and none of this works without a stick to hold it on */
 static int hf_can(int what)
 {
-    return what == HF_NEW || (hf_count && !hf[hf_chosen].live);
+    return usb_h6_disk_sectors() && (what == HF_NEW || (hf_count && !hf[hf_chosen].live));
 }
 
 static void hf_act(int what)
@@ -2696,13 +2698,6 @@ static void draw(volatile uint32_t *tv)
         fresh = 0;
         fill(tv, 0, 0, TV_W, TV_H, 0);
     }
-    {
-        /* tracking down hotplug on real hardware, with no serial cable to read: remove once that is found */
-        char dbg[96];
-        fill(tv, 0, TV_H - 24, TV_W, 24, 0);
-        usb_h6_debug_line(dbg, sizeof dbg);
-        text(tv, 10, TV_H - 20, TV_W - 20, dbg, 0, FAINT, 0);
-    }
     spot_count = 0;
     if (fresh) {
         fresh = 0;
@@ -2973,7 +2968,10 @@ static int menu_poll(volatile uint32_t *tv)
     uint32_t sectors = usb_h6_disk_sectors();
     if (sectors != stick_sectors) {
         stick_sectors = sectors;
-        if (!naming && !asking && !setup_asking && !settings && drop < 0 && !job_on) {
+        if (setup_asking && !sectors) {
+            setup_asking = 0;           /* the stick it was asking about is gone */
+            want_draw = 1;
+        } else if (!naming && !asking && !setup_asking && !settings && drop < 0 && !job_on) {
             if (page == 0 || page == 3)
                 hf_enter(page);
             else if (page == 2)
