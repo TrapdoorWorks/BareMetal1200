@@ -2981,8 +2981,10 @@ static int menu_poll(volatile uint32_t *tv)
     uint32_t sectors = usb_h6_disk_sectors();
     if (sectors != stick_sectors) {
         stick_sectors = sectors;
-        if (!sectors && !h6_machine_stopped())
+        if (!sectors && !h6_machine_stopped()) {
             h6_machine_stop();
+            h6_menu_open();              /* show why, rather than leaving a black screen */
+        }
         if (up) {
             if (setup_asking && !sectors) {
                 setup_asking = 0;           /* the stick it was asking about is gone */
