@@ -16,6 +16,7 @@
 #include <stddef.h>
 
 #include "aga/chipset.h"
+#include "clock_h6.h"
 #include "floppy_h6.h"
 #include "audio_h6.h"
 #include "chip_h6.h"
@@ -146,7 +147,7 @@ static int fresh;                       /* just opened: the picture behind is st
 
 /* what can be clicked, as the popup was last drawn */
 enum { PAGE, CLOSE, CONFIG, ROW,
-       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER };
+       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER, ZONE };
 static struct spot { int16_t x, y, w, h, what, which; } spots[96];
 static int spot_count;
 
@@ -1263,6 +1264,8 @@ static void hf_work(void)
     }
 }
 
+static int want_zone;                   /* the time zone to be moved by so many half hours, and saved */
+
 static void press(uint8_t k, int shift)
 {
     if (naming && (page == 2 || page == 0)) {
@@ -1288,6 +1291,8 @@ static void press(uint8_t k, int shift)
             page = 2;
             cursor = 0;
             want_draw = 1;
+        } else if (k == KEY_LEFT || k == KEY_RIGHT) {
+            want_zone = k == KEY_LEFT ? -1 : 1;
         }
     }
 }
@@ -2626,6 +2631,22 @@ static void draw(volatile uint32_t *tv)
             off_row(tv, BOX_X + 24, BOX_Y + 160 + i * 40, 560, network[i][0], network[i][1]);
         text(tv, BOX_X + 24, foot, BOX_W - 48, "Tab turns the page, Esc closes", 0, FAINT, PANEL);
 
+        int x = BOX_X + 620;
+        char zone[12], date[20];
+        h6_clock_zone_text(zone);
+        h6_clock_text(date);
+        text(tv, x, BOX_Y + 100, 300, "Clock", 1, INK, PANEL);
+        text(tv, x, BOX_Y + 126, 456, "Set from the network at power on.", 0, FAINT, PANEL);
+        text(tv, x, BOX_Y + 165, 130, "Time zone", 0, INK, PANEL);
+        button(tv, x + 140, BOX_Y + 160, 40, "-", 0, ZONE, 0);
+        box(tv, x + 190, BOX_Y + 160, 130, 30, PANEL, 1);
+        text(tv, x + 200, BOX_Y + 165, 115, zone, 0, INK, PANEL);
+        button(tv, x + 330, BOX_Y + 160, 40, "+", 0, ZONE, 1);
+        text(tv, x, BOX_Y + 205, 130, "Date and time", 0, INK, PANEL);
+        text(tv, x + 140, BOX_Y + 205, 240, date, 0, INK, PANEL);
+        text(tv, x, BOX_Y + 245, 456, "Change the zone for summer time.", 0, FAINT, PANEL);
+        text(tv, x, BOX_Y + 271, 456, "Left and Right change it too.", 0, FAINT, PANEL);
+
         static const char *const heard[H6_HEARD] = { "Gap in the sound", "Floppy head step", "Drive access" };
         text(tv, BOX_X + 24, BOX_Y + 420, 300, "Heard a click?", 1, INK, PANEL);
         text(tv, BOX_X + 24, BOX_Y + 446, 420, "Seconds since each last happened:", 0, FAINT, PANEL);
@@ -2778,6 +2799,9 @@ static void click(void)
         case HF_SIZE:
             hf_size = s->which;
             break;
+        case ZONE:
+            want_zone = s->which ? 1 : -1;
+            break;
         case YES:
             if (page == 0) {
                 if (hf_asking)
@@ -2837,6 +2861,15 @@ static int menu_poll(volatile uint32_t *tv)
         click();
     }
     hf_work();
+    if (want_zone) {
+        char line[H6_CLOCK_FILE];
+        h6_clock_zone_set(h6_clock_zone() + 30 * want_zone);
+        want_zone = 0;
+        want_draw = 1;
+        if (usb_h6_disk_sectors() && !share_open(raw_read) &&
+            !h6_write_file(stick_rw, "baremetal/time.txt", line, (uint32_t)h6_clock_file(line), note_line, sizeof note_line))
+            usb_h6_disk_flush();
+    }
     if (page == 1) {                        /* its counts of seconds move */
         static int shown;
         uint64_t now, hz;

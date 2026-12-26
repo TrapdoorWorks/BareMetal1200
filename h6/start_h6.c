@@ -11,6 +11,8 @@
 
 #include <stdint.h>
 #include "chip_h6.h"
+#include "clock_h6.h"
+#include "net_host.h"
 #include "usb_h6.h"
 #include "ecm_h6.h"
 #include "net_lwip.h"
@@ -464,6 +466,34 @@ static void network_start(void)
         h6_net_configure(&dhcp);
 }
 
+/*
+ * The time zone, and then the time: Kickstart looks for the clock only as it starts, so with a network adapter the
+ * Amiga waits for it, 8 seconds at most, or 3 with no cable in.
+ */
+static void clock_start(void)
+{
+    static uint8_t text[H6_CLOCK_FILE];
+    share_entry_t file;
+
+    if (usb_h6_disk_sectors() && !share_open(h6_setup_raw) && h6_config_file("time.txt", &file) == 1) {
+        uint32_t size = file.size < H6_CLOCK_FILE ? (uint32_t)file.size : H6_CLOCK_FILE;
+        if (share_read(&file, 0, text, size) == (int32_t)size)
+            h6_clock_load((const char *)text, size);
+    }
+    if (!ecm_h6_present())
+        return;
+    uint64_t hz, start = counter_now(&hz);
+    while (!h6_clock_known()) {
+        uint64_t waited = counter_now(&hz) - start;
+        if (waited >= 8 * hz || (waited >= 3 * hz && !ecm_h6_link()))
+            break;
+        usb_h6_poll();
+        net_poll();
+        h6_clock_poll();
+    }
+    kprintf("[H6] clock %s\n", h6_clock_known() ? "set from the network" : "not set: no time from the network");
+}
+
 void platform_post_init()
 {
     if (!chip_phys)
@@ -493,6 +523,7 @@ void platform_post_init()
         has_button = 1;
     }
     network_start();
+    clock_start();
 }
 
 /*

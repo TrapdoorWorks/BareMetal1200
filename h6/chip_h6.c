@@ -30,6 +30,7 @@
 #include "dosdir_h6.h"
 #include "rtg_h6.h"
 #include "bsd_h6.h"
+#include "clock_h6.h"
 #include "floppy_h6.h"
 #include "adf_h6.h"
 #include "M68k.h"
@@ -362,7 +363,7 @@ static void show_frame(void)
     if (!frame_ready)
         return;
     frame_ready = 0;
-    if (tv && aga_native_active(aga)) {
+    if (tv) {                   /* with no bitplanes too: a picture can be background colour alone */
         uint64_t start = counter();
         present();
         uint64_t end = counter();
@@ -425,6 +426,7 @@ static void machine(void)
     floppy_save();
     h6_audio_poll(aga);
     h6_bsd_poll();
+    h6_clock_poll();
     h6_keys_tick();
     int menu = h6_menu_poll(tv);
     h6_joy_withhold(h6_menu_showing());
@@ -577,6 +579,12 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
         return 1;
     }
     if (!chip_address(&far)) {
+        if (aga && h6_clock_address(far)) {
+            enter();
+            h6_clock_write((uint32_t)far, value, size);
+            leave();
+            return 1;
+        }
         if (!cia_address(far))
             return h6_board_write(value, size, far) || nothing_there(far);   /* and the ROM: writes are dropped */
         enter();
@@ -641,6 +649,12 @@ int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
         return 1;
     }
     if (!chip_address(&far)) {
+        if (aga && h6_clock_address(far)) {
+            enter();
+            *value = h6_clock_read((uint32_t)far, size);
+            leave();
+            return 1;
+        }
         if (!cia_address(far)) {
             if (h6_board_read(value, size, far))
                 return 1;
@@ -780,6 +794,7 @@ void h6_machine_reset(void)
     cia_reset();
     h6_keys_reset();
     h6_joy_reset();
+    h6_clock_reset();
     if (!stopped)
         h6_menu_close();
     h6_ide_reset();
