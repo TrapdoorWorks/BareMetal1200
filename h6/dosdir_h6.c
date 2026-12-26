@@ -1,13 +1,17 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * A read-only directory drive: the folder baremetal/shared on the USB stick appears as the AmigaDOS volume "Shared".
+ * A directory drive: the folder baremetal/shared on the USB stick appears as the AmigaDOS volume "Shared".
  * The Amiga sees a 64 KB Zorro II board whose diagnostic area (dosdir/dosdir.s) makes the device SH0: and holds its
  * handler. The handler does nothing but hand each packet to this file, in a request block whose address it writes to
  * a register of the board; the packet is answered here, and the handler replies it.
  *
  * Every address that comes from the Amiga is checked before it is used, and the Amiga's memory is read and written a
- * byte at a time, big end first, so the file also builds on a PC (dirtest/). Nothing on the stick is ever written.
+ * byte at a time, big end first, so the file also builds on a PC (dirtest/).
+ *
+ * The stick is read through share_h6.c. It is written only through the h6_store_t given to h6_dosdir_store(); without
+ * one the volume is read-only. After every change the volume is opened afresh, and each lock and open file looks itself
+ * up again by its path when next used.
  */
 
 #include <stdint.h>
@@ -54,6 +58,8 @@
 #define NAME_MOST       106             /* longest name a FileInfoBlock passes on; longer ones are not shown */
 #define PATH_MOST       512             /* below the folder */
 #define OBJECTS         384             /* locks and open files at once; the first stands for lock 0, the root */
+#define KEPT            8               /* files that h6_dosdir_keep() holds */
+#define REG_BOOT        0x4004          /* a byte, read: the boot priority, -128 for none (as in dosdir.s) */
 
 /* packets */
 enum {
@@ -72,8 +78,12 @@ enum {
 enum {
     NO_FREE_STORE = 103, OBJECT_IN_USE = 202, OBJECT_NOT_FOUND = 205, ACTION_NOT_KNOWN = 209,
     INVALID_COMPONENT_NAME = 210, INVALID_LOCK = 211, OBJECT_WRONG_TYPE = 212, NOT_VALIDATED = 213,
-    WRITE_PROTECTED = 214, NOT_MOUNTED = 218, SEEK_ERROR = 219, NO_MORE_ENTRIES = 232
+    WRITE_PROTECTED = 214, NOT_MOUNTED = 218, SEEK_ERROR = 219, DELETE_PROTECTED = 222, FILE_PROTECTED = 223,
+    NO_MORE_ENTRIES = 232, OBJECT_EXISTS = 203, TOO_BIG = 221
 };
+
+#define EXCLUSIVE       0xffffffffu     /* ACCESS_WRITE; anything else is shared */
+#define SHARED          0xfffffffeu
 
 #define DOSTRUE         0xffffffffu
 #define ID_DOS_DISK     0x444f5300u
@@ -92,14 +102,15 @@ const uint8_t h6_dosdir_nibbles[0x30] = {
 enum { FREE, LOCK, OPEN };
 
 typedef struct {
-    uint8_t kind, listing;
+    uint8_t kind, listing, exclusive, written;
     uint16_t generation;
+    uint32_t seen;                  /* the volume's epoch the entry was read in */
     uint32_t lock;                  /* a lock: the Amiga address of its FileLock */
     uint32_t position;              /* an open file */
     share_entry_t entry;
     char path[PATH_MOST];           /* below the folder, as on the stick: "" is the folder itself */
     share_dir_t dir;                /* a listing under way, when listing: */
-    uint32_t dir_index;             /* how many names it has given */
+    uint32_t dir_index;             /* the folder's entry it has got to */
 } object_t;
 
 static object_t object[OBJECTS];
@@ -110,6 +121,11 @@ static int present, started;
 static uint32_t base;
 static uint32_t pending, pending_done;      /* a read in pieces: its packet, and how far it is */
 static uint32_t port, volume;
+static uint32_t epoch;                      /* goes up with every change to the stick */
+static const h6_store_t *store;
+static int boot_priority = -128;
+static char kept[KEPT][PATH_MOST];
+static int keeping, keep_all;
 
 static uintptr_t memory_zero;
 static uint32_t memory_top = 0xa00000;
@@ -197,6 +213,26 @@ static void put_bstr(uint8_t *to, const char *s)
 static int shown(const share_entry_t *e)
 {
     return !e->hidden && length_of(e->name) <= NAME_MOST && e->size <= 0x7fffffff;
+}
+
+static uint32_t fold(uint8_t c)
+{
+    if ((c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7))
+        return c + 32u;
+    return c;
+}
+
+/* is path a, ignoring case, b or a folder that b is in? */
+static int holds(const char *a, const char *b)
+{
+    while (*a && fold((uint8_t)*a) == fold((uint8_t)*b))
+        a++, b++;
+    return !*a && (!*b || *b == '/');
+}
+
+static int same_name(const char *a, const char *b)
+{
+    return length_of(a) == length_of(b) && holds(a, b);
 }
 
 /* the entry a path below the folder names: 0, or an error */
@@ -322,10 +358,34 @@ static object_t *allocate(int kind, const char *path, const share_entry_t *entry
         o->listing = 0;
         o->lock = 0;
         o->position = 0;
+        o->exclusive = o->written = 0;
+        o->seen = epoch;
         copy(&o->entry, entry, sizeof o->entry);
         copy(o->path, path, length_of(path) + 1);
         return o;
     }
+    return 0;
+}
+
+/* the entry as the stick has it now: 0, or an error */
+static uint32_t refresh(object_t *o)
+{
+    if (o->seen == epoch)
+        return 0;
+    o->listing = 0;
+    uint32_t error = find(o->path, &o->entry);
+    if (!error)
+        o->seen = epoch;
+    return error;
+}
+
+/* is there a lock or an open file on path (exclusive: only an exclusive one), other than `but`? */
+static int in_use(const char *path, int exclusive, const object_t *but)
+{
+    for (int i = 1; i < OBJECTS; i++)
+        if (&object[i] != but && object[i].kind != FREE && (!exclusive || object[i].exclusive) &&
+            same_name(object[i].path, path))
+            return 1;
     return 0;
 }
 
@@ -338,6 +398,8 @@ static uint32_t make_lock(uint8_t *request, const char *path, const share_entry_
 
     if (!l || (a & 3) || (get32(request + RQ_FLAGS) & SPARE_USED))
         return NO_FREE_STORE;
+    if (in_use(path, access != EXCLUSIVE, 0))
+        return OBJECT_IN_USE;
     /* memory that is a spare again cannot still be a lock */
     for (int i = 1; i < OBJECTS; i++)
         if (object[i].kind == LOCK && object[i].lock == a)
@@ -346,6 +408,7 @@ static uint32_t make_lock(uint8_t *request, const char *path, const share_entry_
     if (!o)
         return NO_FREE_STORE;
     o->lock = a;
+    o->exclusive = access == EXCLUSIVE;
     put32(l + 0, 0);                        /* fl_Link */
     put32(l + 4, key_of(o));                /* fl_Key */
     put32(l + 8, access);                   /* fl_Access */
@@ -374,6 +437,13 @@ static uint32_t examine(uint32_t b, const share_entry_t *e, int root, uint32_t k
     put32(f + 120, type);                   /* fib_EntryType */
     put32(f + 124, size);
     put32(f + 128, (size + 511) / 512);     /* fib_NumBlocks */
+    /* read-only: no writing or deleting; a file whose archive bit is clear has been archived */
+    uint32_t protect = 0;
+    if (!root && (e->attr & H6_ATTR_READ_ONLY))
+        protect |= 0x05;                    /* FIBF_WRITE | FIBF_DELETE, set for "not allowed" */
+    if (!e->directory && !(e->attr & H6_ATTR_ARCHIVE))
+        protect |= 0x10;                    /* FIBF_ARCHIVE */
+    put32(f + 116, protect);
     put32(f + 132, e->days);
     put32(f + 136, e->mins);
     put32(f + 140, e->ticks);
@@ -387,32 +457,26 @@ static uint32_t examine_next(object_t *o, const share_entry_t *dir, uint32_t b)
     if (!f || !dir->directory)
         return OBJECT_WRONG_TYPE;
 
-    uint32_t index = get32(f);
+    /* fib_DiskKey: the folder's entry the last name ended at. Entries do not move when others are removed */
+    uint32_t after = get32(f);
     share_entry_t e;
     int r;
 
-    if (!o->listing || o->dir_index != index) {
+    if (!o->listing || o->dir_index != after) {
         o->listing = 0;
         if (share_dir_open(dir, &o->dir))
             return NOT_VALIDATED;
-        for (uint32_t i = 0; i < index;) {
-            r = share_dir_next(&o->dir, &e);
-            if (r != 1)
-                return r ? NOT_VALIDATED : NO_MORE_ENTRIES;
-            i += shown(&e);
-        }
         o->listing = 1;
-        o->dir_index = index;
     }
     do
         r = share_dir_next(&o->dir, &e);
-    while (r == 1 && !shown(&e));
+    while (r == 1 && (o->dir.seen <= after || !shown(&e)));
     if (r != 1) {
         o->listing = 0;
         return r ? NOT_VALIDATED : NO_MORE_ENTRIES;
     }
-    o->dir_index = index + 1;
-    return examine(b, &e, 0, index + 1);
+    o->dir_index = o->dir.seen;
+    return examine(b, &e, 0, o->dir.seen);
 }
 
 static uint32_t disk_info(uint32_t b)
@@ -424,10 +488,19 @@ static uint32_t disk_info(uint32_t b)
     for (int i = 1; i < OBJECTS; i++)
         busy |= object[i].kind != FREE;
 
+    uint64_t size = 0, room = 0;
+    uint32_t blocks = 0x10000, used = 0x10000;      /* read-only: full, as a disk that takes nothing more is */
+    if (store && !store->space(&size, &room)) {
+        size /= 512;
+        room /= 512;
+        blocks = size > 0x7fffffff ? 0x7fffffff : (uint32_t)size;
+        used = room < blocks ? blocks - (uint32_t)room : 0;
+    }
+
     zero(d, INFO_SIZE);
-    put32(d + 8, 80);                       /* id_DiskState: write protected */
-    put32(d + 12, 0x10000);                 /* id_NumBlocks: full, as a disk that takes nothing more is */
-    put32(d + 16, 0x10000);                 /* id_NumBlocksUsed */
+    put32(d + 8, store ? 82 : 80);          /* id_DiskState: validated, or write protected */
+    put32(d + 12, blocks);                  /* id_NumBlocks */
+    put32(d + 16, used);                    /* id_NumBlocksUsed */
     put32(d + 20, 512);
     put32(d + 24, ID_DOS_DISK);
     put32(d + 28, volume >> 2);
@@ -458,30 +531,442 @@ static uint32_t startup(uint8_t *request, uint32_t node_b)
     return 0;
 }
 
-static uint32_t open_file(uint32_t handle_b, uint32_t lock_b, uint32_t name_b)
-{
-    uint8_t *handle = guest(baddr(handle_b), HANDLE_SIZE);
-    object_t *dir = locked(lock_b);
-    char name[256], path[PATH_MOST];
-    share_entry_t e;
+/* ---- changes --------------------------------------------------------------------------------------------------- */
 
-    if (!handle)
-        return OBJECT_WRONG_TYPE;
+/* the stick has been written: whatever was read from it is out of date */
+static void changed(void)
+{
+    epoch++;
+    present = stick && !share_open(stick) && share_lookup(0, folder_path, &folder) == 1 && folder.directory;
+    if (!present)
+        zero(&folder, sizeof folder);           /* every look in it now fails */
+    copy(&object[0].entry, &folder, sizeof folder);
+    object[0].seen = epoch;
+}
+
+/* the path from the stick's root */
+static void full_path(char *out /* 2 * PATH_MOST */, const char *path)
+{
+    uint32_t n = length_of(folder_path);
+    copy(out, folder_path, n);
+    if (*path) {
+        out[n++] = '/';
+        copy(out + n, path, length_of(path));
+        n += length_of(path);
+    }
+    out[n] = 0;
+}
+
+/* may this be changed, as far as the stick and the machine go? 0, or an error */
+static uint32_t may(const char *path)
+{
+    char full[2 * PATH_MOST];
+
+    if (!store)
+        return WRITE_PROTECTED;
+    for (const char *p = path; *p; p++)
+        if (*p == '?')                          /* share_h6.c's stand-in: the writer could not find the name */
+            return FILE_PROTECTED;
+    if (keep_all)
+        return FILE_PROTECTED;
+    full_path(full, path);
+    for (int i = 0; i < keeping; i++)
+        if (holds(full, kept[i]))
+            return OBJECT_IN_USE;
+    return 0;
+}
+
+static int good_name(const char *name)
+{
+    uint32_t n = length_of(name);
+    if (!n || n > NAME_MOST || name[n - 1] == '.' || name[n - 1] == ' ')
+        return 0;
+    for (const char *p = name; *p; p++) {
+        uint8_t c = (uint8_t)*p;
+        if (c < 32 || (c >= 127 && c < 160) || c == '"' || c == '*' || c == ':' || c == '<' || c == '>' || c == '?' ||
+            c == '\\' || c == '|' || c == '/')
+            return 0;
+    }
+    return 1;
+}
+
+/*
+ * The object a lock and a name mean. There: path and entry are its, *there is 1. Not there but its folder is: path is
+ * what it would be called, entry is the folder's, *there is 0. Else an error
+ */
+static uint32_t target(uint32_t lock_b, uint32_t name_b, char *path, share_entry_t *entry, int *there)
+{
+    object_t *dir = locked(lock_b);
+    char name[256];
+
+    *there = 0;
     if (!dir)
         return INVALID_LOCK;
     if (!bstr(name_b, name))
         return INVALID_COMPONENT_NAME;
-    copy(path, dir->path, length_of(dir->path) + 1);
-    copy(&e, &dir->entry, sizeof e);
-    uint32_t error = follow(name, path, &e);
+    uint32_t error = refresh(dir);
     if (error)
         return error;
-    if (e.directory)
+    copy(path, dir->path, length_of(dir->path) + 1);
+    copy(entry, &dir->entry, sizeof *entry);
+    error = follow(name, path, entry);
+    if (!error) {
+        *there = 1;
+        return 0;
+    }
+    if (error != OBJECT_NOT_FOUND)
+        return error;
+
+    /* is it only the last part that is not there? */
+    uint32_t cut = 0;
+    for (uint32_t i = 0; name[i]; i++)
+        if (name[i] == '/' || name[i] == ':')
+            cut = i + 1;
+    char last[256];
+    copy(last, name + cut, length_of(name + cut) + 1);
+    name[cut] = 0;
+    if (!last[0])
+        return error;
+    copy(path, dir->path, length_of(dir->path) + 1);
+    copy(entry, &dir->entry, sizeof *entry);
+    error = follow(name, path, entry);
+    if (error)
+        return error;
+    if (!entry->directory)
         return OBJECT_WRONG_TYPE;
+    if (!good_name(last))
+        return INVALID_COMPONENT_NAME;
+    uint32_t at = length_of(path), more = length_of(last);
+    if (at + more + 2 > PATH_MOST)
+        return INVALID_COMPONENT_NAME;
+    if (at)
+        path[at++] = '/';
+    copy(path + at, last, more + 1);
+    return 0;
+}
+
+enum { DO_CREATE, DO_RESIZE, DO_MKDIR, DO_REMOVE, DO_ATTR, DO_DATE };
+
+/* one change to path (below the folder): 0, or an error */
+static uint32_t change(int what, const char *path, uint32_t x)
+{
+    char full[2 * PATH_MOST];
+    int r = 0;
+
+    full_path(full, path);
+    switch (what) {
+    case DO_CREATE: r = store->create(full); break;
+    case DO_RESIZE: r = store->resize(full, x); break;
+    case DO_MKDIR:  r = store->make_dir(full); break;
+    case DO_REMOVE: r = store->remove(full); break;
+    case DO_ATTR:   r = store->set_attributes(full, (uint8_t)x); break;
+    case DO_DATE:   r = store->set_date(full, x); break;
+    }
+    changed();
+    return (uint32_t)r;
+}
+
+static uint32_t flushed(uint32_t error)
+{
+    if (store && store->flush() && !error)
+        error = NOT_VALIDATED;
+    return error;
+}
+
+static uint32_t open_file(uint32_t type, uint32_t handle_b, uint32_t lock_b, uint32_t name_b)
+{
+    uint8_t *handle = guest(baddr(handle_b), HANDLE_SIZE);
+    char path[PATH_MOST];
+    share_entry_t e;
+    int there;
+
+    if (!handle)
+        return OBJECT_WRONG_TYPE;
+    uint32_t error = target(lock_b, name_b, path, &e, &there);
+    if (error)
+        return error;
+    if (there && e.directory)
+        return OBJECT_WRONG_TYPE;
+    if (!there && type == ACTION_FINDINPUT)
+        return OBJECT_NOT_FOUND;
+    if (in_use(path, type != ACTION_FINDOUTPUT, 0))
+        return OBJECT_IN_USE;
+    /* the slot first, so that nothing is changed when there is none */
     object_t *o = allocate(OPEN, path, &e);
     if (!o)
         return NO_FREE_STORE;
+    o->exclusive = type == ACTION_FINDOUTPUT;
+
+    if (!there || type == ACTION_FINDOUTPUT) {
+        error = may(path);
+        if (!error && there && (e.attr & H6_ATTR_READ_ONLY))
+            error = FILE_PROTECTED;
+        if (!error && !there)
+            error = change(DO_CREATE, path, 0);
+        else if (!error && e.size)
+            error = change(DO_RESIZE, path, 0);
+        if (!error && !(error = find(path, &o->entry))) {
+            o->seen = epoch;
+            o->written = 1;
+        }
+        if (error) {
+            release(o);
+            return error;
+        }
+    }
     put32(handle + 36, key_of(o));          /* fh_Arg1 */
+    return 0;
+}
+
+static uint32_t delete_object(uint32_t lock_b, uint32_t name_b)
+{
+    char path[PATH_MOST];
+    share_entry_t e;
+    int there;
+
+    uint32_t error = target(lock_b, name_b, path, &e, &there);
+    if (error)
+        return error;
+    if (!there)
+        return OBJECT_NOT_FOUND;
+    if (!path[0] || in_use(path, 0, 0))
+        return OBJECT_IN_USE;
+    if ((error = may(path)))
+        return error;
+    if (e.attr & H6_ATTR_READ_ONLY)
+        return DELETE_PROTECTED;
+    return flushed(change(DO_REMOVE, path, 0));
+}
+
+static uint32_t create_dir(uint8_t *request, uint32_t lock_b, uint32_t name_b, uint32_t *res1)
+{
+    char path[PATH_MOST];
+    share_entry_t e;
+    int there;
+
+    uint32_t error = target(lock_b, name_b, path, &e, &there);
+    if (error)
+        return error;
+    if (there)
+        return OBJECT_EXISTS;
+    if ((error = may(path)))
+        return error;
+    /* nothing is made when there can be no lock on it */
+    int room = 0;
+    for (int i = 1; i < OBJECTS; i++)
+        room |= object[i].kind == FREE;
+    if (!room || !guest(get32(request + RQ_SPARE), LOCK_SIZE))
+        return NO_FREE_STORE;
+    error = flushed(change(DO_MKDIR, path, 0));
+    if (!error)
+        error = find(path, &e);
+    if (!error)
+        error = make_lock(request, path, &e, SHARED, res1);
+    return error;
+}
+
+static uint32_t rename_object(uint32_t lock_b, uint32_t name_b, uint32_t to_lock_b, uint32_t to_name_b)
+{
+    char from[PATH_MOST], to[PATH_MOST], full[2 * PATH_MOST], full_to[2 * PATH_MOST];
+    share_entry_t e, f;
+    int there, to_there;
+
+    uint32_t error = target(lock_b, name_b, from, &e, &there);
+    if (error)
+        return error;
+    if (!there)
+        return OBJECT_NOT_FOUND;
+    if (!from[0])
+        return OBJECT_IN_USE;
+    error = target(to_lock_b, to_name_b, to, &f, &to_there);
+    if (error)
+        return error;
+    if (to_there) {
+        if (!same_name(from, to))
+            return OBJECT_EXISTS;
+        /* a change of case only: the new last part as it was asked for */
+        char name[256];
+        if (!bstr(to_name_b, name))
+            return INVALID_COMPONENT_NAME;
+        uint32_t cut = 0;
+        for (uint32_t i = 0; name[i]; i++)
+            if (name[i] == '/' || name[i] == ':')
+                cut = i + 1;
+        uint32_t at = length_of(to);
+        while (at && to[at - 1] != '/')
+            at--;
+        if (!good_name(name + cut) || length_of(name + cut) != length_of(to + at))
+            return 0;                       /* "dir/" or the like: nothing to do */
+        copy(to + at, name + cut, length_of(name + cut));
+    } else if (holds(from, to)) {
+        return OBJECT_IN_USE;               /* a folder into itself */
+    }
+    if ((error = may(from)) || (error = may(to)))
+        return error;
+
+    /* locks on what moves follow it: will their paths still fit? */
+    uint32_t n = length_of(from), m = length_of(to);
+    for (int i = 1; i < OBJECTS; i++)
+        if (object[i].kind != FREE && holds(from, object[i].path) && length_of(object[i].path) - n + m >= PATH_MOST)
+            return INVALID_COMPONENT_NAME;
+
+    full_path(full, from);
+    full_path(full_to, to);
+    error = (uint32_t)store->rename(full, full_to);
+    changed();
+    if (!error)
+        for (int i = 1; i < OBJECTS; i++) {
+            object_t *o = &object[i];
+            if (o->kind == FREE || !holds(from, o->path))
+                continue;
+            char rest[PATH_MOST];
+            copy(rest, o->path + n, length_of(o->path + n) + 1);
+            copy(o->path, to, m);
+            copy(o->path + m, rest, length_of(rest) + 1);
+        }
+    return flushed(error);
+}
+
+/* an AmigaDOS DateStamp as the stick keeps a date */
+static uint32_t stick_date(uint32_t days, uint32_t mins, uint32_t ticks)
+{
+    static const uint8_t length[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    uint32_t year = 1980, month = 0;
+
+    if (days < 730)
+        return 1u << 21 | 1u << 16;                 /* 1980-01-01, the earliest there is */
+    days -= 730;
+    if (days > 46000)
+        days = 46000;
+    for (;;) {
+        uint32_t n = !(year % 4) && year != 2100 ? 366 : 365;
+        if (days < n)
+            break;
+        days -= n;
+        year++;
+    }
+    for (;;) {
+        uint32_t n = length[month] + (month == 1 && !(year % 4) && year != 2100);
+        if (days < n)
+            break;
+        days -= n;
+        month++;
+    }
+    if (mins > 1439)
+        mins = 1439;
+    if (ticks > 2999)
+        ticks = 2999;
+    return (year - 1980) << 25 | (month + 1) << 21 | (days + 1) << 16 | (mins / 60) << 11 | (mins % 60) << 5 |
+           ticks / 100;
+}
+
+/* ACTION_SET_PROTECT, ACTION_SET_DATE, ACTION_SET_COMMENT */
+static uint32_t set_object(uint32_t type, uint32_t lock_b, uint32_t name_b, uint32_t value)
+{
+    char path[PATH_MOST], comment[256];
+    share_entry_t e;
+    int there;
+
+    uint32_t error = target(lock_b, name_b, path, &e, &there);
+    if (error)
+        return error;
+    if (!there)
+        return OBJECT_NOT_FOUND;
+    if ((error = may(path)))
+        return error;
+    if (type == ACTION_SET_COMMENT) {
+        if (!bstr(value, comment))
+            return OBJECT_WRONG_TYPE;
+        return comment[0] ? ACTION_NOT_KNOWN : 0;       /* the stick has nowhere to keep one */
+    }
+    if (!path[0])
+        return OBJECT_IN_USE;
+    if (type == ACTION_SET_DATE) {
+        const uint8_t *d = guest(value, 12);
+        if (!d)
+            return OBJECT_WRONG_TYPE;
+        return flushed(change(DO_DATE, path, stick_date(get32(d), get32(d + 4), get32(d + 8))));
+    }
+    /*
+     * Only "read-only" (no w and no d, always both) and the archive bit can be kept. So: taking either w or d away sets
+     * it, and giving either back clears it, or "protect file d add" would leave the file as it was
+     */
+    uint32_t denied = value & 0x05;
+    uint32_t attr = ((e.attr & H6_ATTR_READ_ONLY) ? denied == 0x05 : denied != 0) ? H6_ATTR_READ_ONLY : 0;
+    if (!(value & 0x10))
+        attr |= H6_ATTR_ARCHIVE;
+    return flushed(change(DO_ATTR, path, attr));
+}
+
+/* one piece of a write. MORE in the request if there is another to come */
+static uint32_t write_file(uint8_t *request, uint32_t packet, object_t *o, uint32_t buffer, uint32_t wanted,
+                           uint32_t *res1)
+{
+    uint32_t done = pending == packet ? pending_done : 0;
+    pending = 0;
+
+    uint32_t error = may(o->path);
+    if (!error)
+        error = refresh(o);
+    if (error)
+        return error;
+    if (o->entry.attr & H6_ATTR_READ_ONLY)
+        return FILE_PROTECTED;
+    if (wanted > 0x7fffffff)
+        return SEEK_ERROR;
+    if (o->position > o->entry.size)
+        return SEEK_ERROR;
+    if (wanted > 0x7fffffff - o->position)
+        return TOO_BIG;
+    if (done > wanted)
+        done = 0;
+    uint32_t n = wanted - done < CHUNK ? wanted - done : CHUNK;
+
+    if (n) {
+        const uint8_t *from = guest(buffer, wanted);
+        if (!from)
+            return SEEK_ERROR;
+        char full[2 * PATH_MOST];
+        full_path(full, o->path);
+        error = (uint32_t)store->write(full, o->position + done, from + done, n);
+        o->written = 1;
+        changed();
+        if (error)
+            return error;
+        done += n;
+    }
+    if (done < wanted) {
+        pending = packet;
+        pending_done = done;
+        put32(request + RQ_FLAGS, MORE);
+    } else {
+        o->position += wanted;
+        *res1 = wanted;
+    }
+    return 0;
+}
+
+static uint32_t set_file_size(object_t *o, uint32_t offset, uint32_t mode, uint32_t *res1)
+{
+    uint32_t error = may(o->path);
+    if (!error)
+        error = refresh(o);
+    if (error)
+        return error;
+    if (o->entry.attr & H6_ATTR_READ_ONLY)
+        return FILE_PROTECTED;
+    int64_t from = mode == DOSTRUE ? 0 : mode == 0 ? (int64_t)o->position : mode == 1 ? (int64_t)o->entry.size : -1;
+    int64_t to = from + (int32_t)offset;
+    if (from < 0 || to < 0 || to > 0x7fffffff)
+        return SEEK_ERROR;
+    error = change(DO_RESIZE, o->path, (uint32_t)to);
+    o->written = 1;
+    if (error)
+        return error;
+    for (int i = 1; i < OBJECTS; i++)
+        if (object[i].kind == OPEN && same_name(object[i].path, o->path) && object[i].position > (uint32_t)to)
+            object[i].position = (uint32_t)to;
+    *res1 = (uint32_t)to;
     return 0;
 }
 
@@ -494,6 +979,9 @@ static uint32_t read_file(uint8_t *request, uint32_t packet, object_t *o, uint32
 
     if (wanted > 0x7fffffff)
         return SEEK_ERROR;
+    uint32_t stale = refresh(o);
+    if (stale)
+        return stale;
     uint32_t left = o->position < o->entry.size ? (uint32_t)o->entry.size - o->position : 0;
     uint32_t total = wanted < left ? wanted : left;
     if (done > total)
@@ -539,11 +1027,24 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
             error = startup(request, arg[2]);
         break;
 
-    case ACTION_IS_FILESYSTEM:
     case ACTION_FLUSH:
+        error = flushed(0);
+        break;
+
+    case ACTION_IS_FILESYSTEM:
     case ACTION_INHIBIT:
     case ACTION_MORE_CACHE:
-    case ACTION_CHANGE_MODE:
+        break;
+
+    case ACTION_CHANGE_MODE:                            /* of a lock (0) or an open file (1) */
+        o = arg[0] == 0 ? locked(arg[1]) : arg[0] == 1 ? keyed(arg[1], OPEN) : 0;
+        if (o && o != &object[0]) {
+            int exclusive = arg[2] == EXCLUSIVE || arg[2] == ACTION_FINDOUTPUT;
+            if (in_use(o->path, !exclusive, o))
+                error = OBJECT_IN_USE;
+            else
+                o->exclusive = exclusive;
+        }
         break;
 
     case ACTION_DIE:
@@ -560,7 +1061,7 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
             error = INVALID_LOCK;
         } else if (!bstr(arg[1], name)) {
             error = INVALID_COMPONENT_NAME;
-        } else {
+        } else if (!(error = refresh(o))) {
             copy(path, o->path, length_of(o->path) + 1);
             copy(&e, &o->entry, sizeof e);
             error = follow(name, path, &e);
@@ -573,16 +1074,16 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         o = locked(arg[0]);
         if (!o)
             error = INVALID_LOCK;
-        else
-            error = make_lock(request, o->path, &o->entry, (uint32_t)-2, &res1);
+        else if (!(error = refresh(o)))
+            error = make_lock(request, o->path, &o->entry, SHARED, &res1);
         break;
 
     case ACTION_COPY_DIR_FH:
         o = keyed(arg[0], OPEN);
         if (!o)
             error = INVALID_LOCK;
-        else
-            error = make_lock(request, o->path, &o->entry, (uint32_t)-2, &res1);
+        else if (!(error = refresh(o)))
+            error = make_lock(request, o->path, &o->entry, SHARED, &res1);
         break;
 
     case ACTION_PARENT:
@@ -619,13 +1120,8 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         object_t *a = locked(arg[0]), *b = locked(arg[1]);
         if (!a || !b)
             error = INVALID_LOCK;
-        else if (a->entry.cluster != b->entry.cluster || a->entry.directory != b->entry.directory ||
-                 length_of(a->path) != length_of(b->path))
+        else if (!same_name(a->path, b->path))
             res1 = 0;
-        else
-            for (uint32_t i = 0; a->path[i]; i++)
-                if (a->path[i] != b->path[i])
-                    res1 = 0;
         break;
     }
 
@@ -633,7 +1129,7 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         o = locked(arg[0]);
         if (!o)
             error = INVALID_LOCK;
-        else
+        else if (!(error = refresh(o)))
             error = examine(arg[1], &o->entry, !o->path[0], 0);
         break;
 
@@ -641,7 +1137,7 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         o = keyed(arg[0], OPEN);
         if (!o)
             error = INVALID_LOCK;
-        else
+        else if (!(error = refresh(o)))
             error = examine(arg[1], &o->entry, 0, 0);
         break;
 
@@ -649,7 +1145,7 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         o = locked(arg[0]);
         if (!o)
             error = INVALID_LOCK;
-        else
+        else if (!(error = refresh(o)))
             error = examine_next(o, &o->entry, arg[1]);
         break;
 
@@ -662,7 +1158,12 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         break;
 
     case ACTION_FINDINPUT:
-        error = open_file(arg[0], arg[1], arg[2]);
+    case ACTION_FINDOUTPUT:
+    case ACTION_FINDUPDATE:
+        if (!store && type != ACTION_FINDINPUT)
+            error = WRITE_PROTECTED;
+        else
+            error = open_file(type, arg[0], arg[1], arg[2]);
         break;
 
     case ACTION_FH_FROM_LOCK: {
@@ -670,6 +1171,8 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         o = arg[1] ? locked(arg[1]) : 0;
         if (!handle || !o) {
             error = INVALID_LOCK;
+        } else if ((error = refresh(o))) {
+            break;
         } else if (o->entry.directory) {
             error = OBJECT_WRONG_TYPE;
         } else {                                        /* the lock becomes the open file */
@@ -699,6 +1202,8 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
             error = INVALID_LOCK;
             break;
         }
+        if ((error = refresh(o)))
+            break;
         int64_t from = arg[2] == DOSTRUE ? 0 :                              /* OFFSET_BEGINNING */
                        arg[2] == 0 ? (int64_t)o->position :                 /* OFFSET_CURRENT */
                        arg[2] == 1 ? (int64_t)o->entry.size : -1;           /* OFFSET_END */
@@ -714,30 +1219,52 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
 
     case ACTION_END:
         o = keyed(arg[0], OPEN);
-        if (!o)
+        if (!o) {
             error = INVALID_LOCK;
-        else
+        } else {
+            int written = o->written;
             release(o);
+            if (written)
+                error = flushed(0);
+        }
         break;
 
     case ACTION_WRITE:
     case ACTION_SET_FILE_SIZE:
         failed = DOSTRUE;
-        error = WRITE_PROTECTED;
+        o = keyed(arg[0], OPEN);
+        if (!store)
+            error = WRITE_PROTECTED;
+        else if (!o)
+            error = INVALID_LOCK;
+        else if (type == ACTION_WRITE)
+            error = write_file(request, packet, o, arg[1], arg[2], &res1);
+        else
+            error = set_file_size(o, arg[1], arg[2], &res1);
+        break;
+
+    case ACTION_DELETE_OBJECT:
+        error = store ? delete_object(arg[0], arg[1]) : WRITE_PROTECTED;
+        break;
+
+    case ACTION_CREATE_DIR:
+        error = store ? create_dir(request, arg[0], arg[1], &res1) : WRITE_PROTECTED;
+        break;
+
+    case ACTION_RENAME_OBJECT:
+        error = store ? rename_object(arg[0], arg[1], arg[2], arg[3]) : WRITE_PROTECTED;
+        break;
+
+    case ACTION_SET_PROTECT:
+    case ACTION_SET_DATE:
+    case ACTION_SET_COMMENT:
+        error = store ? set_object(type, arg[1], arg[2], arg[3]) : WRITE_PROTECTED;
         break;
 
     case ACTION_RENAME_DISK:
-    case ACTION_DELETE_OBJECT:
-    case ACTION_RENAME_OBJECT:
-    case ACTION_SET_PROTECT:
-    case ACTION_CREATE_DIR:
-    case ACTION_SET_COMMENT:
-    case ACTION_SET_DATE:
-    case ACTION_FINDUPDATE:
-    case ACTION_FINDOUTPUT:
     case ACTION_MAKE_LINK:
     case ACTION_SET_OWNER:
-        error = WRITE_PROTECTED;
+        error = store ? ACTION_NOT_KNOWN : WRITE_PROTECTED;
         break;
 
     default:
@@ -772,12 +1299,14 @@ static void look(void)
         release(&object[i]);
     started = 0;
     pending = port = volume = 0;
+    epoch++;
     present = stick && folder_path[0] && !share_open(stick) && share_lookup(0, folder_path, &folder) == 1 &&
               folder.directory;
 
     if (present) {
         object[0].kind = LOCK;
         object[0].path[0] = 0;
+        object[0].seen = epoch;
         copy(&object[0].entry, &folder, sizeof folder);
     }
 }
@@ -789,6 +1318,39 @@ void h6_dosdir_folder(const char *path)
         n = 0;
     copy(folder_path, path, n);
     folder_path[n] = 0;
+}
+
+void h6_dosdir_store(const h6_store_t *s)
+{
+    store = s;
+}
+
+void h6_dosdir_boot(int bootable, int priority)
+{
+    boot_priority = !bootable ? -128 : priority < -127 ? -127 : priority > 127 ? 127 : priority;
+}
+
+int h6_dosdir_keep(const char *path)
+{
+    if (!path) {
+        keeping = keep_all = 0;
+        return 1;
+    }
+    while (*path == '/')
+        path++;
+    uint32_t n = length_of(path);
+    if (keeping == KEPT || n >= PATH_MOST) {
+        keep_all = 1;
+        return 0;
+    }
+    copy(kept[keeping++], path, n + 1);
+    return 1;
+}
+
+void h6_dosdir_changed(void)
+{
+    if (stick)
+        changed();
 }
 
 int h6_dosdir_init(share_raw_t raw)
@@ -826,8 +1388,8 @@ uint64_t h6_dosdir_read(uint64_t far, int size)
     uint64_t v = 0;
 
     for (int i = 0; i < size && i < 8; i++) {
-        uint32_t at = (uint32_t)(far + i) - base - DIAG_AT;
-        v = v << 8 | (at < sizeof dosdir_rom ? dosdir_rom[at] : 0);
+        uint32_t reg = (uint32_t)(far + i) - base, at = reg - DIAG_AT;
+        v = v << 8 | (reg == REG_BOOT ? (uint8_t)boot_priority : at < sizeof dosdir_rom ? dosdir_rom[at] : 0);
     }
     return v;
 }

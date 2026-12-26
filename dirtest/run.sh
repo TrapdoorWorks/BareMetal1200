@@ -11,6 +11,6 @@ cc=${CC:-$(command -v cc || command -v gcc)}
 # the second build reads files in small pieces, so that reads of several pieces are common
 for chunk in 0x8000 0x200; do
     "$cc" -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -I"$here/../h6" -DCHUNK=$chunk \
-        "$here/test.c" "$here/../h6/dosdir_h6.c" "$here/../h6/share_h6.c" -o "$out/dirtest-$chunk"
+        "$here/test.c" "$here/../h6/dosdir_h6.c" "$here/../h6/share_h6.c" "$here/teststore.c" "$here/../h6/store_h6.c" -o "$out/dirtest-$chunk"
     "$out/dirtest-$chunk" ${2:-}
 done

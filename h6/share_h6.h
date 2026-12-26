@@ -20,6 +20,7 @@ typedef struct {
     uint32_t days, mins, ticks; /* as an AmigaDOS DateStamp (from 1978-01-01, 50 ticks a second), local time */
     uint8_t directory, hidden;  /* hidden: the hidden or the system attribute */
     uint8_t readonly;           /* the read-only attribute */
+    uint8_t attr;               /* the attribute byte as on the stick */
 
     /* where it is: for share_h6.c only */
     uint8_t contiguous;

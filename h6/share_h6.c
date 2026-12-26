@@ -456,6 +456,7 @@ static int next_fat(share_dir_t *at, share_entry_t *out)
         out->directory = (e[11] & 0x10) != 0;
         out->hidden = (e[11] & 0x06) != 0;
         out->readonly = (e[11] & 0x01) != 0;
+        out->attr = e[11];
         out->contiguous = 0;
         out->cluster = le(e + 20, 2) << 16 | le(e + 26, 2);
         out->size = out->length = out->valid = out->directory ? 0 : le(e + 28, 4);
@@ -534,6 +535,7 @@ static int next_exfat(share_dir_t *at, share_entry_t *out)
         out->directory = (e[4] & 0x10) != 0;
         out->hidden = (e[4] & 0x06) != 0;
         out->readonly = (e[4] & 0x01) != 0;
+        out->attr = e[4];
         out->size = out->directory ? 0 : out->length;
         stamp_date(out, le(e + 12, 4), e[21]);
         return 1;

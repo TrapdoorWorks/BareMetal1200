@@ -23,6 +23,8 @@
 #include "share_h6.h"
 #include "setup_h6.h"
 #include "write_h6.h"
+#include "store_h6.h"
+#include "dosdir_h6.h"
 #include "config_write_h6.h"
 #include "usb_h6.h"
 #include "ecm_h6.h"
@@ -115,17 +117,17 @@ static int naming;                      /* a name is being typed, one of NAME_*:
 enum { NAME_NEW = 1, NAME_COPY, NAME_RENAME };
 static char typed[TYPED_MOST + 1];
 static int typed_length;
-enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SETTINGS };
+enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SETTINGS };
 enum { TAB_SYSTEM, TAB_DRIVES, TAB_SOUND, TAB_NETWORK, DETAILS };
 static const char *const detail_names[DETAILS] = { "System", "Drives", "Sound", "Network" };
 enum { ACT_START, ACT_STOP, ACT_SETTINGS, ACT_DEFAULT, ACT_COPY, ACT_RENAME, ACT_DELETE, ACT_NEW, ACT_CLOSE, ACTIONS };
 static const uint8_t detail_rows[DETAILS][8] = {
-    { SET_KICKSTART, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_PORT0, SET_PORT1 },
-    { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
+    { SET_KICKSTART, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_DRIVES, SET_PORT0, SET_PORT1 },
+    { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_BOOT, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
     { SET_STEREO, SET_CLICK, SET_HDSOUND },
     { 0 },
 };
-static const int detail_count[DETAILS] = { 6, 4, 3, 0 };      /* plus the floppy drives there are */
+static const int detail_count[DETAILS] = { 7, 4, 3, 0 };      /* plus the floppy drives there are */
 
 typedef struct {
     char path[CHOICES][H6_CONFIG_PATH_MAX + 1];         /* below baremetal/, UTF-8, as a configuration has it */
@@ -231,6 +233,17 @@ static const uint8_t stereo_steps[] = { 100, 75, 50, 25, 0 };
 /* what can be in a port, as H6_PORT_* */
 static const char *const port_names[] = { "none", "mouse", "joystick" };
 static int is_port(int setting) { return setting == SET_PORT0 || setting == SET_PORT1; }
+/* Shared: as a drive to start from; a priority a file gives that is not among these is shown as the nearest below */
+static const int8_t boot_steps[] = { -128, -5, 0, 5, 10 };
+static const char *const boot_names[] = { "no", "yes, priority -5", "yes, priority 0", "yes, priority 5", "yes, priority 10" };
+static int boot_step(int8_t priority)
+{
+    int at = 0;
+    for (int i = 1; i < (int)sizeof boot_steps; i++)
+        if (priority >= boot_steps[i] || (i == 1 && priority != -128))
+            at = i;
+    return at;
+}
 
 static const choices_t *files_of(int setting)
 {
@@ -395,7 +408,7 @@ static int options(int setting)
         return view_count;
     if (from)
         return from->count + (setting != SET_KICKSTART);
-    return setting == SET_STEREO ? (int)sizeof stereo_steps : setting == SET_DRIVES ? 4 : is_port(setting) ? 3 : 2;
+    return setting == SET_STEREO ? (int)sizeof stereo_steps : setting == SET_DRIVES ? 4 : is_port(setting) ? 3 : setting == SET_BOOT ? (int)sizeof boot_steps : 2;
 }
 
 static int drop_rows(void);
@@ -471,6 +484,8 @@ static void open_list(int setting)
                 drop_at = i;
     } else if (is_port(setting)) {
         drop_at = setting == SET_PORT0 ? edit.port0 : edit.port1;
+    } else if (setting == SET_BOOT) {
+        drop_at = boot_step(edit.sharedboot);
     } else if (setting == SET_DRIVES) {
         drop_at = edit.floppydrives - 1;
     } else if (setting == SET_VIDEO) {
@@ -517,6 +532,8 @@ static void choose(int i)
                     break;
     } else if (drop == SET_STEREO) {
         edit.stereo = stereo_steps[i];
+    } else if (drop == SET_BOOT) {
+        edit.sharedboot = boot_steps[i];
     } else if (drop == SET_PORT0) {
         edit.port0 = (uint8_t)i;
     } else if (drop == SET_PORT1) {
@@ -1639,8 +1656,11 @@ static void scan_configs(void)
     say_note(h6_setup_error());
 }
 
+static int menu_wrote;                  /* the menu has written the stick: Shared: must look again */
+
 static int stick_rw(uint32_t lba, uint32_t n, void *data, int write)
 {
+    menu_wrote |= write;
     return usb_h6_disk(lba, n, data, write);
 }
 
@@ -2039,6 +2059,8 @@ static const char *value_of(int setting)
     const char *value = "";
     int n = 0;
 
+    if (setting == SET_BOOT)
+        return boot_names[boot_step(edit.sharedboot)];
     if (setting == SET_VIDEO)
         return edit.ntsc ? "NTSC, 60 Hz" : "PAL, 50 Hz";
     if (is_port(setting))
@@ -2073,7 +2095,7 @@ static const char *value_of(int setting)
 /* the labels of the settings */
 static const char *const labels[SETTINGS] = {
     "Kickstart", "Device 0", "Device 1", "Shared folder", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
-    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Mouse port", "Joystick port"
+    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Mouse port", "Joystick port", "Boot from Shared"
 };
 
 /* a box that shows what will be settable one day */
@@ -2134,6 +2156,8 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
             } else if (drop == SET_STEREO) {
                 static const char *const names[] = { "100%", "75%", "50%", "25%", "0% (mono)" };
                 value = names[option];
+            } else if (drop == SET_BOOT) {
+                value = boot_names[option];
             } else if (is_port(drop)) {
                 value = port_names[option];
             } else if (drop == SET_DRIVES) {
@@ -2776,7 +2800,7 @@ void h6_menu_open(void)
     want_open = 1;
 }
 
-int h6_menu_poll(volatile uint32_t *tv)
+static int menu_poll(volatile uint32_t *tv)
 {
     if (want_open) {
         want_open = 0;
@@ -2954,4 +2978,19 @@ int h6_menu_poll(volatile uint32_t *tv)
         pointer_show(tv);
     }
     return 1;
+}
+
+int h6_menu_poll(volatile uint32_t *tv)
+{
+    int result = menu_poll(tv);
+
+    /* what the menu wrote, the folder's writer and reader must not remember otherwise; and while a file is being made,
+     * over many calls, the Amiga writes nothing */
+    if (menu_wrote) {
+        menu_wrote = 0;
+        h6_store_changed();
+        h6_dosdir_changed();
+    }
+    h6_store_hold(job_on);
+    return result;
 }

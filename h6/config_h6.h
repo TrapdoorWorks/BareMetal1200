@@ -32,6 +32,7 @@ typedef struct {
     uint8_t ntsc;                        /* video=ntsc: 1; pal (the default): 0 */
     uint8_t floppydrives;                /* how many the machine has: 1 to 4, by default 2 */
     char shared[H6_CONFIG_PATH_MAX + 1];  /* a folder: the read-only volume Shared: */
+    int8_t sharedboot;                  /* Shared: boot priority, -127 to 127; -128 (the default) cannot be booted */
     uint8_t graphicscard;               /* 1 on (the default), 0 off */
     uint8_t fastmem;                    /* MB: 8 (the default) or 0 */
     uint8_t floppyclick, hardsound;     /* drive sounds, 0 (off) to 100: the floppy head's clicks, the disk's ticks */

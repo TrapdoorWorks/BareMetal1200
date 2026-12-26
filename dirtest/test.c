@@ -12,6 +12,7 @@
 
 #include "dosdir_h6.h"
 #include "../h6/dosdir_rom.h"
+#include "teststore.h"
 
 #define RAM_TOP     0xa00000u
 #define BOARD       0x00ea0000u
@@ -31,6 +32,7 @@
 #define BUFFER      0x200000u
 
 static uint8_t *ram;
+static uint32_t fourth;
 static uint32_t spare, next_spare = LOCKS, res2, freed, pieces;
 
 static uint32_t peek(uint32_t a)
@@ -63,7 +65,7 @@ static uint32_t send(uint32_t type, uint32_t a1, uint32_t a2, uint32_t a3)
     poke(PKT + 20, a1);
     poke(PKT + 24, a2);
     poke(PKT + 28, a3);
-    poke(PKT + 32, 0);
+    poke(PKT + 32, fourth);
     poke(RQ + 0, PKT);
     pieces = 0;
     freed = 0;
@@ -146,6 +148,9 @@ static int data_is(int k, uint32_t at, uint32_t n, uint32_t upto)
             return 0;
     return 1;
 }
+
+static int rename_to(const char *from, const char *to);
+static int set_on(uint32_t type, const char *name, uint32_t value);
 
 static void scripted(int exfat)
 {
@@ -286,6 +291,212 @@ static void scripted(int exfat)
     CHECK(send(23, root, FIB >> 2, 0) == 0 && res2 == 211);
 }
 
+/* packets whose arguments send() has no room for */
+static uint32_t send4(uint32_t type, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
+{
+    fourth = a4;
+    uint32_t r = send(type, a1, a2, a3);
+    fourth = 0;
+    return r;
+}
+
+static uint32_t bstr2(const char *s);
+
+static int rename_to(const char *from, const char *to)
+{
+    uint32_t a = bstr_at(from), b = bstr2(to);
+    return send4(17, 0, a, 0, b) != 0;
+}
+
+static int set_on(uint32_t type, const char *name, uint32_t value)
+{
+    return send4(type, 0, 0, bstr_at(name), value) != 0;
+}
+
+/* ---- writing, with the test's own writer (FAT32) ---- */
+
+static int rw(uint32_t lba, uint32_t count, void *data, int write)
+{
+    if (!write)
+        return raw(lba, count, data);
+    if ((uint64_t)lba + count > SECTORS)
+        return -1;
+    memcpy(image + (size_t)lba * 512, data, (size_t)count * 512);
+    return 0;
+}
+
+static uint32_t bstr2(const char *s)
+{
+    size_t n = strlen(s);
+    ram[NAME + 0x200] = (uint8_t)n;
+    memcpy(ram + NAME + 0x201, s, n);
+    return (NAME + 0x200) >> 2;
+}
+
+static void fill(uint32_t n, int k)
+{
+    for (uint32_t i = 0; i < n; i++)
+        ram[BUFFER + i] = pattern(k, i);
+}
+
+static uint32_t wr_open(uint32_t type, const char *name)
+{
+    return send(type, HANDLE >> 2, 0, bstr_at(name)) ? peek(HANDLE + 36) : 0;
+}
+
+/* the file holds pattern k for n bytes */
+static int holds_pattern(const char *name, int k, uint32_t n)
+{
+    uint32_t f = wr_open(1005, name);
+    memset(ram + BUFFER, 0x55, n + 1);
+    int ok = f && send('R', f, BUFFER, n + 1) == n && data_is(k, 0, n, n);
+    return send(1007, f, 0, 0) && ok;
+}
+
+static void writing(void)
+{
+    start(0);
+    h6_dosdir_store(teststore(rw));
+    startup_ok();
+    CHECK(send(25, INFO >> 2, 0, 0) && peek(INFO + 8) == 82 && peek(INFO + 16) < peek(INFO + 12));
+
+    /* a new file, written in pieces, and read back */
+    uint32_t f = wr_open(1006, "new file.txt");
+    CHECK(f);
+    CHECK(!wr_open(1005, "new file.txt") && res2 == 202);      /* exclusive */
+    CHECK(!send(16, 0, bstr_at("new file.txt"), 0) && res2 == 202);
+    fill(70000, 9);
+    CHECK(send('W', f, BUFFER, 70000) == 70000 && pieces == (70000 + CHUNK - 1) / CHUNK);
+    CHECK(send(1008, f, 100, (uint32_t)-1) == 70000);
+    CHECK(send('W', f, BUFFER + 100, 50) == 50);
+    CHECK(send('W', f, RAM_TOP - 4, 50) == 0xffffffffu && res2);
+    CHECK(send(1007, f, 0, 0));
+    CHECK(holds_pattern("new file.txt", 9, 70000));
+
+    /* NEWFILE empties, keeping the name's case; READWRITE does not */
+    f = wr_open(1006, "NEW FILE.TXT");
+    CHECK(f && send('R', f, BUFFER, 10) == 0);
+    fill(10, 3);
+    CHECK(send('W', f, BUFFER, 10) == 10 && send(1007, f, 0, 0));
+    f = wr_open(1004, "new file.txt");
+    CHECK(f && send(1008, f, 0, 1) == 0);
+    for (int i = 0; i < 10; i++)
+        ram[BUFFER + i] = pattern(3, 10 + i);
+    CHECK(send('W', f, BUFFER, 10) == 10);
+    /* set size: longer is zeros, shorter cuts */
+    CHECK(send(1022, f, 3000, (uint32_t)-1) == 3000);
+    CHECK(send(1008, f, 20, (uint32_t)-1) == 20 && send('R', f, BUFFER, 4000) == 2980);
+    CHECK(!ram[BUFFER] && !ram[BUFFER + 2979]);
+    CHECK(send(1022, f, 20, (uint32_t)-1) == 20);
+    CHECK(send(1008, f, 0, 0) == 20 && send(1007, f, 0, 0));
+    CHECK(holds_pattern("new file.txt", 3, 20));
+
+    /* folders */
+    uint32_t d = send(22, 0, bstr_at("Drawer"), 0);
+    CHECK(d);
+    CHECK(!send(22, 0, bstr_at("drawer"), 0) && res2 == 203);
+    f = send(1006, HANDLE >> 2, d, bstr_at("inside")) ? peek(HANDLE + 36) : 0;
+    fill(2000, 4);
+    CHECK(f && send('W', f, BUFFER, 2000) == 2000 && send(1007, f, 0, 0));
+    CHECK(count_listing(d) == 1);
+    CHECK(send(15, d, 0, 0));
+    CHECK(!send(16, 0, bstr_at("Drawer"), 0) && res2 == 216);
+    CHECK(!send(22, 0, bstr_at("no/such"), 0) && res2 == 205);
+    CHECK(!send(22, 0, bstr_at("bad*name"), 0) && res2 == 210);
+    CHECK(!wr_open(1006, "trailing.") && res2 == 210);
+
+    /* rename and move, with a lock following */
+    d = locate(0, "Drawer/inside");
+    CHECK(d);
+    CHECK(rename_to("Drawer", "Box"));
+    CHECK(send(23, d, FIB >> 2, 0) && fib_named("inside"));
+    CHECK(holds_pattern("Box/inside", 4, 2000));
+    CHECK(!rename_to("Box", "Box/deeper") && res2 == 202);
+    CHECK(!rename_to("Box", "split.dat") && res2 == 203);
+    CHECK(rename_to("Box/inside", "Out") && holds_pattern("Out", 4, 2000));
+    CHECK(rename_to("Out", "OUT") && send(23, d, FIB >> 2, 0) && fib_named("OUT"));
+    CHECK(!send(16, 0, bstr_at("out"), 0) && res2 == 202);      /* still locked */
+    CHECK(send(15, d, 0, 0));
+    CHECK(send(16, 0, bstr_at("out"), 0) && !locate(0, "out") && res2 == 205);
+    CHECK(send(16, 0, bstr_at("Box"), 0));
+
+    /* protect bits */
+    CHECK(set_on(21, "new file.txt", 0x05));
+    CHECK(!send(16, 0, bstr_at("new file.txt"), 0) && res2 == 222);
+    CHECK(!wr_open(1006, "new file.txt") && res2 == 223);
+    f = wr_open(1004, "new file.txt");
+    CHECK(f && send('W', f, BUFFER, 1) == 0xffffffffu && res2 == 223 && send(1007, f, 0, 0));
+    uint32_t l = locate(0, "new file.txt");
+    CHECK(send(23, l, FIB >> 2, 0) && peek(FIB + 116) == 0x05 && send(15, l, 0, 0));
+    CHECK(set_on(21, "new file.txt", 0x04));                    /* w given back, as "protect w add" */
+    l = locate(0, "new file.txt");
+    CHECK(send(23, l, FIB >> 2, 0) && !(peek(FIB + 116) & 0x05) && send(15, l, 0, 0));
+    CHECK(set_on(21, "new file.txt", 0x01));                    /* d taken away */
+    l = locate(0, "new file.txt");
+    CHECK(send(23, l, FIB >> 2, 0) && (peek(FIB + 116) & 0x05) == 0x05 && send(15, l, 0, 0));
+    CHECK(set_on(21, "new file.txt", 0x00));
+    CHECK(set_on(21, "new file.txt", 0x10));
+    l = locate(0, "new file.txt");
+    CHECK(send(23, l, FIB >> 2, 0) && peek(FIB + 116) == 0x10 && send(15, l, 0, 0));
+
+    /* date */
+    poke(BUFFER, 46 * 365 + 11 + 60);
+    poke(BUFFER + 4, 13 * 60 + 45);
+    poke(BUFFER + 8, 1500);
+    CHECK(set_on(34, "new file.txt", BUFFER));
+    l = locate(0, "new file.txt");
+    CHECK(send(23, l, FIB >> 2, 0) && peek(FIB + 132) == 46 * 365 + 11 + 60 && peek(FIB + 136) == 13 * 60 + 45 &&
+          peek(FIB + 140) == 1500 && send(15, l, 0, 0));
+    CHECK(set_on(28, "new file.txt", NAME + 0x400) || res2);
+
+    /* deleting while listing loses no name */
+    uint32_t many = locate(0, "many");
+    CHECK(send(23, many, FIB >> 2, 0));
+    int seen = 0;
+    while (send(24, many, FIB >> 2, 0) && seen < 1000) {
+        char name[128] = "";
+        memcpy(name, ram + FIB + 9, ram[FIB + 8]);
+        CHECK(send(16, many, bstr_at(name), 0));
+        seen++;
+    }
+    CHECK(seen == MANY && count_listing(many) == 0);
+
+    /* a folder that has to grow */
+    for (int i = 0; i < 40; i++) {
+        char name[64];
+        snprintf(name, sizeof name, "many/grown file with a long name %d", i);
+        f = wr_open(1006, name);
+        CHECK(f && send(1007, f, 0, 0));
+    }
+    CHECK(count_listing(many) == 40);
+
+    /* what the machine is using */
+    CHECK(h6_dosdir_keep("BareMetal/Shared/split.dat") == 1);
+    CHECK(!send(16, 0, bstr_at("split.dat"), 0) && res2 == 202);
+    CHECK(!wr_open(1006, "split.dat") && res2 == 202);
+    CHECK(!rename_to("split.dat", "x") && res2 == 202);
+    CHECK(h6_dosdir_keep("baremetal/shared/Sub/Inner") == 1);
+    CHECK(!rename_to("Sub", "x") && res2 == 202);
+    h6_dosdir_keep(0);
+    CHECK(rename_to("Sub", "x") && locate(0, "x/inner"));
+
+    /* a full stick */
+    f = wr_open(1006, "huge");
+    CHECK(f);
+    uint32_t got = 0, r;
+    fill(0x100000, 1);
+    while ((r = send('W', f, BUFFER, 0x100000)) == 0x100000 && got < 1000)
+        got++;
+    CHECK(r == 0xffffffffu && res2 == 221 && send(1007, f, 0, 0));
+    CHECK(send(16, 0, bstr_at("huge"), 0) && holds_pattern("new file.txt", 3, 20));
+
+    h6_dosdir_boot(1, 7);
+    CHECK(h6_dosdir_read(BOARD + 0x4004, 1) == 7);
+    h6_dosdir_boot(0, 7);
+    CHECK(h6_dosdir_read(BOARD + 0x4004, 1) == 0x80);
+    h6_dosdir_store(0);
+}
+
 static void board(void)
 {
     start(0);
@@ -321,7 +532,9 @@ static uint32_t any_address(void)
     return rnd(3) ? some[rnd(sizeof some / sizeof *some)] : rnd(RAM_TOP + 100);
 }
 
-static void random_packets(int exfat, int rounds)
+static int rw(uint32_t lba, uint32_t count, void *data, int write);
+
+static void random_packets(int exfat, int rounds, int writable)
 {
     static const uint32_t types[] = { 0, 5, 7, 8, 9, 15, 16, 19, 23, 24, 25, 26, 29, 40, 'R', 'W', 1005, 1007, 1008,
                                       1026, 1027, 1028, 1030, 1031, 1034, 99 };
@@ -331,8 +544,13 @@ static void random_packets(int exfat, int rounds)
 
     int did[2] = { 0, 0 };                      /* reads that gave data, names examined */
 
+    static const uint32_t changes[] = { 16, 17, 21, 22, 28, 34, 'W', 1004, 1006, 1022, 1028 };
+    static const char *const made_up[] = { "new", "sub/new", "New", "many/x", "big file.bin/x", "sub", "a.b " };
+
     start(exfat);
     memcpy(pristine, image, (size_t)SECTORS * 512);
+    if (writable)
+        h6_dosdir_store(teststore(rw));
     startup_ok();
     for (int i = 0; i < rounds; i++) {
         uint32_t a[3];
@@ -342,6 +560,26 @@ static void random_packets(int exfat, int rounds)
                    how == 3 ? rnd(5) - 2 : FIB >> 2;
         }
         uint32_t type = types[rnd(sizeof types / sizeof *types)];
+        fourth = 0;
+        if (writable && rnd(2)) {
+            type = changes[rnd(sizeof changes / sizeof *changes)];
+            uint32_t n = bstr_at(rnd(2) ? names[rnd(sizeof names / sizeof *names)]
+                                        : made_up[rnd(sizeof made_up / sizeof *made_up)]);
+            uint32_t lock = rnd(2) ? known[rnd(16)] : 0;
+            if (type == 16 || type == 22)
+                a[0] = lock, a[1] = n;
+            else if (type == 17)
+                a[0] = lock, a[1] = n, a[2] = 0, fourth = bstr2(made_up[rnd(sizeof made_up / sizeof *made_up)]);
+            else if (type == 21 || type == 28 || type == 34)
+                a[1] = lock, a[2] = n, fourth = rnd(2) ? rnd(32) : any_address();
+            else if (type == 1004 || type == 1006)
+                a[0] = HANDLE >> 2, a[1] = lock, a[2] = n;
+            else if (type == 'W')
+                a[0] = files[rnd(4)], a[1] = rnd(4) ? BUFFER : any_address(),
+                a[2] = rnd(8) ? rnd(3000) : rnd(8) ? rnd(70000) : any_address();
+            else if (type == 1022)
+                a[0] = files[rnd(4)], a[1] = rnd(5000), a[2] = (uint32_t)-1;
+        }
         if (type == 8 || type == 1005) {
             uint32_t n = bstr_at(names[rnd(sizeof names / sizeof *names)]);
             if (!rnd(20)) {                                     /* a name of rubbish */
@@ -373,7 +611,7 @@ static void random_packets(int exfat, int rounds)
             did[1]++;
         if (r && !res2 && (type == 8 || type == 19 || type == 29 || type == 1030))
             known[rnd(16)] = r;
-        if (type == 1005 && r)
+        if ((type == 1005 || type == 1004 || type == 1006) && r)
             files[rnd(4)] = peek(HANDLE + 36);
         if (!rnd(200)) {                                        /* the Amiga scribbles on its own memory */
             for (int k = 0; k < 50; k++)
@@ -395,12 +633,16 @@ static void random_packets(int exfat, int rounds)
             uint32_t ok = send(0, 0, 0, NODE >> 2);
             CHECK(ok || !h6_dosdir_present());                  /* a damaged stick may have lost the folder */
         }
-        if (!rnd(5000)) {                                       /* a stick that has gone bad */
+        if (!writable && !rnd(5000)) {                          /* a stick that has gone bad */
             for (int k = 0; k < 30; k++)
                 image[(v.heap + rnd(v.next * v.per)) * 512 + rnd(512)] = (uint8_t)rnd(256);
         }
     }
-    CHECK(did[0] > rounds / 2000 && did[1] > rounds / 2000);
+    fourth = 0;
+    if (writable)
+        h6_dosdir_store(0);
+    else
+        CHECK(did[0] > rounds / 2000 && did[1] > rounds / 2000);
     printf("  %d random reads gave data, %d random names listed\n", did[0], did[1]);
 }
 
@@ -416,10 +658,12 @@ int main(int argc, char **argv)
     h6_dosdir_memory((uintptr_t)ram, RAM_TOP);
 
     board();
+    writing();
     for (int exfat = 0; exfat < 2; exfat++) {
         scripted(exfat);
-        random_packets(exfat, rounds);
+        random_packets(exfat, rounds, 0);
     }
+    random_packets(0, rounds / 4, 1);
     printf("%d checks, %d failed; %d random packets\n", checks, failures, rounds * 2);
     free(image);
     free(pristine);

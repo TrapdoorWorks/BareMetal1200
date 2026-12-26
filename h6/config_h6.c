@@ -248,16 +248,17 @@ static int key_is(const line_t *line, const char *key)
 
 /* ---- a configuration ---- */
 
-enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, KEYS };
+enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, KEYS };
 
 static const char *const keys[KEYS] = {
-    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound"
+    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot"
 };
 
 void h6_config_defaults(h6_config_t *c)
 {
     c->kickstart[0] = c->harddrive[0] = c->harddrive1[0] = c->df0[0] = c->df1[0] = c->df2[0] = c->df3[0] = c->shared[0] = 0;
     c->floppydrives = 2;
+    c->sharedboot = -128;
     c->ntsc = 0;
     c->graphicscard = 1;
     c->fastmem = 8;
@@ -347,6 +348,16 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
         else
             return fail_line(err, errlen, line, key == FLOPPYCLICK ? "floppyclick" : "hardsound",
                              " must be a volume from 0 to 100", "");
+        return 0;
+    }
+    case SHAREDBOOT: {
+        int below = value[0] == '-';
+        if (equal(value, "no"))
+            c->sharedboot = -128;
+        else if (number(value + below, &n) && n <= 127)
+            c->sharedboot = (int8_t)(below ? -(int)n : (int)n);
+        else
+            return fail_line(err, errlen, line, "sharedboot must be no, or a priority from -127 to 127", "", "");
         return 0;
     }
     case FASTMEM:

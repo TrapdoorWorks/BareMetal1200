@@ -2,13 +2,14 @@
 ;
 ; The diagnostic area of the directory drive's board (h6/dosdir_h6.c): the DOS device SH0: and its handler. Kickstart
 ; copies the area to memory while it sets the boards up and calls the DiagPoint there, which makes the device node and
-; adds it as a boot node that cannot be booted from but has its handler started. So all of this runs from a copy,
+; adds it as a boot node that has its handler started and can be booted from if the board says so. So all of this runs from a copy,
 ; wherever that lands: everything is relative to the PC.
 ;
 ; The handler decides nothing. It puts each packet in a request block and writes the block's address to a register of
 ; the board; the host answers the packet, and says with flags what the handler has to do about memory.
 
 REG_REQUEST     equ     $4000
+REG_BOOT        equ     $4004           ; a byte: the boot priority, -128 for none
 
 ; the request block, as in h6/dosdir_h6.c
 RQ_PACKET       equ     0
@@ -28,6 +29,7 @@ VOLUME_SIZE     equ     52
 MEMF            equ     $10001          ; MEMF_PUBLIC|MEMF_CLEAR
 
 ; exec
+FindResident    equ     -96
 FindTask        equ     -294
 AllocMem        equ     -198
 FreeMem         equ     -210
@@ -48,7 +50,7 @@ diag:
         dc.b    $90,0                   ; DAC_WORDWIDE | DAC_CONFIGTIME
         dc.w    end-diag
         dc.w    diagpoint-diag
-        dc.w    bootpoint-diag          ; nothing to boot from, but without one the area is not copied
+        dc.w    bootpoint-diag          ; strap calls it to boot; without one the area is not copied
         dc.w    name-diag
         dc.w    0,0
 
@@ -59,6 +61,11 @@ diagpoint:
         blo.s   .no
         lea     board(pc),a1
         move.l  a0,(a1)
+        move.b  REG_BOOT(a0),d2         ; d2: the boot priority
+        ext.w   d2
+        ext.l   d2
+        lea     bootpri(pc),a1
+        move.l  d2,(a1)
         lea     parameters(pc),a0
         lea     devicename(pc),a1
         move.l  a1,(a0)
@@ -79,7 +86,7 @@ diagpoint:
         move.l  d1,32(a0)               ; dn_SegList
         moveq   #-1,d1
         move.l  d1,36(a0)               ; dn_GlobalVec: no BCPL
-        moveq   #-128,d0                ; never booted from
+        move.l  d2,d0
         moveq   #1,d1                   ; ADNF_STARTPROC
         move.l  a3,a1
         jsr     AddBootNode(a6)
@@ -93,7 +100,16 @@ diagpoint:
         movem.l (sp)+,d2-d7/a2-a6
         rts
 
+; strap has chosen to boot from the node: start DOS, which makes it SYS:
 bootpoint:
+        lea     dosname(pc),a1
+        jsr     FindResident(a6)
+        tst.l   d0
+        beq.s   .none
+        move.l  d0,a0
+        move.l  22(a0),a0               ; rt_Init
+        jsr     (a0)
+.none:
         moveq   #0,d0
         rts
 
@@ -104,7 +120,9 @@ board:
 parameters:
         dc.l    0,0,0,0
         dc.l    16                      ; de_TableSize
-        dc.l    128,0,1,1,1,2,0,0,0,0,1,0,$7fffffff,$fffffffe,-128,$444f5300
+        dc.l    128,0,1,1,1,2,0,0,0,0,1,0,$7fffffff,$fffffffe
+bootpri:
+        dc.l    -128,$444f5300          ; de_BootPri (patched), de_DosType
 
 ; a segment list of one: the size, the next one, the code
         cnop    0,4

@@ -27,6 +27,7 @@
 #include "setup_h6.h"
 #include "share_h6.h"
 #include "dosdir_h6.h"
+#include "store_h6.h"
 #include "bsd_h6.h"
 
 /* The screen: set up by the boot loader, and passed by Emu68 to the program it runs. Zero without a picture. */
@@ -569,6 +570,33 @@ static void setup_apply(void)
 }
 
 /* the settings that are not files */
+static int store_raw(uint32_t lba, uint32_t count, void *data, int write)
+{
+    return usb_h6_disk(lba, count, data, write);
+}
+
+/* a configuration's path, below baremetal/ and in UTF-8, to h6_dosdir_keep(), which wants it as the stick has it */
+static void keep_file(const char *path)
+{
+    static char full[H6_CONFIG_PATH_MAX + 16];
+    int n = 0;
+
+    if (!path[0])
+        return;
+    for (const char *p = "baremetal/"; *p; p++)
+        full[n++] = *p;
+    for (const uint8_t *p = (const uint8_t *)path; *p; p++) {
+        if (*p < 0x80)
+            full[n++] = (char)*p;
+        else {
+            full[n++] = (char)((p[0] & 3) << 6 | (p[1] & 0x3f));
+            p++;
+        }
+    }
+    full[n] = 0;
+    h6_dosdir_keep(full);
+}
+
 static void setup_devices(void)
 {
     const h6_config_t *config = h6_setup();
@@ -596,6 +624,13 @@ static void setup_devices(void)
         folder[n] = 0;
     }
     h6_dosdir_folder(folder);
+    h6_dosdir_boot(folder[0] && config->sharedboot != -128, config->sharedboot);
+    /* the images the Amiga has as drives are not to be changed through the folder */
+    h6_dosdir_keep(0);
+    if (h6_setup_active()) {
+        keep_file(config->harddrive);
+        keep_file(config->harddrive1);
+    }
 }
 
 /* from the reset, with the chips held: the configuration chosen in the popup, as if the machine had been switched on */
@@ -658,8 +693,10 @@ int h6_rom_install(const void *image, uint32_t size)
     if (h6_setup_waiting())
         h6_machine_stop();
     setup_devices();
-    if (usb_h6_disk_sectors())
+    if (usb_h6_disk_sectors()) {
+        h6_dosdir_store(h6_store(store_raw, usb_h6_disk_flush, 0));
         h6_dosdir_init(h6_setup_raw);
+    }
     h6_bsd_reset();                 /* and whether there is a network */
     boards_list();
 

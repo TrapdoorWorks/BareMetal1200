@@ -92,7 +92,7 @@ static int same(const h6_config_t *a, const h6_config_t *b)
     return equal(a->kickstart, b->kickstart) && equal(a->harddrive, b->harddrive) && equal(a->harddrive1, b->harddrive1) && equal(a->df0, b->df0) &&
            equal(a->df1, b->df1) && equal(a->df2, b->df2) && equal(a->df3, b->df3) &&
            a->floppydrives == b->floppydrives && a->ntsc == b->ntsc && equal(a->shared, b->shared) && a->graphicscard == b->graphicscard &&
-           a->fastmem == b->fastmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1;
+           a->sharedboot == b->sharedboot && a->fastmem == b->fastmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1;
 }
 
 static const char *port(uint8_t p)
@@ -123,6 +123,21 @@ int h6_config_format(const h6_config_t *c, char *text, uint32_t room)
     add_number(&t, "floppydrives", c->floppydrives);
     add_line(&t, "video", c->ntsc ? "ntsc" : "pal");
     add_line(&t, "shared", c->shared);
+    if (c->sharedboot != -128) {                /* said only when it can be booted */
+        char value[5];
+        int v = c->sharedboot, k = 0;
+        if (v < 0) {
+            value[k++] = '-';
+            v = -v;
+        }
+        if (v >= 100)
+            value[k++] = '1';
+        if (v >= 10)
+            value[k++] = (char)('0' + v / 10 % 10);
+        value[k++] = (char)('0' + v % 10);
+        value[k] = 0;
+        add_line(&t, "sharedboot", value);
+    }
     add_line(&t, "graphicscard", c->graphicscard ? "on" : "off");
     add_number(&t, "fastmem", c->fastmem);
     add_number(&t, "stereo", c->stereo);

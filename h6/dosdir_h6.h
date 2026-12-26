@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * The folder baremetal/shared on the USB stick as the read-only AmigaDOS volume "Shared": see dosdir_h6.c
+ * The folder baremetal/shared on the USB stick as the AmigaDOS volume "Shared": see dosdir_h6.c
  */
 #ifndef DOSDIR_H6_H
 #define DOSDIR_H6_H
@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "share_h6.h"
+#include "store_h6.h"
 
 extern const uint8_t h6_dosdir_nibbles[0x30];   /* what the board says at autoconfig */
 
@@ -19,6 +20,24 @@ extern const uint8_t h6_dosdir_nibbles[0x30];   /* what the board says at autoco
 int h6_dosdir_init(share_raw_t raw);
 /* another folder than baremetal/shared (a path from the stick's root, "" for none), from the next init or reset */
 void h6_dosdir_folder(const char *path);
+/*
+ * What writes the stick (kept, not copied; 0: none, and the volume is read-only, as at the start). Call before the
+ * Amiga runs, or with whatever h6_dosdir_write() needs held
+ */
+void h6_dosdir_store(const h6_store_t *store);
+/*
+ * Can the Amiga boot from the volume, and with what priority (-127..127; DF0 has 5, a hard drive partition usually 0).
+ * Read when the Amiga sets the boards up: call before that, at the start and after a reset. Not bootable at the start
+ */
+void h6_dosdir_boot(int bootable, int priority);
+/*
+ * A file the Amiga must not change, because something else writes its sectors (a hard drive or disk image in use): the
+ * path from the stick's root. Neither it nor a folder it is in can then be written, deleted or renamed. 0 forgets all.
+ * 1, or 0 if there is no room for it, and then nothing on the volume can be changed until h6_dosdir_keep(0)
+ */
+int h6_dosdir_keep(const char *path);
+/* someone else has written the stick (call share_open first, or let this do it): forget what was read from it */
+void h6_dosdir_changed(void);
 /* the Amiga was reset: every lock and file is gone, the board is not placed; looks for the folder again */
 void h6_dosdir_reset(void);
 int h6_dosdir_present(void);
