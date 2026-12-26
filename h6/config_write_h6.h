@@ -27,4 +27,7 @@ int h6_config_format(const h6_config_t *config, char *text, uint32_t room);
  */
 int h6_config_format_default(const char *name, char *text, uint32_t room);
 
+/* whether two configurations hold the same settings */
+int h6_config_same(const h6_config_t *a, const h6_config_t *b);
+
 #endif

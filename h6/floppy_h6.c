@@ -91,6 +91,7 @@ static char note_line[H6_CONFIG_ERR_MAX];
 static volatile int want_hf_name;
 static volatile int want_hf_scan;
 static void hf_enter(int to);           /* to the Hard files page (0) or the Floppies page (3) */
+static void list_configs(const char *mark);     /* the configurations on the stick, mark's kept chosen if still there */
 static volatile int want_pick;           /* 1 to 4: the picker for DF0 to DF3, straight from the running Amiga */
 static volatile int want_swap;           /* the settings' disks go into the running Amiga and are saved */
 static int quick_return;                 /* and then back to the Amiga */
@@ -100,6 +101,7 @@ static int hf_cursor;
 static volatile int want_stop, want_ok, want_use, want_load, want_save, want_default, want_named, want_delete;
 static h6_config_t saved;               /* the chosen configuration as the stick has it */
 static int on_stick;                    /* whether it is there at all */
+static uint32_t stick_sectors;          /* usb_h6_disk_sectors(), to notice when the stick comes or goes while up */
 static char default_name[H6_CONFIG_NAME_MAX + 1];
 static int detail;                      /* the tab of the details that is open */
 static int asking;                      /* 1 while Delete wants a yes */
@@ -644,6 +646,8 @@ static void open_settings(void)
 static void shut_settings(int keep)
 {
     if (!keep) {
+        if (!h6_config_same(&edit, &saved))
+            say_note("Not saved.");
         edit = saved;
         if (running_machine())
             h6_audio_sounds(edit.floppyclick, edit.hardsound);
@@ -1360,6 +1364,7 @@ static void press(uint8_t k, int shift)
         } else if (k == KEY_TAB) {
             page = 2;
             cursor = 0;
+            list_configs(edit_name);        /* the stick may have changed since this page was last up */
             want_draw = 1;
         } else if (k == KEY_LEFT || k == KEY_RIGHT) {
             want_zone = k == KEY_LEFT ? -1 : 1;
@@ -2772,8 +2777,11 @@ static void click(void)
         case PAGE:
             if ((s->which == 0 || s->which == 3) && s->which != page)
                 hf_enter(s->which);
-            else
+            else {
+                if (s->which == 2 && page != 2)
+                    list_configs(edit_name);        /* the stick may have changed since this page was last up */
                 page = s->which;
+            }
             break;
         case CLOSE:
             want_close = 1;
@@ -2906,11 +2914,25 @@ static int menu_poll(volatile uint32_t *tv)
             want_swap = 0;
             drop = -1;
             up = 1;
+            stick_sectors = usb_h6_disk_sectors();
             want_draw = 1;
         }
     }
     if (!up)
         return 0;
+    /* the stick came or went (or was swapped) while a list was already up: rescan it, if nothing else is in the
+       middle of using it */
+    uint32_t sectors = usb_h6_disk_sectors();
+    if (sectors != stick_sectors) {
+        stick_sectors = sectors;
+        if (!naming && !asking && !settings && drop < 0 && !job_on) {
+            if (page == 0 || page == 3)
+                hf_enter(page);
+            else if (page == 2)
+                list_configs(edit_name);
+            want_draw = 1;
+        }
+    }
     if (clicked) {
         clicked = 0;
         click();

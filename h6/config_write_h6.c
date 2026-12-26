@@ -96,6 +96,11 @@ static int same(const h6_config_t *a, const h6_config_t *b)
            a->cpuspeed == b->cpuspeed;
 }
 
+int h6_config_same(const h6_config_t *a, const h6_config_t *b)
+{
+    return same(a, b);
+}
+
 static const char *port(uint8_t p)
 {
     return p == H6_PORT_MOUSE ? "mouse" : p == H6_PORT_JOYSTICK ? "joystick" : "none";
