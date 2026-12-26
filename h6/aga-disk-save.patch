@@ -1,0 +1,82 @@
+diff --git a/machine/core/include/aga/chipset.h b/machine/core/include/aga/chipset.h
+index 51306f5..9ef3f49 100644
+--- a/machine/core/include/aga/chipset.h
++++ b/machine/core/include/aga/chipset.h
+@@ -229,6 +229,12 @@ void     aga_disk_eject(aga_t *a, int drive);
+ int      aga_disk_inserted(const aga_t *a, int drive);
+ int      aga_disk_active(const aga_t *a);
+ const uint8_t *aga_disk_image(const aga_t *a, int drive, uint32_t *size, int *dirty);
++/* saving what was written: see h6/adf_h6.c */
++int      aga_disk_motor(const aga_t *a, int drive);     /* an inserted drive's motor runs */
++int      aga_disk_writing(const aga_t *a);              /* a disk DMA write is under way */
++uint32_t aga_disk_writes(const aga_t *a, int drive);    /* counts the writes to the image */
++void     aga_disk_clean(aga_t *a, int drive);           /* the image has been saved: swap allows it */
++void     aga_disk_protect(aga_t *a, int drive);         /* write protected from now on */
+ /* drive control lines: mirror CIA-B PRB writes; substitute CIA-A PRA bits 2-5 when it returns 1 */
+ void     aga_disk_cia_prb(aga_t *a, uint8_t prb);
+ int      aga_disk_cia_pra(aga_t *a, uint8_t *bits);
+diff --git a/machine/core/src/disk.c b/machine/core/src/disk.c
+index cbd3efc..e6a9994 100644
+--- a/machine/core/src/disk.c
++++ b/machine/core/src/disk.c
+@@ -138,6 +138,7 @@ static void decode_track(disk_drive_t *dr)
+         dr->mfm_valid = 0;
+         return;
+     }
++    if (dr->wprot) return;                           /* nothing reached the disk */
+     for (int p = 0; p < n; p++) {
+         /* zaglavlje slijedi nakon posljednje sync riječi niza (sync niz obično
+            ima dvije riječi, ali staza zapisana nakon WORDSYNC čitanja može
+@@ -160,7 +161,7 @@ static void decode_track(disk_drive_t *dr)
+         found++;
+         p += 540;
+     }
+-    if (found) dr->dirty = 1;
++    if (found) { dr->dirty = 1; dr->writes++; }
+ }
+ 
+ /* ---- API pogona (glue) ----------------------------------------------------- */
+@@ -274,6 +275,31 @@ const uint8_t *aga_disk_image(const aga_t *a, int drive, uint32_t *size, int *di
+     return dr->image;
+ }
+ 
++int aga_disk_motor(const aga_t *a, int drive)
++{
++    return aga_disk_inserted(a, drive) && a->dsk->drv[drive].motor;
++}
++
++int aga_disk_writing(const aga_t *a)
++{
++    return a->dsk && a->dsk->dma_active && a->dsk->dma_write;
++}
++
++uint32_t aga_disk_writes(const aga_t *a, int drive)
++{
++    return aga_disk_inserted(a, drive) ? a->dsk->drv[drive].writes : 0;
++}
++
++void aga_disk_clean(aga_t *a, int drive)
++{
++    if (aga_disk_inserted(a, drive)) a->dsk->drv[drive].dirty = 0;
++}
++
++void aga_disk_protect(aga_t *a, int drive)
++{
++    if (aga_disk_inserted(a, drive)) a->dsk->drv[drive].wprot = 1;
++}
++
+ uint8_t aga_disk_cia_prb_mask(const aga_t *a)
+ {
+     uint8_t m = 0;
+diff --git a/machine/core/src/internal.h b/machine/core/src/internal.h
+index 98829e0..ba234e9 100644
+--- a/machine/core/src/internal.h
++++ b/machine/core/src/internal.h
+@@ -144,6 +144,7 @@ typedef struct disk_drive {
+     uint8_t  *image;                  /* ADF slika (kopija) */
+     uint32_t  size;
+     int       inserted, wprot, dirty;
++    uint32_t  writes;                 /* tracks decoded back into the image */
+     int       sectors;                /* 11 (DD) ili 22 (HD) po stazi */
+     int       cyl, side, motor, changed;
+     uint32_t  id_shift;

@@ -1,0 +1,185 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Two drives on h6/ide_h6.c, on a PC, with nothing but memory: Device 0 and Device 1 answer for themselves, hold their
+ * own contents and state, and one alone works too.   usage: two
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ide_h6.h"
+
+#define REG(n)  (0xda2002u + 4 * (n))
+#define DATA    0xda2000u
+#define CTRL    0xda3018u
+
+static const uint32_t size[2] = { 8192, 4096 };
+static uint8_t store[2][8192 * 512];
+
+static void check_at(int ok, int line)
+{
+    if (!ok) {
+        printf("FAILED at line %d\n", line);
+        exit(1);
+    }
+}
+#define check(x) check_at(!!(x), __LINE__)
+
+static int rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write)
+{
+    check(unit == 0 || unit == 1);
+    check(lba < size[unit] && count <= size[unit] - lba);
+    if (write)
+        memcpy(store[unit] + lba * 512, data, count * 512);
+    else
+        memcpy(data, store[unit] + lba * 512, count * 512);
+    return 0;
+}
+
+static uint8_t status(void) { return h6_ide_read(REG(7), 1); }
+static void select_unit(int u) { h6_ide_write(REG(6), 0xe0 | u << 4, 1); }
+
+static void command(int u, uint32_t lba, int count, int c)
+{
+    h6_ide_write(REG(2), count, 1);
+    h6_ide_write(REG(3), lba & 0xff, 1);
+    h6_ide_write(REG(4), lba >> 8 & 0xff, 1);
+    h6_ide_write(REG(5), lba >> 16 & 0xff, 1);
+    h6_ide_write(REG(6), 0xe0 | u << 4, 1);
+    h6_ide_write(REG(7), c, 1);
+}
+
+static void sector_in(uint16_t *w)
+{
+    for (int i = 0; i < 256; i++) {
+        uint16_t v = h6_ide_read(DATA, 2);
+        w[i] = (uint16_t)(v >> 8 | v << 8);     /* IDENTIFY's words are low byte first */
+    }
+}
+
+static void ack(void)
+{
+    status();
+    h6_ide_write(0xda9000, 0x7c, 1);
+}
+
+static uint32_t identify(int u)
+{
+    uint16_t w[256];
+    command(u, 0, 1, 0xec);
+    check(h6_ide_irq() && h6_ide_read(0xda8000, 1) == 0x80 && status() == 0x58);
+    sector_in(w);
+    ack();
+    check(status() == 0x50);
+    check((w[19] >> 8 | (w[19] & 0xff) << 8) && w[1] == size[u] / 1008);
+    return w[60] | (uint32_t)w[61] << 16;
+}
+
+static void write_one(int u, uint32_t lba, int seed)
+{
+    command(u, lba, 1, 0x30);
+    check(status() == 0x58);
+    for (int i = 0; i < 256; i++)
+        h6_ide_write(DATA, (uint16_t)(seed + i), 2);
+    check(h6_ide_irq() && status() == 0x50);
+    ack();
+}
+
+static void read_one(int u, uint32_t lba, int seed)
+{
+    command(u, lba, 1, 0x20);
+    check(status() == 0x58);
+    for (int i = 0; i < 256; i++)
+        check(h6_ide_read(DATA, 2) == (uint16_t)(seed + i));
+    ack();
+}
+
+int main(void)
+{
+    h6_ide_detach();
+    check(!h6_ide_address(0xda201e) && !h6_ide_irq());
+    h6_ide_attach_disk(0, size[0], rw);
+    h6_ide_attach_disk(1, size[1], rw);
+    h6_ide_write(0xdaa000, 0x80, 1);
+
+    check(identify(0) == size[0] && identify(1) == size[1]);
+    write_one(0, 100, 0x1000);
+    write_one(1, 100, 0x2000);
+    read_one(0, 100, 0x1000);
+    read_one(1, 100, 0x2000);
+    check(store[0][100 * 512] == 0x10 && store[1][100 * 512] == 0x20);
+
+    /* each drive's own limit */
+    command(1, 5000, 1, 0x20);
+    check((status() & 1) && h6_ide_read(REG(1), 1) == 0x10);
+    select_unit(0);
+    check(status() == 0x50);                    /* the other's error is not this one's */
+    ack();
+    read_one(0, 100, 0x1000);
+
+    /* a pending interrupt is the drive's that raised it */
+    command(1, 0, 1, 0xe7);
+    select_unit(0);
+    check(h6_ide_read(0xda8000, 1) == 0);
+    select_unit(1);
+    check(h6_ide_read(0xda8000, 1) == 0x80);
+    ack();
+
+    /* set multiple and the translation are each drive's own */
+    command(0, 0, 4, 0xc6);
+    ack();
+    command(1, 0, 2, 0xc4);
+    check(status() & 1);                        /* Device 1 was never told */
+    command(1, 0, 4, 0x91);                     /* 1 head, 4 sectors */
+    ack();
+    command(0, 0, 4, 0xc4);
+    check(status() == 0x58);
+    for (int i = 0; i < 1024; i++)
+        h6_ide_read(DATA, 2);
+    ack();
+    uint16_t w[256];
+    command(0, 0, 1, 0xec);
+    sector_in(w);
+    ack();
+    check(w[55] == 16 && w[56] == 63);
+    command(1, 0, 1, 0xec);
+    sector_in(w);
+    ack();
+    check(w[55] == 1 && w[56] == 4);
+
+    /* soft reset and diagnostic reach both, and leave Device 0 selected */
+    command(1, 9999, 1, 0x20);
+    h6_ide_write(CTRL, 4, 1);
+    h6_ide_write(CTRL, 0, 1);
+    ack();
+    check(h6_ide_read(REG(6), 1) == 0 && status() == 0x50 && h6_ide_read(REG(1), 1) == 1);
+    select_unit(1);
+    check(status() == 0x50 && h6_ide_read(REG(1), 1) == 1);
+    command(1, 0, 1, 0x90);
+    check(h6_ide_read(REG(6), 1) == 0 && h6_ide_irq() && h6_ide_read(0xda8000, 1) == 0x80);
+    ack();
+
+    /* Device 0 alone: Device 1 is silent */
+    h6_ide_detach();
+    h6_ide_attach_disk(0, size[0], rw);
+    h6_ide_write(0xdaa000, 0x80, 1);
+    select_unit(1);
+    check(status() == 0 && h6_ide_read(CTRL, 1) == 0);
+    command(1, 0, 1, 0xec);
+    check(!h6_ide_irq() && status() == 0 && h6_ide_read(DATA, 2) == 0xffff);
+    check(identify(0) == size[0]);
+
+    /* Device 1 alone */
+    h6_ide_detach();
+    h6_ide_attach_disk(1, size[1], rw);
+    h6_ide_write(0xdaa000, 0x80, 1);
+    check(h6_ide_address(0xda201e));
+    select_unit(0);
+    check(status() == 0);
+    check(identify(1) == size[1]);
+    read_one(1, 100, 0x2000);
+
+    printf("passed\n");
+    return 0;
+}

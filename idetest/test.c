@@ -94,7 +94,7 @@ int main(int argc, char **argv)
     static uint8_t got[256 * 512], put[256 * 512];
 
     check(!h6_ide_address(0xda201e), "a port without a drive");
-    check(h6_ide_attach(vhd, vhd_size, ROOM) == 0, "attach");
+    check(h6_ide_attach(0, vhd, vhd_size, ROOM) == 0, "attach");
     check(h6_ide_address(0xda201e) && h6_ide_address(0xde1000), "addresses");
 
     h6_ide_write(0xde1000, 0, 1);

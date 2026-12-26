@@ -1,8 +1,8 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * The hard drive as a file on a USB stick: baremetal/drive.hdf, or baremetal/drive.vhd of the fixed kind, on exFAT or
- * FAT32. The file system is only read, once, to find where the file's sectors are. After that reads and writes go to
+ * The hard drives as files on a USB stick: baremetal/drive.hdf, baremetal/drive.vhd of the fixed kind, or files a
+ * configuration names, on exFAT or FAT32. Up to two, one a unit. The file system is only read, once, to find where the file's sectors are. After that reads and writes go to
  * those sectors and nowhere else: the file never grows, moves or changes its name, so nothing of the file system has to
  * be written, and a mistake cannot reach other files. Nothing here touches the H6, so the file also builds on a PC.
  */
@@ -18,13 +18,17 @@
 
 static stick_raw_t stick;
 
-static struct {
+struct extent {
     uint32_t in_file, on_stick, count;
-} extent[EXTENTS];
-static int extents;
-static uint32_t file_sectors;
+};
+static struct unit {
+    struct extent extent[EXTENTS];
+    int extents;
+    uint32_t sectors;                   /* 0: holds no file */
+} units[H6_STICK_DRIVES];
 
 static struct {
+    int unit;                           /* whose sectors these are */
     uint32_t first, count, used;
     uint8_t data[WINDOW * SECTOR];
 } window[WINDOWS];
@@ -278,11 +282,12 @@ static int look(const struct found *dir, const char *want, struct found *out)
 }
 
 /* where the file's sectors are */
-static int map(const struct found *f, uint32_t sectors)
+static int map(struct unit *u, const struct found *f, uint32_t sectors)
 {
+    struct extent *extent = u->extent;
     uint32_t c = f->cluster, done = 0;
 
-    extents = 0;
+    int extents = 0;
     if (f->contiguous && (c < 2 || (uint64_t)(c - 2) + (sectors + (uint64_t)fs.cluster - 1) / fs.cluster > fs.clusters))
         return 0;
     while (done < sectors) {
@@ -317,13 +322,15 @@ static int map(const struct found *f, uint32_t sectors)
             (le(fat_sector + 4 * (c % (SECTOR / 4)), 4) & 0x0fffffff) < 0x0ffffff8)
             return 0;
     }
+    u->extents = extents;
     return 1;
 }
 
 /* the piece that holds this sector of the file */
-static int piece(uint32_t lba)
+static int piece(const struct unit *u, uint32_t lba)
 {
-    int low = 0, high = extents - 1;
+    const struct extent *extent = u->extent;
+    int low = 0, high = u->extents - 1;
 
     while (low < high) {
         int middle = (low + high + 1) / 2;
@@ -340,18 +347,112 @@ static int fixed_vhd_footer(const uint8_t *p)
     return same(p, "conectix") && p[60] == 0 && p[61] == 0 && p[62] == 0 && p[63] == 2;
 }
 
+/* does either file lie on sectors of the other: the same file named twice, or a damaged file system */
+static int shares(const struct unit *a, const struct unit *b)
+{
+    for (int i = 0; i < a->extents; i++)
+        for (int j = 0; j < b->extents; j++)
+            if (a->extent[i].on_stick < b->extent[j].on_stick + b->extent[j].count &&
+                b->extent[j].on_stick < a->extent[i].on_stick + a->extent[i].count)
+                return 1;
+    return 0;
+}
+
+/* sector lba of a unit's file as it is on the stick now, past the cache: 0, or -1 */
+static int file_sector(const struct unit *u, uint32_t lba, uint8_t *to)
+{
+    int p = piece(u, lba);
+    return stick(u->extent[p].on_stick + (lba - u->extent[p].in_file), 1, to, 0);
+}
+
+/* nothing but zeros where anything with content would have something: a new drive, to be partitioned */
+static int blank(const struct unit *u, uint32_t sectors)
+{
+    uint32_t most = sectors < H6_STICK_BLANK_SECTORS ? sectors : H6_STICK_BLANK_SECTORS;
+
+    if (sectors < H6_STICK_BLANK_LEAST)
+        return 0;
+    /* read into the first window, which holds nothing after this */
+    window[0].count = 0;
+    for (uint32_t lba = 0; lba < most;) {
+        int p = piece(u, lba);
+        uint32_t in = lba - u->extent[p].in_file, n = u->extent[p].count - in;
+        if (n > WINDOW)
+            n = WINDOW;
+        if (n > most - lba)
+            n = most - lba;
+        if (stick(u->extent[p].on_stick + in, n, window[0].data, 0))
+            return 0;
+        for (uint32_t i = 0; i < n * SECTOR; i++)
+            if (window[0].data[i])
+                return 0;
+        lba += n;
+    }
+    return 1;
+}
+
+/* take a file as a unit's drive: its size in sectors, or 0 */
+static uint32_t take(int unit, const struct found *f)
+{
+    struct unit *u = &units[unit];
+    struct found file = *f;
+
+    /* all of it must have been written: beyond that point exFAT counts the content as zeros */
+    if (file.size == 0xffffffff || file.size < 1024 || file.size % SECTOR || file.valid != file.size)
+        return 0;
+    uint32_t sectors = file.size / SECTOR;
+    if (!map(u, &file, sectors) || (units[!unit].sectors && shares(u, &units[!unit])))
+        return 0;
+
+    /* a fixed VHD is the drive and a footer; anything else must be the drive itself, with its rigid disk block, or a
+     * blank one that has none yet */
+    if (file_sector(u, sectors - 1, sector))
+        return 0;
+    if (fixed_vhd_footer(sector))
+        sectors--;
+    else if (same(sector, "conectix"))
+        return 0;                   /* a footer of another kind: a sparse VHD's sectors are not the drive's */
+    if (file_sector(u, 0, sector) || same(sector, "conectix"))
+        return 0;
+    int rdb = 0;
+    for (uint32_t s = 0; s < 16 && s < sectors; s++)
+        if (!file_sector(u, s, sector))
+            rdb |= same(sector, "RDSK");
+    if (!rdb && !blank(u, sectors))
+        return 0;
+    u->sectors = sectors;
+    return sectors;
+}
+
+static void forget(int unit)
+{
+    units[unit].sectors = 0;
+    units[unit].extents = 0;
+    for (int i = 0; i < WINDOWS; i++)
+        if (window[i].unit == unit)
+            window[i].count = 0;
+}
+
+void h6_stick_close(void)
+{
+    for (int i = 0; i < H6_STICK_DRIVES; i++)
+        forget(i);
+}
+
+static int start(int unit, stick_raw_t raw)
+{
+    stick = raw;
+    forget(unit);
+    fat_at = 0;
+    return find_volume();
+}
+
 uint32_t h6_stick_open(stick_raw_t raw)
 {
     static const char *const names[] = { "drive.hdf", "drive.vhd" };
     struct found root = { 0 }, dir, file;
 
-    stick = raw;
-    file_sectors = 0;
-    fat_at = 0;
-    for (int i = 0; i < WINDOWS; i++)
-        window[i].count = 0;
-
-    if (!find_volume())
+    if (!start(0, raw))
         return 0;
     root.cluster = fs.root;
     if (!look(&root, "baremetal", &dir) || !dir.directory)
@@ -360,32 +461,25 @@ uint32_t h6_stick_open(stick_raw_t raw)
     for (int i = 0; i < 2; i++) {
         if (!look(&dir, names[i], &file) || file.directory)
             continue;
-        /* all of it must have been written: beyond that point exFAT counts the content as zeros */
-        if (file.size == 0xffffffff || file.size < 1024 || file.size % SECTOR || file.valid != file.size)
-            continue;
-        uint32_t sectors = file.size / SECTOR;
-        if (!map(&file, sectors))
-            continue;
-
-        /* a fixed VHD is the drive and a footer; anything else must be the drive itself, with its rigid disk block */
-        if (stick(extent[extents - 1].on_stick + extent[extents - 1].count - 1, 1, sector, 0))
-            continue;
-        if (fixed_vhd_footer(sector))
-            sectors--;
-        else if (same(sector, "conectix"))
-            continue;                   /* a footer of another kind: a sparse VHD's sectors are not the drive's */
-        if (stick(extent[0].on_stick, 1, sector, 0) || same(sector, "conectix"))
-            continue;
-        int rdb = 0;
-        for (uint32_t s = 0; s < 16 && s < extent[0].count; s++)
-            if (!stick(extent[0].on_stick + s, 1, sector, 0))
-                rdb |= same(sector, "RDSK");
-        if (!rdb)
-            continue;
-        file_sectors = sectors;
-        return sectors;
+        uint32_t sectors = take(0, &file);
+        if (sectors)
+            return sectors;
     }
     return 0;
+}
+
+uint32_t h6_stick_open_entry(int unit, stick_raw_t raw, const share_entry_t *entry)
+{
+    struct found file = { 0 };
+
+    if (unit < 0 || unit >= H6_STICK_DRIVES || !start(unit, raw) || entry->directory)
+        return 0;
+    file.cluster = entry->cluster;
+    file.contiguous = entry->contiguous;
+    /* a size of 4 GB or more is refused by take() */
+    file.size = entry->size >= 0xffffffff ? 0xffffffff : (uint32_t)entry->size;
+    file.valid = entry->valid >= 0xffffffff ? 0xffffffff : (uint32_t)entry->valid;
+    return take(unit, &file);
 }
 
 static void copy(uint8_t *to, const uint8_t *from, uint32_t n)
@@ -394,12 +488,13 @@ static void copy(uint8_t *to, const uint8_t *from, uint32_t n)
         *to++ = *from++;
 }
 
-static int read_sector(uint32_t lba, uint8_t *to)
+static int read_sector(int unit, uint32_t lba, uint8_t *to)
 {
+    const struct extent *extent = units[unit].extent;
     int oldest = 0;
 
     for (int i = 0; i < WINDOWS; i++) {
-        if (lba - window[i].first < window[i].count) {
+        if (window[i].unit == unit && lba - window[i].first < window[i].count) {
             window[i].used = ++ticks;
             copy(to, window[i].data + (lba - window[i].first) * SECTOR, SECTOR);
             return 0;
@@ -408,13 +503,14 @@ static int read_sector(uint32_t lba, uint8_t *to)
             oldest = i;
     }
 
-    int p = piece(lba);
+    int p = piece(&units[unit], lba);
     uint32_t in = lba - extent[p].in_file, n = extent[p].count - in;
     if (n > WINDOW)
         n = WINDOW;
     window[oldest].count = 0;
     if (stick(extent[p].on_stick + in, n, window[oldest].data, 0))
         return -1;
+    window[oldest].unit = unit;
     window[oldest].first = lba;
     window[oldest].count = n;
     window[oldest].used = ++ticks;
@@ -422,20 +518,21 @@ static int read_sector(uint32_t lba, uint8_t *to)
     return 0;
 }
 
-int h6_stick_rw(uint32_t lba, uint32_t count, uint8_t *data, int write)
+int h6_stick_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write)
 {
-    if (lba >= file_sectors || count > file_sectors - lba)
+    if (unit < 0 || unit >= H6_STICK_DRIVES || lba >= units[unit].sectors || count > units[unit].sectors - lba)
         return -1;
+    const struct extent *extent = units[unit].extent;
 
     if (!write) {
         for (uint32_t i = 0; i < count; i++)
-            if (read_sector(lba + i, data + i * SECTOR))
+            if (read_sector(unit, lba + i, data + i * SECTOR))
                 return -1;
         return 0;
     }
 
     while (count) {
-        int p = piece(lba);
+        int p = piece(&units[unit], lba);
         uint32_t in = lba - extent[p].in_file, n = extent[p].count - in;
         if (n > count)
             n = count;
@@ -443,7 +540,7 @@ int h6_stick_rw(uint32_t lba, uint32_t count, uint8_t *data, int write)
         /* what is held of these sectors is brought up to date, or dropped if it is not known what the stick has */
         for (int w = 0; w < WINDOWS; w++)
             for (uint32_t i = 0; i < n; i++)
-                if (lba + i - window[w].first < window[w].count) {
+                if (window[w].unit == unit && lba + i - window[w].first < window[w].count) {
                     if (failed)
                         window[w].count = 0;
                     else

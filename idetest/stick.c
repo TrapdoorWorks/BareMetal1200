@@ -66,7 +66,7 @@ int main(int argc, char **argv)
     check(sectors == drive_size / 512 - 1, "the drive was not found, or has the wrong size");
     for (uint32_t lba = 0; lba < sectors; lba += 16) {
         int n = sectors - lba < 16 ? sectors - lba : 16;
-        check(!h6_stick_rw(lba, n, data, 0) && !memcmp(data, drive + lba * 512ULL, n * 512), "the content differs");
+        check(!h6_stick_rw(0, lba, n, data, 0) && !memcmp(data, drive + lba * 512ULL, n * 512), "the content differs");
     }
 
     uint32_t at[] = { 0, 1000, sectors / 2 + 7, sectors - 256, 1020 };
@@ -74,15 +74,15 @@ int main(int argc, char **argv)
         uint32_t skip = at[t] ? 0 : 64;             /* leave the rigid disk block alone */
         for (uint32_t i = 0; i < sizeof data; i++)
             data[i] = i * 7 + t * 13 + (i >> 9);
-        check(!h6_stick_rw(at[t] + skip, 256, data, 1), "write");
+        check(!h6_stick_rw(0, at[t] + skip, 256, data, 1), "write");
         memcpy(drive + (at[t] + skip) * 512ULL, data, sizeof data);
     }
     for (uint32_t lba = 0; lba < sectors; lba += 16) {
         int n = sectors - lba < 16 ? sectors - lba : 16;
-        check(!h6_stick_rw(lba, n, data, 0) && !memcmp(data, drive + lba * 512ULL, n * 512), "after writing");
+        check(!h6_stick_rw(0, lba, n, data, 0) && !memcmp(data, drive + lba * 512ULL, n * 512), "after writing");
     }
-    check(h6_stick_rw(sectors - 1, 2, data, 1) == -1, "a write past the end was taken");
-    check(h6_stick_rw(sectors, 1, data, 0) == -1, "a read past the end was taken");
+    check(h6_stick_rw(0, sectors - 1, 2, data, 1) == -1, "a write past the end was taken");
+    check(h6_stick_rw(0, sectors, 1, data, 0) == -1, "a read past the end was taken");
 
     save(argv[3], image, image_size);
     save(argv[4], drive, drive_size);

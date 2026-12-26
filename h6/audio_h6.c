@@ -183,6 +183,109 @@ void h6_audio_init(uintptr_t memory)
     kprintf("[H6] sound over HDMI\n");
 }
 
+static int stereo = 100;
+
+/* drive sounds, mixed into what the Amiga plays: a knock for each step of a floppy head, a short tick for the disk */
+#define KNOCK   288                         /* samples: 6 ms */
+#define SNAP    40                          /* of noise at its start */
+#define PITCH   2360                        /* of the ring after it, 1.1 kHz: 2 pi f / RATE in 1/16384 */
+#define APART   1440                        /* from one knock to the next, 30 ms: steps may come far faster */
+#define TICK    240                         /* 5 ms */
+#define BACKLOG 14                          /* clicks still owed at most: about a quarter of a second */
+static int floppy_sound, disk_sound;
+static volatile uint32_t steps, ticks;      /* counted by whoever moves, heard by the chips' loop */
+static volatile uint64_t heard_at[H6_HEARD];    /* for the Machine page */
+
+static uint64_t now_counter(uint64_t *hz)
+{
+    uint64_t now;
+
+    asm volatile("mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(now), "=r"(*hz));
+    return now;
+}
+
+static void mark(int what)
+{
+    uint64_t hz;
+
+    heard_at[what] = now_counter(&hz);
+}
+
+int h6_audio_ago(int what)
+{
+    uint64_t hz, now = now_counter(&hz);
+
+    return heard_at[what] ? (int)((now - heard_at[what]) / hz) : -1;
+}
+
+void h6_audio_sounds(int floppy, int hard)
+{
+    floppy_sound = floppy;
+    disk_sound = hard;
+}
+
+void h6_audio_step(void) { steps++; mark(H6_HEARD_STEP); }
+void h6_audio_disk(void) { ticks++; mark(H6_HEARD_DISK); }
+
+static int drive_noise(void)
+{
+    static uint32_t heard_steps, heard_ticks, noise = 0x1d872b41;
+    static int knock, tick, rest, wait, ring_s, ring_c;
+    int sum = 0;
+
+    if (wait)
+        wait--;
+    if (steps != heard_steps && !wait) {    /* a fast run of steps is a chatter, not a buzz */
+        wait = APART;
+        heard_steps = steps;
+        if (floppy_sound)
+            knock = KNOCK;                  /* floppy_sound and disk_sound are volumes, 0 to 100 */
+        if (floppy_sound) {
+            ring_s = 0;
+            ring_c = floppy_sound * 90;
+        }
+    }
+    if (rest)
+        rest--;
+    if (ticks - heard_ticks > BACKLOG)
+        heard_ticks = ticks - BACKLOG;
+    if (ticks != heard_ticks && !rest) {    /* one at a time, unevenly, as a head seeks about */
+        heard_ticks++;
+        if (disk_sound) {
+            tick = TICK;
+            rest = 500 + noise % 1000;      /* 10 to 31 ms */
+        }
+    }
+    noise ^= noise << 13;
+    noise ^= noise >> 17;
+    noise ^= noise << 5;
+    if (knock) {                            /* a tock: a snap of noise and a short high ring, no low note */
+        ring_s += ring_c * PITCH / 16384;
+        ring_c -= ring_s * PITCH / 16384;
+        ring_s -= ring_s / 48;
+        ring_c -= ring_c / 48;
+        sum += ring_s;
+        if (knock > KNOCK - SNAP) {
+            int level = (knock - (KNOCK - SNAP)) * floppy_sound * 110 / SNAP;
+            sum += (int)(noise % (uint32_t)(2 * level + 1)) - level;
+        }
+        knock--;
+    }
+    if (tick) {
+        int level = tick * disk_sound * 100 / TICK;
+        sum += (int)(noise % (uint32_t)(2 * level + 1)) - level;
+        tick--;
+    }
+    return sum;
+}
+
+static int16_t clip(int v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
+
+void h6_audio_stereo(int separation)
+{
+    stereo = separation;
+}
+
 static void put(uint32_t at, int16_t left, int16_t right)
 {
     at &= FRAMES - 1;
@@ -213,6 +316,7 @@ void h6_audio_poll(aga_t *aga)
         /* 85 ms or more at once: not a position the DMA can have reached. It reads wrong now and then (some three
            times a second, seen on the machine); believing it silenced the whole ring, heard as stutter */
         now = rd & (FRAMES - 1);
+        /* not marked: this one is ignored, and nothing is heard of it */
     }
 
     /* what has been played is silenced, so that a stall is heard as silence and not as the same sound over again */
@@ -220,8 +324,10 @@ void h6_audio_poll(aga_t *aga)
         put(rd, 0, 0);
         rd++;
     }
-    if ((int32_t)(wr - rd) < LEAST)
+    if ((int32_t)(wr - rd) < LEAST) {
         wr = rd + TARGET;
+        mark(H6_HEARD_GAP);                 /* the ring ran dry: a hole in what is heard */
+    }
 
     for (;;) {
         int got = aga_audio_pull(aga, chunk, 256, RATE);
@@ -234,7 +340,13 @@ void h6_audio_poll(aga_t *aga)
                 left = right = chime_sample(chime);
                 chime++;
             }
-            put(wr++, left, right);
+            if (stereo < 100) {
+                int middle = (left + right) / 2;
+                left = (int16_t)(middle + (left - middle) * stereo / 100);
+                right = (int16_t)(middle + (right - middle) * stereo / 100);
+            }
+            int drive = drive_noise();
+            put(wr++, clip(left + drive), clip(right + drive));
         }
         if (got < 256)
             break;

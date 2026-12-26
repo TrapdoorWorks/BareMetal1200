@@ -26,10 +26,13 @@
 #include "screen_h6.h"
 #include "audio_h6.h"
 #include "ide_h6.h"
+#include "dosdir_h6.h"
 #include "rtg_h6.h"
 #include "floppy_h6.h"
 #include "M68k.h"
 #include "support.h"
+
+static int disks_there = 2;           /* floppy drives connected */
 
 #define TV_W        1280
 #define TV_H        720
@@ -39,7 +42,11 @@
 /* no closer in than this, in the core's pixels: a smaller window stays smaller */
 #define VIEW_W      640                             /* 320 lores pixels */
 #define VIEW_H      200
-#define CCK_HZ      3546895ULL                      /* PAL colour clock */
+#define CCK_PAL     3546895ULL                      /* colour clocks a second */
+#define CCK_NTSC    3579545ULL
+static uint64_t cck_hz = CCK_PAL;           /* of the standard the machine was started in */
+static int ntsc;
+#define CCK_HZ      cck_hz
 #define FRAME_CCK   70937ULL
 
 static aga_t *aga;
@@ -99,6 +106,13 @@ static inline uint32_t le(uint32_t x)
 /* the mouse in port 1: two counters that the movement runs round, and three buttons (bit 0 left, 1 right, 2 middle) */
 static uint8_t mouse_x, mouse_y;
 static int mouse_buttons;
+static int mouse_plugged = 1;
+
+void h6_chip_mouse(int plugged)
+{
+    mouse_plugged = plugged;
+    mouse_buttons = 0;
+}
 
 void usb_h6_mouse(int buttons, int dx, int dy)
 {
@@ -106,6 +120,8 @@ void usb_h6_mouse(int buttons, int dx, int dy)
         mouse_buttons = 0;
         return;
     }
+    if (!mouse_plugged)
+        return;
     mouse_x += dx;
     mouse_y += dy;
     mouse_buttons = buttons;
@@ -356,6 +372,25 @@ static void machine(void)
     speed_report(counter(), counter_hz());
 }
 
+static volatile int stopped;
+
+int h6_machine_stopped(void)
+{
+    return stopped;
+}
+
+void h6_machine_stop(void)
+{
+    stopped = 1;
+    h6_reset_request();             /* nothing before the 68000 runs: h6_chip_start() asks again */
+}
+
+void h6_machine_start(void)
+{
+    stopped = 0;
+    __asm__ volatile("dsb ish; sev");
+}
+
 /* from the timer interrupt, which is only on once the 68000 runs, and only without a second core */
 void h6_chip_tick(void)
 {
@@ -379,6 +414,10 @@ void h6_core1(void)
 int h6_chip_start(struct M68KState *ctx)
 {
     m68k = ctx;
+    if (stopped) {                  /* no default configuration: wait on the menu for one to be started */
+        m68k->INTF.RESET = 1;
+        h6_menu_open();
+    }
     if (!core1_here || !aga)
         return 0;
     threaded = 1;
@@ -445,6 +484,13 @@ static int nothing_there(uint64_t far)
 
 int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
+    /* the directory drive reads the stick: keep the other users of the stick out */
+    if (aga && h6_dosdir_address(far)) {
+        enter();
+        h6_dosdir_write(far, value, size);
+        leave();
+        return 1;
+    }
     if (aga && h6_ide_address(far)) {
         enter();
         if (size == 16) {
@@ -463,7 +509,13 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
         /* byte by byte, the first one highest */
         for (int i = 0; i < size && i < 8; i++) {
             cia_write(far + i, value >> (8 * (size - 1 - i)));
-            aga_disk_cia_prb(aga, cia_drive_control());
+            uint8_t prb = cia_drive_control();
+            static uint8_t was = 0xff;
+            /* STEP (bit 0) going low with a connected drive selected (bits 3 to 6, low): the head moves */
+            if ((was & 1) && !(prb & 1) && (~prb >> 3 & ((1u << disks_there) - 1)))
+                h6_audio_step();
+            was = prb;
+            aga_disk_cia_prb(aga, prb);
             h6_drive_light(cia_drive_control());
         }
         leave();
@@ -554,7 +606,7 @@ void h6_chip_init(uint64_t phys, void *screen)
     for (uint32_t i = 0; i < H6_CHIP_SIZE / 8; i++)
         ((uint64_t *)ram)[i] = 0;
 
-    aga_config_t cfg = { .blit_immediate = 1, .render = 1, .weave = 1 };     /* weave: the flicker fixer */
+    aga_config_t cfg = { .blit_immediate = 1, .render = 1, .weave = 1, .ntsc = ntsc };     /* weave: the flicker fixer */
     aga = aga_create(ram, H6_CHIP_SIZE, &cfg);
     if (!aga) {
         kprintf("[H6] no memory for the chip core\n");
@@ -580,13 +632,33 @@ void h6_disk_insert(const void *adf, uint32_t size)
         kprintf("[H6] that is not a disk image\n");
 }
 
-void h6_disk_change(int drive, const void *adf, uint32_t size)
+/* before the Amiga starts, or with it held in reset: the chips take a new standard only from a reset */
+void h6_chip_video(int to_ntsc)
+{
+    cck_hz = to_ntsc ? CCK_NTSC : CCK_PAL;
+    if (ntsc != to_ntsc) {
+        ntsc = to_ntsc;
+        if (aga) {
+            aga_set_ntsc(aga, ntsc);
+            aga_reset(aga);
+        }
+    }
+}
+
+void h6_disk_connect(int count)
+{
+    disks_there = count;
+    if (aga)
+        aga_disk_connect(aga, count);
+}
+
+void h6_disk_change(int drive, const void *adf, uint32_t size, int at_once)
 {
     if (!aga)
         return;
     if (!adf)
         aga_disk_eject(aga, drive);
-    else if (aga_disk_swap(aga, drive, adf, size, 1) != 0)
+    else if ((at_once ? aga_disk_insert(aga, drive, adf, size, 1) : aga_disk_swap(aga, drive, adf, size, 1)) != 0)
         kprintf("[H6] that disk did not go in\n");
 }
 
@@ -604,8 +676,10 @@ void h6_machine_reset(void)
     aga_reset(aga);
     cia_reset();
     h6_keys_reset();
-    h6_menu_close();
+    if (!stopped)
+        h6_menu_close();
     h6_ide_reset();
+    h6_setup_reset();
     h6_boards_reset();
     ipl = 0;
     m68k->INTF.IPL = 0;
@@ -616,4 +690,27 @@ void h6_machine_reset(void)
     wipe = 1;
     unlock();
     kprintf("[H6] reset\n");
+    if (!stopped)
+        return;
+    /* the 68000 stays here; the other core, or this loop, keeps the menu going */
+    while (stopped) {
+        if (threaded)
+            __asm__ volatile("wfe");
+        else
+            machine();
+    }
+    lock();
+    aga_reset(aga);
+    cia_reset();
+    h6_ide_reset();
+    h6_setup_reset();
+    h6_boards_reset();
+    ipl = 0;
+    m68k->INTF.IPL = 0;
+    m68k->INTF.RESET = 0;
+    last = counter();
+    frame_ready = 0;
+    wipe = 1;
+    unlock();
+    kprintf("[H6] started\n");
 }

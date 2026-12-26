@@ -1,0 +1,530 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Test h6/config_h6.c on a PC, with h6/share_h6.c reading a FAT32 image built here in memory. What the parser accepts
+ * is also compared with a model of U-Boot's "env import -t -r" (himport_r() in lib/hashtable.c). Run by run.sh.
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "config_h6.h"
+
+static int checks, failures;
+#define CHECK(x) do { checks++; if (!(x)) { failures++; printf("%s:%d: %s   [%s]\n", __FILE__, __LINE__, #x, err); } } while (0)
+
+static char err[H6_CONFIG_ERR_MAX];
+
+/* ---- a FAT32 stick in memory: one sector a cluster, every chain in one piece ---- */
+
+#define SECTORS     40000
+#define RESERVED    32
+#define FATSIZE     320
+#define HEAP        (RESERVED + FATSIZE)
+
+static uint8_t disk[SECTORS * 512];
+static uint32_t next_free;
+static long reads_until_failure = -1;
+
+typedef struct { uint32_t first; int used; } folder_t;     /* used: entries; a folder has 8 clusters */
+
+static void p16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void p32(uint8_t *p, uint32_t v) { p16(p, v); p16(p + 2, v >> 16); }
+
+static int raw(uint32_t lba, uint32_t count, void *data)
+{
+    if (lba >= SECTORS || count > SECTORS - lba || !reads_until_failure)
+        return -1;
+    if (reads_until_failure > 0)
+        reads_until_failure--;
+    memcpy(data, disk + (size_t)lba * 512, (size_t)count * 512);
+    return 0;
+}
+
+static uint32_t allocate(uint32_t clusters)
+{
+    uint32_t first = next_free;
+
+    for (uint32_t i = 0; i < clusters; i++)
+        p32(disk + RESERVED * 512 + 4 * (first + i), i + 1 < clusters ? first + i + 1 : 0x0fffffff);
+    next_free += clusters;
+    if (HEAP + next_free - 2 > SECTORS) {
+        puts("the test image is full");
+        exit(1);
+    }
+    return first;
+}
+
+static uint8_t *cluster(uint32_t c) { return disk + (size_t)(HEAP + c - 2) * 512; }
+
+static folder_t format(void)
+{
+    memset(disk, 0, sizeof disk);
+    p16(disk + 11, 512);
+    disk[13] = 1;
+    p16(disk + 14, RESERVED);
+    disk[16] = 1;
+    p32(disk + 32, SECTORS);
+    p32(disk + 36, FATSIZE);
+    p32(disk + 44, 2);
+    memcpy(disk + 82, "FAT32   ", 8);
+    p16(disk + 510, 0xaa55);
+    next_free = 2;
+    return (folder_t){ allocate(8), 0 };
+}
+
+/* a name (Latin-1) with its long name entries */
+static void entry(folder_t *f, const char *name, uint8_t attr, uint32_t first, uint32_t size)
+{
+    static const uint8_t place[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+    char shortname[12];
+    int n = (int)strlen(name), pieces = (n + 12) / 13;
+    uint8_t sum = 0;
+
+    snprintf(shortname, sizeof shortname, "X%07u   ", (unsigned)(next_free + f->used));
+    for (int i = 0; i < 11; i++)
+        sum = (uint8_t)((sum >> 1 | sum << 7) + (uint8_t)shortname[i]);
+    for (int order = pieces; order >= 1; order--) {
+        uint8_t *e = cluster(f->first) + 32 * f->used++;
+        e[0] = (uint8_t)(order | (order == pieces ? 0x40 : 0));
+        e[11] = 0x0f;
+        e[13] = sum;
+        for (int k = 0; k < 13; k++) {
+            int i = (order - 1) * 13 + k;
+            p16(e + place[k], i < n ? (uint8_t)name[i] : i == n ? 0 : 0xffff);
+        }
+    }
+    uint8_t *e = cluster(f->first) + 32 * f->used++;
+    memcpy(e, shortname, 11);
+    e[11] = attr;
+    p16(e + 20, first >> 16);
+    p16(e + 26, first & 0xffff);
+    p32(e + 28, size);
+}
+
+static folder_t mkdir_(folder_t *in, const char *name)
+{
+    folder_t f = { allocate(8), 0 };
+
+    entry(in, name, 0x10, f.first, 0);
+    return f;
+}
+
+/* a file of size bytes, zeros: its content to fill in */
+static uint8_t *file(folder_t *in, const char *name, uint32_t size)
+{
+    uint32_t first = size ? allocate((size + 511) / 512) : 0;
+
+    entry(in, name, 0x20, first, size);
+    return size ? cluster(first) : 0;
+}
+
+static void text_file(folder_t *in, const char *name, const char *text)
+{
+    uint8_t *at = file(in, name, (uint32_t)strlen(text));
+
+    if (at)
+        memcpy(at, text, strlen(text));
+}
+
+static void rom(folder_t *in, const char *name, uint32_t size, uint8_t kind)
+{
+    uint8_t *at = file(in, name, size);
+
+    at[0] = 0x11, at[1] = kind, at[2] = 0x4e, at[3] = 0xf9;
+}
+
+static void vhd_footer(uint8_t *at, uint8_t type)
+{
+    memcpy(at, "conectix", 8);
+    at[63] = type;
+}
+
+/* ---- U-Boot's reading of a text environment: the value of one variable, 0 if it is not set ---- */
+
+static int uboot_get(const void *text, size_t size, const char *want, char *out, size_t room)
+{
+    char *data = malloc(size + 1), *dp = data, *end;
+    int found = 0;
+
+    memcpy(data, text, size);
+    data[size] = 0;
+    /* -r: drop each CR before a LF */
+    size_t kept = 0, i;
+    for (i = 0; i < size && data[i]; i++)
+        if (!(data[i] == '\r' && i + 1 < size && data[i + 1] == '\n'))
+            data[kept++] = data[i];
+    if (kept < size)
+        data[kept] = 0;
+    end = data + kept;
+
+    while (dp < end && *dp) {
+        while (*dp == ' ' || *dp == '\t')
+            dp++;
+        if (*dp == '#') {
+            while (*dp && *dp != '\n')
+                dp++;
+            if (*dp)
+                dp++;
+            continue;
+        }
+        char *name = dp;
+        while (*dp && *dp != '=' && *dp != '\n')
+            dp++;
+        if (!*dp || *dp == '\n' || !dp[1] || dp[1] == '\n') {   /* "name" or "name=": deleted */
+            int was = *dp == '=';
+            char c = *dp;
+            *dp = 0;
+            if (!strcmp(name, want))
+                found = 0;
+            if (!c)
+                break;
+            dp++;
+            if (was && *dp)
+                dp++;
+            continue;
+        }
+        *dp++ = 0;
+        char *value = dp, *sp = dp;
+        for (; *dp && *dp != '\n'; dp++) {
+            if (*dp == '\\' && dp[1])
+                dp++;
+            *sp++ = *dp;
+        }
+        int more = *dp != 0;
+        *sp = 0;
+        if (more)
+            dp++;
+        if (!strcmp(name, want)) {
+            snprintf(out, room, "%s", value);
+            found = 1;
+        }
+        if (!more)
+            break;
+    }
+    free(data);
+    return found;
+}
+
+/* what the parser took for paths must be what U-Boot takes; the boot loader reads kickstart to the letter */
+static void compare(const char *text, size_t size, const h6_config_t *c)
+{
+    static const char *const keys[] = { "kickstart", "harddrive", "df0", "df1" };
+    const char *ours[] = { c->kickstart, c->harddrive, c->df0, c->df1 };
+    char value[H6_CONFIG_FILE_MAX + 1];
+
+    for (int k = 0; k < 4; k++) {
+        int set = uboot_get(text, size, keys[k], value, sizeof value);
+        CHECK(set == (ours[k][0] != 0) || (k && set));          /* a value of blanks only: none to us */
+        if (set && ours[k][0]) {
+            if (k)                                              /* blanks at the end are ours to drop */
+                for (size_t n = strlen(value); n && strchr(" \t\r", value[n - 1]); n--)
+                    value[n - 1] = 0;
+            CHECK(!strcmp(value, ours[k]));
+        }
+    }
+}
+
+/* ---- the parser ---- */
+
+static int parse(const char *text, h6_config_t *c)
+{
+    int r = h6_config_parse(c, text, (uint32_t)strlen(text), err, sizeof err);
+
+    if (!r)
+        compare(text, strlen(text), c);
+    return r;
+}
+
+static void refused(const char *text, const char *why)
+{
+    h6_config_t c;
+
+    CHECK(parse(text, &c) == -1);
+    CHECK(strstr(err, why) != 0);
+}
+
+static void parser(void)
+{
+    h6_config_t c;
+
+    CHECK(!parse("", &c) && !c.kickstart[0] && !c.harddrive[0] && !c.df0[0] && !c.df1[0]);
+    CHECK(c.graphicscard == 1 && c.fastmem == 8 && c.stereo == 100);
+    CHECK(c.port0 == H6_PORT_MOUSE && c.port1 == H6_PORT_JOYSTICK);
+
+    CHECK(!parse("# demo\r\nkickstart=roms/Kick 3.1.rom\r\n\r\n  # more\r\nharddrive=a.vhd\r\ndf0=x.adf\r\ndf1=\r\n"
+                 "graphicscard=off\r\nfastmem=0\r\nstereo=0\r\nport0=none\r\nport1=mouse\r\n", &c));
+    CHECK(!strcmp(c.kickstart, "roms/Kick 3.1.rom") && !strcmp(c.harddrive, "a.vhd") && !strcmp(c.df0, "x.adf"));
+    CHECK(!c.df1[0] && !c.graphicscard && !c.fastmem && !c.stereo);
+    CHECK(c.port0 == H6_PORT_NONE && c.port1 == H6_PORT_MOUSE);
+    CHECK(!parse("kickstart=k", &c) && !strcmp(c.kickstart, "k"));       /* no newline at the end */
+    CHECK(!parse("\tkickstart=k\n", &c) && !strcmp(c.kickstart, "k"));
+    CHECK(!parse("df0=a b.adf  \n", &c) && !strcmp(c.df0, "a b.adf"));
+    CHECK(!parse("\xef\xbb\xbf# x\nkickstart=k\n", &c));
+    CHECK(!parse("kickstart=a=b#c.rom\n", &c) && !strcmp(c.kickstart, "a=b#c.rom"));
+
+    refused("\xef\xbb\xbfkickstart=k\n", "byte order mark");
+    refused("kickstart = k\n", "no spaces");
+    refused("kickstart= k\n", "no spaces");
+    refused("kickstart =k\n", "no spaces");
+    refused("=k\n", "no spaces");
+    refused("\nkickstart\n", "line 2: expected key=value");
+    refused("kickstart=roms\\k.rom\n", "use /");
+    refused("kickstart=k.rom \n", "space at the end");
+    refused("kickstart=k.rom\r", "space at the end");
+    refused("kickstart=a\nkickstart=b\n", "given twice");
+    refused("hardrive=a\n", "unknown key 'hardrive'");
+    refused("Kickstart=a\n", "unknown key");
+    refused("an_extremely_long_key_name_that_goes_on=1\n", "unknown key 'an_extremely_long_key_n'");
+    refused("kickstart=/k\n", "start with /");
+    refused("kickstart=C:/k\n", "':'");
+    refused("kickstart=../k\n", "..");
+    refused("df0=a/./b\n", "..");
+    refused("df0=a/..\n", "..");
+    refused("df0=\xe2\x82\xac.adf\n", "Latin-1");
+    refused("df0=\xe9.adf\n", "Latin-1");
+    CHECK(!parse("df0=..a/b../...\n", &c));
+    refused("graphicscard=yes\n", "on or off");
+    refused("fastmem=4\n", "0 or 8");
+    refused("fastmem=8MB\n", "0 or 8");
+    refused("stereo=101\n", "0 to 100");
+    refused("stereo=-1\n", "0 to 100");
+    refused("stereo=99999999999999999999\n", "0 to 100");
+    refused("port0=gamepad\n", "port0 must be");
+    CHECK(h6_config_parse(&c, "a\0b", 3, err, sizeof err) == -1 && strstr(err, "plain text"));
+    CHECK(h6_config_parse(&c, "\xff\xfek\0", 4, err, sizeof err) == -1 && strstr(err, "plain text"));
+
+    char big[H6_CONFIG_FILE_MAX + 2];
+    memset(big, '#', sizeof big);
+    CHECK(h6_config_parse(&c, big, H6_CONFIG_FILE_MAX + 1, err, sizeof err) == -1 && strstr(err, "too big"));
+    CHECK(h6_config_parse(&c, big, H6_CONFIG_FILE_MAX, err, sizeof err) == 0);
+    memcpy(big, "df0=", 4);
+    memset(big + 4, 'a', 256);
+    CHECK(h6_config_parse(&c, big, 4 + 255, err, sizeof err) == 0 && strlen(c.df0) == 255);
+    CHECK(h6_config_parse(&c, big, 4 + 256, err, sizeof err) == -1 && strstr(err, "too long"));
+
+    /* a short or missing message buffer */
+    for (uint32_t n = 0; n < 30; n++) {
+        char *small = malloc(n ? n : 1);
+        CHECK(h6_config_parse(&c, "stereo=101", 10, small, n) == -1);
+        CHECK(!n || strlen(small) < n);
+        free(small);
+    }
+}
+
+/* random lines of awkward pieces: no access out of bounds, and what is accepted U-Boot reads alike */
+static void fuzz(long rounds)
+{
+    static const char *const pieces[] = {
+        "kickstart", "harddrive", "df0", "df1", "stereo", "=", "=", "=", "\n", "\n", "\r", " ", "\t", "#", "\\", "a",
+        "/", ".", "7", "on", "mouse", "\xef\xbb\xbf", "\xc3\xa9"
+    };
+    h6_config_t c;
+    long accepted = 0;
+
+    srand(1);
+    for (long i = 0; i < rounds; i++) {
+        char text[512];
+        size_t n = 0;
+        for (int k = rand() % 14; k >= 0; k--) {
+            const char *piece = pieces[rand() % (int)(sizeof pieces / sizeof *pieces)];
+            memcpy(text + n, piece, strlen(piece));
+            n += strlen(piece);
+        }
+        char *exact = malloc(n);                /* so that ASan sees one byte too far */
+        memcpy(exact, text, n);
+        if (!h6_config_parse(&c, exact, (uint32_t)n, err, sizeof err)) {
+            accepted++;
+            compare(exact, n, &c);
+        } else
+            CHECK(err[0]);
+        free(exact);
+        if (failures > 20) {
+            text[n] = 0;
+            printf("round %ld: <%s>\n", i, text);
+            return;
+        }
+    }
+    printf("fuzz: %ld texts, %ld accepted and compared with U-Boot's reading\n", rounds, accepted);
+}
+
+/* ---- the stick ---- */
+
+static void build(void)
+{
+    folder_t root = format();
+    folder_t bm = mkdir_(&root, "baremetal");
+    folder_t cfg = mkdir_(&bm, "configs");
+    folder_t roms = mkdir_(&bm, "roms");
+    folder_t d = mkdir_(&bm, "drives");
+    uint8_t *p;
+
+    rom(&roms, "Kick 3.1.rom", 0x80000, 0x14);
+    rom(&roms, "kick13.rom", 0x40000, 0x11);
+    rom(&roms, "k\xe9.rom", 0x40000, 0x11);
+    file(&roms, "crypt.rom", 0x80000);
+    file(&roms, "short.rom", 0x20000);
+    file(&bm, "a.adf", 901120);
+    file(&bm, "hd.adf", 1802240);
+    file(&bm, "bad.adf", 901121);
+    file(&bm, "empty.adf", 0);
+
+    p = file(&d, "plain.hdf", 16 * 512);
+    memcpy(p + 2 * 512, "RDSK", 4);
+    p = file(&d, "fixed.vhd", 17 * 512);
+    memcpy(p, "RDSK", 4);
+    vhd_footer(p + 16 * 512, 2);
+    p = file(&d, "sparse.vhd", 17 * 512);
+    memcpy(p + 512, "RDSK", 4);
+    vhd_footer(p, 3);
+    vhd_footer(p + 16 * 512, 3);
+    p = file(&d, "nordb.hdf", 32 * 512);
+    memcpy(p + 16 * 512, "RDSK", 4);                    /* too far in */
+    p = file(&d, "tiny.vhd", 2 * 512);
+    vhd_footer(p + 512, 2);
+    file(&d, "odd.hdf", 1000);
+    file(&d, "blank.hdf", 4096 * 512);
+    p = file(&d, "late.hdf", 4096 * 512);
+    p[2047 * 512 + 3] = 1;
+
+    text_file(&cfg, "workbench.cfg", "kickstart=roms/Kick 3.1.rom\r\nharddrive=drives/fixed.vhd\r\n");
+    text_file(&cfg, "Kickstart screen.cfg", "kickstart=roms/Kick 3.1.rom\n");
+    text_file(&cfg, "a500.CFG", "kickstart=roms/kick13.rom\ndf0=a.adf\ndf1=hd.adf\n");
+    text_file(&cfg, "Zo\xeb.cfg", "kickstart=roms/k\xc3\xa9.rom\n");
+    text_file(&cfg, "broken.cfg", "stereo=200\n");
+    text_file(&cfg, "._a500.cfg", "junk");
+    text_file(&cfg, "notes.txt", "x");
+    text_file(&cfg, ".cfg", "x");
+    mkdir_(&cfg, "folder.cfg");
+    text_file(&cfg, "default.txt", "# the one to start\r\nconfig=Kickstart screen\r\n");
+}
+
+/* a fresh stick with only this default.txt */
+static void with_default(const char *text)
+{
+    folder_t root = format();
+    folder_t bm = mkdir_(&root, "baremetal");
+    folder_t cfg = mkdir_(&bm, "configs");
+
+    text_file(&cfg, "default.txt", text);
+    CHECK(!share_open(raw));
+}
+
+static void invalid(const char *text, const char *why)
+{
+    h6_config_t c;
+
+    CHECK(!parse(text, &c));
+    CHECK(h6_config_validate(&c, err, sizeof err) == -1);
+    CHECK(strstr(err, why) != 0);
+}
+
+static void valid(const char *text)
+{
+    h6_config_t c;
+
+    CHECK(!parse(text, &c));
+    CHECK(!h6_config_validate(&c, err, sizeof err) && !err[0]);
+}
+
+#define KICK "kickstart=roms/Kick 3.1.rom\n"
+
+static void stick(void)
+{
+    static char names[8][H6_CONFIG_NAME_MAX + 1], two[2][H6_CONFIG_NAME_MAX + 1];
+    char name[H6_CONFIG_NAME_MAX + 1];
+    h6_config_t c;
+
+    build();
+    CHECK(!share_open(raw));
+
+    CHECK(h6_config_list(names, 8, err, sizeof err) == 5);
+    CHECK(!strcmp(names[0], "a500") && !strcmp(names[1], "broken") && !strcmp(names[2], "Kickstart screen"));
+    CHECK(!strcmp(names[3], "workbench") && !strcmp(names[4], "Zo\xeb"));
+    CHECK(h6_config_list(two, 2, err, sizeof err) == 2 && !strcmp(two[0], "a500") && !strcmp(two[1], "broken"));
+    CHECK(h6_config_list(two, 0, err, sizeof err) == 0);
+
+    for (int i = 0; i < 5; i++) {
+        int r = h6_config_load(names[i], &c, err, sizeof err);
+        if (i == 1)
+            CHECK(r == -1 && strstr(err, "0 to 100"));
+        else
+            CHECK(!r && !h6_config_validate(&c, err, sizeof err));
+    }
+    CHECK(h6_config_load("nothing", &c, err, sizeof err) == -1 && strstr(err, "no configuration 'nothing'"));
+    CHECK(h6_config_load("../x", &c, err, sizeof err) == -1);
+    CHECK(h6_config_load("", &c, err, sizeof err) == -1);
+
+    CHECK(h6_config_default(name, err, sizeof err) == 1 && !strcmp(name, "Kickstart screen"));
+    CHECK(!h6_config_load(name, &c, err, sizeof err) && !c.harddrive[0] && !c.df0[0] && !c.df1[0]);
+    CHECK(!h6_config_validate(&c, err, sizeof err));
+
+    valid(KICK);                                                /* no drives at all */
+    valid("kickstart=ROMS/kick13.ROM\n");
+    valid(KICK "harddrive=drives/plain.hdf\n");
+    valid(KICK "harddrive=drives//fixed.vhd\ndf0=a.adf\ndf1=hd.adf\n");
+    invalid("", "required");
+    invalid("kickstart=\n", "required");
+    invalid("kickstart=roms/none.rom\n", "kickstart: baremetal/roms/none.rom is not on the stick");
+    invalid("kickstart=roms\n", "is a folder");
+    invalid("kickstart=roms/short.rom\n", "256 KB or 512 KB");
+    invalid("kickstart=roms/crypt.rom\n", "not a plain Kickstart");
+    invalid("kickstart=roms/k\xc3\xa8.rom\n", "k\xe8.rom is not on the stick");   /* shown as Latin-1 */
+    invalid(KICK "df0=bad.adf\n", "df0: not an .adf");
+    invalid(KICK "df1=empty.adf\n", "df1: not an .adf");
+    invalid(KICK "df1=gone.adf\n", "df1: baremetal/gone.adf is not");
+    invalid(KICK "harddrive=drives/sparse.vhd\n", "growing VHD");
+    invalid(KICK "harddrive=drives/nordb.hdf\n", "rigid disk block");
+    invalid(KICK "harddrive=drives/tiny.vhd\n", "rigid disk block");
+    invalid(KICK "harddrive=drives/odd.hdf\n", "whole 512 byte sectors");
+    valid(KICK "harddrive=drives/blank.hdf\n");
+    valid(KICK "harddrive=drives/plain.hdf\nharddrive1=drives/blank.hdf\n");
+    invalid(KICK "harddrive1=drives/fixed.vhd\n", "needs a Device 0");
+    invalid(KICK "harddrive=drives/late.hdf\n", "nor blank");
+    invalid(KICK "harddrive1=drives/nordb.hdf\n", "harddrive1: neither");
+    invalid(KICK "harddrive=drives/plain.hdf\nharddrive1=Drives/PLAIN.hdf\n", "the same file");
+
+    /* the stick failing after any number of reads: an error with a message, never a wrong success */
+    for (long n = 0; n < 60; n++) {
+        build();
+        CHECK(!share_open(raw));
+        reads_until_failure = n;
+        if (h6_config_list(names, 8, err, sizeof err) != 5)
+            CHECK(err[0]);
+        if (h6_config_load("workbench", &c, err, sizeof err))
+            CHECK(err[0]);
+        else if (h6_config_validate(&c, err, sizeof err))
+            CHECK(err[0]);
+        if (h6_config_default(name, err, sizeof err) != 1)
+            CHECK(err[0]);
+        reads_until_failure = -1;
+    }
+
+    static const char *const wrong[] = {
+        "", "Kickstart screen\n", "config=a.cfg\n", "config=a\nconfig=b\n", "config=a \n", "config=\n", "name=a\n",
+        "config = a\n"
+    };
+    for (size_t i = 0; i < sizeof wrong / sizeof *wrong; i++) {
+        with_default(wrong[i]);
+        CHECK(h6_config_default(name, err, sizeof err) == -1 && strstr(err, "default.txt") && !name[0]);
+    }
+    with_default("config=Zo\xc3\xab\n");
+    CHECK(h6_config_default(name, err, sizeof err) == 1 && !strcmp(name, "Zo\xeb"));
+
+    format();                                                   /* an empty stick */
+    CHECK(!share_open(raw));
+    CHECK(h6_config_list(names, 8, err, sizeof err) == 0 && !err[0]);
+    CHECK(h6_config_default(name, err, sizeof err) == 0 && !err[0]);
+    CHECK(h6_config_load("a500", &c, err, sizeof err) == -1 && err[0]);
+}
+
+int main(int argc, char **argv)
+{
+    parser();
+    fuzz(argc > 1 ? atol(argv[1]) : 200000);
+    stick();
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures != 0;
+}

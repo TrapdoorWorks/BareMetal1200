@@ -1,5 +1,26 @@
+diff --git a/machine/core/include/aga/chipset.h b/machine/core/include/aga/chipset.h
+index 51306f5..d90c1f9 100644
+--- a/machine/core/include/aga/chipset.h
++++ b/machine/core/include/aga/chipset.h
+@@ -26,7 +26,7 @@ extern "C" {
+ 
+ #define AGA_MAX_PLANES     8
+ #define AGA_MAX_SPRITES    8
+-#define AGA_MAX_DRIVES     2
++#define AGA_MAX_DRIVES     4
+ #define AGA_OUT_LEFT_LORES 0x50            /* first visible lores pixel column  */
+ #define AGA_OUT_W          800             /* hires pixels per output line (400 lores) */
+ #define AGA_OUT_TOP        0x1A            /* first visible line (PAL)          */
+@@ -226,6 +226,7 @@ int      aga_disk_insert(aga_t *a, int drive, const uint8_t *adf, uint32_t size,
+ int      aga_disk_swap(aga_t *a, int drive, const uint8_t *adf, uint32_t size, int wprot); /* disk-change interval, copies */
+ 
+ void     aga_disk_eject(aga_t *a, int drive);
++void     aga_disk_connect(aga_t *a, int count);    /* how many drives the machine sees, 1 to 4 */
+ int      aga_disk_inserted(const aga_t *a, int drive);
+ int      aga_disk_active(const aga_t *a);
+ const uint8_t *aga_disk_image(const aga_t *a, int drive, uint32_t *size, int *dirty);
 diff --git a/machine/core/src/disk.c b/machine/core/src/disk.c
-index 3b6a1ee..cbd3efc 100644
+index 3b6a1ee..d56d667 100644
 --- a/machine/core/src/disk.c
 +++ b/machine/core/src/disk.c
 @@ -73,6 +73,12 @@ static void fill_clocks(uint32_t *l, int n, int prev_bit0)
@@ -40,3 +61,41 @@ index 3b6a1ee..cbd3efc 100644
      for (int p = 0; p < n; p++) {
          /* zaglavlje slijedi nakon posljednje sync riječi niza (sync niz obično
             ima dvije riječi, ali staza zapisana nakon WORDSYNC čitanja može
+@@ -283,7 +300,7 @@ void aga_disk_cia_prb(aga_t *a, uint8_t prb)
+          * DF1 must respond to Kickstart's motor-off 32-bit drive-ID
+          * probe even if no ADF has been inserted. DF2/DF3 must instead
+          * look physically absent; RC12 accidentally advertised 4 drives. */
+-        if (sel && i >= 2) continue;
++        if (sel && i >= d->connected) continue;
+ #else
+         if (sel && !dr->inserted) continue;
+ #endif
+@@ -505,9 +522,16 @@ void dsk_line_tick(aga_t *a)
+     }
+ }
+ 
++void aga_disk_connect(aga_t *a, int count)
++{
++    if (a->dsk)
++        a->dsk->connected = count < 1 ? 1 : count > AGA_MAX_DRIVES ? AGA_MAX_DRIVES : count;
++}
++
+ void dsk_create(aga_t *a)
+ {
+     a->dsk = calloc(1, sizeof(disk_t));
++    a->dsk->connected = 2;
+     dsk_reset(a);
+ }
+ 
+diff --git a/machine/core/src/internal.h b/machine/core/src/internal.h
+index 98829e0..38d9bc2 100644
+--- a/machine/core/src/internal.h
++++ b/machine/core/src/internal.h
+@@ -161,6 +161,7 @@ typedef struct disk_drive {
+ 
+ typedef struct disk {
+     disk_drive_t drv[AGA_MAX_DRIVES];
++    int      connected;               /* drives the machine sees: DF0 up to here */
+     int      selected;                /* virtualni pogon odabran preko CIA-B PRB, -1 nijedan */
+     uint8_t  prb;                     /* posljednja CIA-B PRB vrijednost */
+     uint16_t dsklen, dsksync, dskdat, dskbytr;

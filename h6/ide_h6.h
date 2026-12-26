@@ -1,11 +1,19 @@
-/* The A1200's IDE port and Gayle, with a hard drive held in memory: see ide_h6.c */
+/* The A1200's IDE port and Gayle, with up to two hard drives: see ide_h6.c */
 #include <stdint.h>
 
+#define H6_IDE_DRIVES   2       /* unit 0 is Device 0 (master), unit 1 is Device 1 (slave) */
+
+/* sectors of a drive that something else holds, read or written: 0, or -1 */
+typedef int (*h6_ide_rw_t)(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write);
+
 /* a drive image in memory: a dynamic VHD, or a plain one with its rigid disk block. size is the image's, room is what
- * may be used from that address (a VHD grows as new places are written). 0, or -1 if it is neither */
-int h6_ide_attach(uint8_t *image, uint32_t size, uint32_t room);
-/* a drive that something else holds: rw reads or writes its sectors, 0 or -1 */
-void h6_ide_attach_disk(uint32_t sectors, int (*rw)(uint32_t lba, uint32_t count, uint8_t *data, int write));
+ * may be used from that address (a VHD grows as new places are written). 0, or -1 if it is neither, and then the unit
+ * is empty. Attaching resets the port */
+int h6_ide_attach(int unit, uint8_t *image, uint32_t size, uint32_t room);
+/* a drive that something else holds: rw reads or writes its sectors */
+void h6_ide_attach_disk(int unit, uint32_t sectors, h6_ide_rw_t rw);
+/* no drives: the port is not there */
+void h6_ide_detach(void);
 /* 1 if a drive is attached and the address is the port's or Gayle's */
 int h6_ide_address(uint64_t far);
 /* an access by the 68000, size in bytes (1, 2, 4 or 8) */

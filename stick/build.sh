@@ -1,8 +1,8 @@
 #!/bin/bash
 # The boot loader for the NAND that can start bare metal from a USB stick: Trapdoor Linux's boot chain (v1.1.1), and
-# waits for the power button as before, then looks for a stick:
-#   - with baremetal/boot.txt on it: run what boot.txt says
-#   - without it: start Linux from the NAND
+# waits for the power button as before, then looks for a stick. With two presses of the button and the stick holding
+# baremetal/bin/Emu68.img, it starts that, with the Kickstart that the default configuration names
+# (baremetal/configs), or baremetal/roms/kick31.rom. Otherwise it starts Linux from the NAND.
 # usage: stick/build.sh [output folder]     Writes nothing to any machine. Needs what trapdoor-linux's boot/build.sh needs.
 # Results: uboot-nand.raw (NAND page image of the boot loader, for blocks 480 and 496) and u-boot-fel-test.bin (the same
 # boot loader behind the first stage, to try it over FEL before it is written).
@@ -30,25 +30,38 @@ start, linux = old.split('then setenv bootargs', 1)
 power = ('setexpr.l thea_pc *0x07022024; setexpr thea_pc ${thea_pc} "|" 7; setexpr thea_pc ${thea_pc} "^" 6; mw.l 0x07022024 ${thea_pc}; '
          'setexpr.l thea_pd *0x07022034; setexpr thea_pd ${thea_pd} "|" 1; mw.l 0x07022034 ${thea_pd}; ')
 # The stick is looked at after the button, so that it can be put in while the machine waits; the wait itself reads the
-# sockets (thea_stick.h).
-# Every drive is tried. What the stick's script can rely on: thea_loader, the version of this arrangement, and
-# thea_dev, the drive it was found on, and thea_taps, how often the button was tapped. A script that loads anything
-# sets thea_reload first. If the script comes back, Linux starts at once.
-stick = ('if thea_nand wait; then setenv thea_loader 1; setenv thea_dev; '
-         'for thea_n in 0 1 2 3; do if test -z "${thea_dev}"; then '
-         'if load usb ${thea_n} 0x43200000 baremetal/boot.txt; then setenv thea_dev ${thea_n}; fi; fi; done; '
-         'if test -n "${thea_dev}"; then env import -t 0x43200000 ${filesize} thea_stick; '
-         'setenv fdt_high 0xffffffffffffffff; setenv initrd_high 0xffffffffffffffff; '
-         'if test "${thea_taps}" = 2; then thea_screen on; fi; '
-         'setenv thea_reload; run thea_stick; setenv fdt_high; setenv initrd_high; '
-         'if test -n "${thea_reload}"; then thea_nand load 64; fi; fi; usb stop; fi; ')
+# sockets (thea_stick.h). Every drive is tried. thea_taps is how often the button was tapped.
+# Emu68.img is what says a drive has bare metal on it. The device tree it gets is the boot loader's own. From a configuration only
+# the one key asked for is imported ("env import ... kickstart"), so no other key can hide a variable used here.
+have = ('for thea_n in 0 1 2 3; do if test -z "${thea_dev}"; then '
+        'if load usb ${thea_n} 0x44000000 baremetal/bin/Emu68.img; then setenv thea_dev ${thea_n}; fi; fi; done; ')
+kickstart = ('setenv config; setenv kickstart; setenv thea_size; '
+             'if load usb ${thea_dev} 0x43200000 baremetal/configs/default.txt; then '
+             'env import -t -r 0x43200000 ${filesize} config; fi; '
+             'if test -n "${config}"; then if load usb ${thea_dev} 0x43200000 "baremetal/configs/${config}.cfg"; then '
+             'env import -t -r 0x43200000 ${filesize} kickstart; fi; fi; '
+             'if test -n "${kickstart}"; then if load usb ${thea_dev} 0x48000000 "baremetal/${kickstart}"; then '
+             'setenv thea_size ${filesize}; fi; fi; '
+             'if test -z "${thea_size}"; then if load usb ${thea_dev} 0x48000000 baremetal/roms/kick31.rom; then '
+             'setenv thea_size ${filesize}; fi; fi; ')
+# the clock of the AXI bus is moved aside while its source is changed, then Emu68 is started
+boot = ('thea_screen; setexpr.l axi *0x03001500; setexpr xtal ${axi} "&" 0xfcffffff; mw.l 0x03001500 ${xtal}; '
+        'setexpr.l pll *0x03001000; setexpr pll ${pll} "&" 0xffff00ff; setexpr pll ${pll} "|" 0x4a00; '
+        'mw.l 0x03001000 ${pll}; sleep 0.1; mw.l 0x03001500 ${axi}; md.l 0x03001000 1; '
+        'setenv fdt_high 0xffffffffffffffff; setenv initrd_high 0xffffffffffffffff; '
+        'fdt move ${fdtcontroladdr} 0x4fa00000 0x20000; fdt addr 0x4fa00000; fdt resize 4096; booti 0x44000000 0x48000000:${thea_size} 0x4fa00000; '
+        'setenv fdt_high; setenv initrd_high; ')
+# What was loaded from the stick has overwritten Linux's, which is then loaded again.
+stick = ('if thea_nand wait; then setenv thea_dev; if test "${thea_taps}" = 2; then ' + have +
+         'if test -n "${thea_dev}"; then thea_screen on; '
+         + kickstart + 'if test -n "${thea_size}"; then ' + boot +
+         'else echo No Kickstart on the stick.; fi; thea_nand load 64; fi; usb stop; fi; ')
 assert start.count('if thea_nand load 64; ') == 1
 start = start.replace('if thea_nand load 64; ', power + 'if thea_nand load 64; ')
-# the build writes this with sed, where an & would stand for something else
-assert '&' not in power + stick
 new = start + 'then ' + stick + 'setenv bootargs' + linux
 assert "'" not in new
-lines[at[0]] = "BOOTCMD='" + new + "'"
+# the build writes this with sed, where an & stands for what was matched unless escaped
+lines[at[0]] = "BOOTCMD='" + new.replace('&', '\\&') + "'"
 s = '\n'.join(lines)
 a = '--disable ENV_IS_IN_FAT'
 assert s.count(a) == 1

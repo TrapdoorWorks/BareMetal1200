@@ -16,9 +16,20 @@ int h6_chip_start(struct M68KState *ctx);
 /* start_h6.c: the fast memory board's autoconfig; 1 if the address was its */
 int h6_board_read(uint64_t *value, int size, uint64_t far);
 int h6_board_write(uint64_t value, int size, uint64_t far);
+/* whether the mouse is plugged in */
+void h6_chip_mouse(int plugged);
+void h6_chip_video(int ntsc);          /* 0 PAL, 1 NTSC */
+/* halt the Amiga with the menu left up, and let it go again with what has been chosen since */
+void h6_machine_stop(void);
+void h6_machine_start(void);
+int h6_machine_stopped(void);
+void h6_disk_connect(int count);        /* how many floppy drives the machine sees */
+/* start_h6.c: at a reset, take the configuration that was chosen */
+void h6_setup_reset(void);
 void h6_disk_insert(const void *adf, uint32_t size);
-/* another disk for DF0 or DF1 while the Amiga runs, or with adf 0 none */
-void h6_disk_change(int drive, const void *adf, uint32_t size);
+/* another disk for DF0 or DF1, or with adf 0 none. While the Amiga runs the drive is empty for a moment first, so that
+ * it sees the change; at_once, for a restart, has no such moment: Kickstart would look in the drive and find nothing */
+void h6_disk_change(int drive, const void *adf, uint32_t size, int at_once);
 
 /* reset the Amiga, keeping its memory, the hard drive and the disk in DF0. The first only asks, with the chips held; the
  * second is Emu68's, on the 68000's core, and does it */

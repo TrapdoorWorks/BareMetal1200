@@ -1,12 +1,11 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * The popup on the side button (or F12): a dialog over the dimmed picture, with a page of floppy images from
- * baremetal/floppies on the USB stick and a page for the machine. It is made to look like no Amiga window, so that
- * nobody takes it for the Amiga's. It has its own pointer for the mouse, and works from the keyboard too: up and down
- * choose a disk, a letter or digit jumps to a name, left and right pick the drive, Return inserts, Shift+Return also
- * restarts the Amiga, Tab turns the page, Esc closes. Inserting leaves the popup up; restarting closes it. Disks are
- * write protected. The Amiga runs on while the popup is up, but its picture stands still and it gets no keys or mouse.
+ * The popup on the side button (or F12): a dialog over the dimmed picture, with the configurations on the USB stick
+ * and a page for the machine. It is made to look like no Amiga window, so that nobody takes it for the Amiga's. It has
+ * its own pointer for the mouse, and works from the keyboard too. The floppy drives are settings of a configuration:
+ * saving those of the running one changes the disks at once. Disks are write protected. The Amiga runs on while the
+ * popup is up, but its picture stands still and it gets no keys or mouse.
  *
  * Keys and mouse arrive while the USB driver looks at what has come in, so they only note what happened; drawing and
  * reading the stick come afterwards, from the machine's loop.
@@ -17,29 +16,38 @@
 
 #include "aga/chipset.h"
 #include "floppy_h6.h"
+#include "audio_h6.h"
 #include "chip_h6.h"
 #include "gui_font.h"
 #include "share_h6.h"
+#include "setup_h6.h"
+#include "write_h6.h"
+#include "config_write_h6.h"
 #include "usb_h6.h"
 #include "support.h"
 
 #define FOLDER      "baremetal/floppies"
-#define DRIVES      2
+#define DRIVES      4
 #define DISKS_MOST  256
-#define SHOWN       16                  /* rows of the list at once */
+#define CONFIGS     16                  /* configurations listed */
+#define SIDE_W      200                 /* the actions on the right of the list */
+#define TABLE_ROWS  9                   /* configurations seen at once */
+#define DLG_W       880                 /* the Settings window */
+#define DLG_H       520
+#define DLG_X       ((TV_W - DLG_W) / 2)
+#define DLG_Y       (BOX_Y + 56)
+#define CHOICES     400                 /* files offered for one setting */
+#define TYPED_MOST  32                  /* characters of a name typed here */
+#define PAGES       3
 #define NAME_MOST   64
 
 /* the dialog, in pixels of the picture */
-#define BOX_W       760
+#define BOX_W       1100
 #define BOX_H       620
 #define BOX_X       ((TV_W - BOX_W) / 2)
 #define BOX_Y       ((TV_H - BOX_H) / 2)
 #define TITLE_H     40
 #define ROW_H       22
-#define LIST_X      (BOX_X + 24)
-#define LIST_Y      (BOX_Y + 164)
-#define LIST_W      (BOX_W - 48 - 36)   /* the scroll bar beside it */
-#define LIST_H      (SHOWN * ROW_H + 8)
 
 /* 0x00RRGGBB */
 #define PANEL       0x002b2f36
@@ -70,11 +78,60 @@ extern void free(void *p);
 
 static share_entry_t disks[DISKS_MOST];
 static int count;
+static char configs[CONFIGS][H6_CONFIG_NAME_MAX + 1];
+static int config_count, config_chosen;
+static char note_line[H6_CONFIG_ERR_MAX];
+static volatile int want_hf_name;
+static volatile int want_hf_scan;
+static volatile int want_pick;           /* 1 to 4: the picker for DF0 to DF3, straight from the running Amiga */
+static volatile int want_swap;           /* the settings' disks go into the running Amiga and are saved */
+static int quick_return;                 /* and then back to the Amiga */
+static volatile int want_lists;          /* read the files offered in Settings again */
+static void scan_choices(void);
+static int hf_cursor;
+static volatile int want_stop, want_ok, want_use, want_load, want_save, want_default, want_named, want_delete;
+static h6_config_t saved;               /* the chosen configuration as the stick has it */
+static int on_stick;                    /* whether it is there at all */
+static char default_name[H6_CONFIG_NAME_MAX + 1];
+static int detail;                      /* the tab of the details that is open */
+static int asking;                      /* 1 while Delete wants a yes */
+static int drop = -1;                   /* the setting whose list is down, or -1 */
+static int drop_at, drop_top;           /* the option marked in it, and the first one shown */
+#define DROP_ROWS   10
+#define UNDRAWN     0x12345677u         /* no colour of ours */
+#define PICK_ROWS   17                  /* the disk picker's, which has the room for more */
+
+/* the settings as the Configs page shows them, and the name they are saved under */
+static h6_config_t edit;
+static char edit_name[H6_CONFIG_NAME_MAX + 1];
+static int cursor;                      /* on Configs, 0: the list, then the actions. In Settings: -1 the tab names,
+                                           the rows from 1, then OK, Cancel and Apply */
+static int settings;                    /* the Settings window is open */
+static int naming;                      /* a name is being typed, one of NAME_*: */
+enum { NAME_NEW = 1, NAME_COPY, NAME_RENAME };
+static char typed[TYPED_MOST + 1];
+static int typed_length;
+enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SETTINGS };
+enum { TAB_SYSTEM, TAB_DRIVES, TAB_SOUND, TAB_NETWORK, DETAILS };
+static const char *const detail_names[DETAILS] = { "System", "Drives", "Sound", "Network" };
+enum { ACT_START, ACT_STOP, ACT_SETTINGS, ACT_DEFAULT, ACT_COPY, ACT_RENAME, ACT_DELETE, ACT_NEW, ACT_CLOSE, ACTIONS };
+static const uint8_t detail_rows[DETAILS][8] = {
+    { SET_KICKSTART, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM },
+    { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
+    { SET_STEREO, SET_CLICK, SET_HDSOUND },
+    { 0 },
+};
+static const int detail_count[DETAILS] = { 4, 4, 3, 0 };      /* plus the floppy drives there are */
+
+typedef struct {
+    char path[CHOICES][H6_CONFIG_PATH_MAX + 1];         /* below baremetal/, UTF-8, as a configuration has it */
+    int count;
+} choices_t;
+static choices_t roms, drives, floppies, folders;
+static int units = 2;                   /* the floppy drives the running machine has */
+static char in_path[DRIVES][H6_CONFIG_PATH_MAX + 1];    /* of the disks in the drives, likewise */
 static int up, page;
-static int chosen, top;                 /* the disk marked, and the first one shown */
-static int drive;                       /* the one the list is filling */
-static char in[DRIVES][NAME_MOST + 1];  /* the name of what each holds, "" for nothing */
-static volatile int want_open, want_close, want_insert, want_eject, want_draw, want_restart, moved, clicked;
+static volatile int want_open, want_close, want_draw, want_restart, moved, clicked;
 static uint8_t last[8];
 static int swallow;                     /* keys still down from the popup are not for the Amiga */
 static int swallow_mouse;               /* nor a mouse button */
@@ -82,8 +139,9 @@ static int px = TV_W / 2, py = TV_H / 2, held;
 static int fresh;                       /* just opened: the picture behind is still to be dimmed */
 
 /* what can be clicked, as the popup was last drawn */
-enum { PICK, DRIVE, EJECT, PAGE, UP, DOWN, INSERT, RESTART_WITH, RESTART, CLOSE };
-static struct spot { int16_t x, y, w, h, what, which; } spots[48];
+enum { PAGE, CLOSE, CONFIG, ROW,
+       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER };
+static struct spot { int16_t x, y, w, h, what, which; } spots[96];
 static int spot_count;
 
 static int raw_read(uint32_t lba, uint32_t n, void *data)
@@ -100,58 +158,1104 @@ static int has(const uint8_t *report, uint8_t usage)
 }
 
 /* keep the marked disk among the rows shown */
-static void follow(void)
-{
-    if (top > chosen)
-        top = chosen;
-    if (top < chosen - SHOWN + 1)
-        top = chosen - SHOWN + 1;
-}
-
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
 /* the next disk after the marked one whose name starts so */
+static void utf8_path(char *to, const char *folder, const char *name)
+{
+    int n = 0;
+    while (*folder && n < H6_CONFIG_PATH_MAX)
+        to[n++] = *folder++;
+    for (const uint8_t *p = (const uint8_t *)name; *p && n < H6_CONFIG_PATH_MAX - 1; p++) {
+        if (*p < 0x80) {
+            to[n++] = (char)*p;
+        } else {
+            to[n++] = (char)(0xc0 | *p >> 6);
+            to[n++] = (char)(0x80 | (*p & 0x3f));
+        }
+    }
+    to[n] = 0;
+}
+
+static int same_text(const char *a, const char *b)
+{
+    while (*a && *a == *b)
+        a++, b++;
+    return *a == *b;
+}
+
+/* the next of the choices and "none" (unless one is required), from what is there now */
+static void cycle(char *value, const choices_t *from, int way, int none)
+{
+    int n = from->count + (none ? 1 : 0), at = -1;
+
+    if (!n)
+        return;
+    for (int i = 0; i < from->count; i++)
+        if (same_text(value, from->path[i]))
+            at = i;
+    if (at < 0)
+        at = none && !value[0] ? from->count : way > 0 ? -1 : 0;
+    at = (at + way + n) % n;
+    utf8_path(value, "", "");
+    if (at < from->count)
+        for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
+            if (!(value[i] = from->path[at][i]))
+                break;
+}
+
+static void say_note(const char *t);
+static int stick_rw(uint32_t lba, uint32_t n, void *data, int write);
+static void button(volatile uint32_t *tv, int x, int y, int w, const char *label, int strong, int what, int which);
+
+static int rows_of(int tab)
+{
+    return detail_count[tab] + (tab == TAB_DRIVES ? edit.floppydrives : 0);
+}
+
+static char *disk_of(h6_config_t *c, int which)
+{
+    return which == 0 ? c->df0 : which == 1 ? c->df1 : which == 2 ? c->df2 : c->df3;
+}
+
+static int is_disk(int setting)
+{
+    return setting >= SET_DF0 && setting <= SET_DF3;
+}
+
+static const uint8_t stereo_steps[] = { 100, 75, 50, 25, 0 };
+
+static const choices_t *files_of(int setting)
+{
+    return setting == SET_KICKSTART ? &roms : setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1 ? &drives :
+           is_disk(setting) ? &floppies : setting == SET_SHARED ? &folders : 0;
+}
+
+static char *path_of(int setting)
+{
+    return setting == SET_KICKSTART ? edit.kickstart : setting == SET_HARDDRIVE ? edit.harddrive :
+           setting == SET_HARDDRIVE1 ? edit.harddrive1 :
+           is_disk(setting) ? disk_of(&edit, setting - SET_DF0) : edit.shared;
+}
+
+/* the settings chosen from the stick, in the picker */
+static int picked(int setting)
+{
+    return is_disk(setting) || setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1 || setting == SET_SHARED;
+}
+
+/* ---- the picker: one folder of the choices at a time, made from the paths already read from the stick ---- */
+
+enum { ITEM_UP, ITEM_FOLDER, ITEM_HERE, ITEM_FILE, ITEM_NONE };
+static struct { uint8_t kind; uint16_t at; } view[2 * CHOICES + 3];
+static int view_count;
+static char pick_dir[H6_CONFIG_PATH_MAX + 2];          /* ends in '/' */
+
+static const char *pick_root(int setting)
+{
+    return is_disk(setting) ? "floppies/" : setting == SET_SHARED ? "shared/" : "harddrives/";
+}
+
+/* the length of dir if path lies in it, else 0 */
+static int inside(const char *path, const char *dir)
+{
+    int n = 0;
+    while (dir[n] && path[n] == dir[n])
+        n++;
+    return dir[n] ? 0 : n;
+}
+
+static int same_part(const char *a, const char *b)
+{
+    while (*a && *a != '/' && *a == *b)
+        a++, b++;
+    return (!*a || *a == '/') && (!*b || *b == '/');
+}
+
+static void view_add(int kind, int at)
+{
+    view[view_count].kind = (uint8_t)kind;
+    view[view_count++].at = (uint16_t)at;
+}
+
+static void view_build(int setting)
+{
+    const choices_t *from = files_of(setting);
+    const char *root = pick_root(setting);
+    int top = 0, folders_only = setting == SET_SHARED;
+
+    while (root[top] && pick_dir[top] == root[top])
+        top++;
+    view_count = 0;
+    if (pick_dir[top])
+        view_add(ITEM_UP, 0);
+    if (folders_only && from->count)
+        view_add(ITEM_HERE, 0);
+    int first = view_count;
+    for (int i = 0; i < from->count; i++) {
+        int n = inside(from->path[i], pick_dir), slash = 0;
+        if (!n)
+            continue;
+        for (int k = n; from->path[i][k]; k++)
+            if (from->path[i][k] == '/')
+                slash = 1;
+        if (!slash && !folders_only)
+            continue;                   /* a file: after the folders */
+        int seen = 0;
+        for (int v = first; v < view_count; v++)
+            if (same_part(from->path[view[v].at] + n, from->path[i] + n))
+                seen = 1;
+        if (!seen)
+            view_add(ITEM_FOLDER, i);
+    }
+    if (!folders_only)
+        for (int i = 0; i < from->count; i++) {
+            int n = inside(from->path[i], pick_dir), slash = 0;
+            /* a drive may also lie in baremetal/ itself: shown at the top */
+            if (!n && !pick_dir[top] && !is_disk(setting)) {
+                for (int k = 0; from->path[i][k]; k++)
+                    if (from->path[i][k] == '/')
+                        slash = 1;
+                if (!slash)
+                    view_add(ITEM_FILE, i);
+                continue;
+            }
+            if (!n)
+                continue;
+            for (int k = n; from->path[i][k]; k++)
+                if (from->path[i][k] == '/')
+                    slash = 1;
+            if (!slash)
+                view_add(ITEM_FILE, i);
+        }
+    view_add(ITEM_NONE, 0);
+}
+
+/* the name shown for an item, without the folder it is in */
+static void item_name(int i, char *to, int room)
+{
+    const choices_t *from = files_of(drop);
+    int kind = view[i].kind, k = 0;
+    const char *p = kind == ITEM_UP ? ".. (up a folder)" : kind == ITEM_HERE ? "use this folder" :
+                    kind == ITEM_NONE ? "none" : from->path[view[i].at];
+
+    if (kind == ITEM_FOLDER || kind == ITEM_FILE)
+        p += inside(p, pick_dir);
+    for (const uint8_t *q = (const uint8_t *)p; *q && !(kind == ITEM_FOLDER && *q == '/') && k < room - 2; q++)
+        if ((*q & 0xc0) != 0x80)
+            to[k++] = *q < 0x80 ? (char)*q : '?';
+    if (kind == ITEM_FOLDER)
+        to[k++] = '/';
+    to[k] = 0;
+}
+
+static void pick_up(void)
+{
+    int n = 0;
+    while (pick_dir[n])
+        n++;
+    for (n -= 1; n > 0 && pick_dir[n - 1] != '/'; n--)
+        ;
+    pick_dir[n] = 0;
+    view_build(drop);
+    drop_at = drop_top = 0;
+}
+
+static void pick_into(const char *path)
+{
+    int n = inside(path, pick_dir);
+    while (path[n] && path[n] != '/')
+        n++;
+    for (int i = 0; i < n; i++)
+        pick_dir[i] = path[i];
+    pick_dir[n] = '/';
+    pick_dir[n + 1] = 0;
+    view_build(drop);
+    drop_at = drop_top = 0;
+}
+
+static int pick_at_top(void)
+{
+    return !view_count || view[0].kind != ITEM_UP;
+}
+
+/* how many there are to choose from: the files, and "none" for all but the Kickstart */
+static int options(int setting)
+{
+    const choices_t *from = files_of(setting);
+
+    if (picked(setting))
+        return view_count;
+    if (from)
+        return from->count + (setting != SET_KICKSTART);
+    return setting == SET_STEREO ? (int)sizeof stereo_steps : setting == SET_DRIVES ? 4 : 2;
+}
+
+static int drop_rows(void);
+
+/* ---- the volume sliders: heard as they move, when the configuration is the running one ---- */
+
+static int running_machine(void);
+static int drag;                        /* the setting whose knob the mouse has, or 0 */
+static int slide_x, slide_w;            /* where the tracks are */
+
+static int is_slider(int setting) { return setting == SET_CLICK || setting == SET_HDSOUND; }
+
+static void slide(int setting, int value)
+{
+    uint8_t *volume = setting == SET_CLICK ? &edit.floppyclick : &edit.hardsound;
+
+    value = value < 0 ? 0 : value > 100 ? 100 : value;
+    if (*volume == value)
+        return;
+    *volume = (uint8_t)value;
+    want_draw = 1;
+    if (running_machine()) {
+        h6_audio_sounds(edit.floppyclick, edit.hardsound);
+        if (setting == SET_CLICK)
+            h6_audio_step();            /* a sample of it */
+        else
+            h6_audio_disk();
+    }
+}
+
+static void open_list(int setting)
+{
+    if (is_slider(setting))
+        return;
+    const choices_t *from = files_of(setting);
+
+    if (picked(setting)) {              /* begin in the folder of what is chosen now */
+        const char *value = path_of(setting), *root = pick_root(setting);
+        int n = inside(value, root) ? 0 : -1;
+        if (n == 0)
+            for (int i = 0; value[i]; i++)
+                if (value[i] == '/')
+                    n = i + 1;
+        const char *dir = n > 0 ? value : root;
+        int length = 0;
+        while (n > 0 ? length < n : dir[length] != 0)
+            length++;
+        for (int i = 0; i < length; i++)
+            pick_dir[i] = dir[i];
+        pick_dir[length] = 0;
+        view_build(setting);
+    }
+    int n = options(setting);
+
+    if (!n) {
+        say_note("there is nothing on the stick to choose from");
+        return;
+    }
+    drop = setting;
+    drop_at = 0;
+    if (picked(setting)) {
+        for (int i = 0; i < view_count; i++)
+            if (view[i].kind == ITEM_FILE && same_text(path_of(setting), from->path[view[i].at]))
+                drop_at = i;
+    } else if (from) {
+        drop_at = setting != SET_KICKSTART && !path_of(setting)[0] ? from->count : 0;
+        for (int i = 0; i < from->count; i++)
+            if (same_text(path_of(setting), from->path[i]))
+                drop_at = i;
+    } else if (setting == SET_STEREO) {
+        for (int i = 0; i < (int)sizeof stereo_steps; i++)
+            if (edit.stereo == stereo_steps[i])
+                drop_at = i;
+    } else if (setting == SET_DRIVES) {
+        drop_at = edit.floppydrives - 1;
+    } else if (setting == SET_VIDEO) {
+        drop_at = edit.ntsc;
+    } else {
+        drop_at = !(setting == SET_GRAPHICS ? edit.graphicscard : edit.fastmem);
+    }
+    drop_top = drop_at >= drop_rows() ? drop_at - drop_rows() + 1 : 0;
+}
+
+static void choose(int i)
+{
+    const choices_t *from = files_of(drop);
+
+    if (picked(drop)) {
+        if (i < 0 || i >= view_count)
+            return;
+        int kind = view[i].kind;
+        if (kind == ITEM_UP) {
+            pick_up();
+            return;
+        }
+        if (kind == ITEM_FOLDER) {
+            pick_into(from->path[view[i].at]);
+            return;
+        }
+        char *value = path_of(drop);
+        int k = 0;
+        if (kind == ITEM_FILE) {
+            const char *path = from->path[view[i].at];
+            for (; k < H6_CONFIG_PATH_MAX && path[k]; k++)
+                value[k] = path[k];
+        } else if (kind == ITEM_HERE) {
+            for (; pick_dir[k] && pick_dir[k + 1]; k++)
+                value[k] = pick_dir[k];
+        }
+        value[k] = 0;
+    } else if (from) {
+        char *value = path_of(drop);
+        value[0] = 0;
+        if (i < from->count)
+            for (int k = 0; k <= H6_CONFIG_PATH_MAX; k++)
+                if (!(value[k] = from->path[i][k]))
+                    break;
+    } else if (drop == SET_STEREO) {
+        edit.stereo = stereo_steps[i];
+    } else if (drop == SET_DRIVES) {
+        edit.floppydrives = (uint8_t)(i + 1);
+    } else if (drop == SET_VIDEO) {
+        edit.ntsc = (uint8_t)i;
+    } else if (drop == SET_GRAPHICS) {
+        edit.graphicscard = !i;
+    } else {
+        edit.fastmem = i ? 0 : 8;
+    }
+    if (!settings && is_disk(drop))
+        want_swap = 1;
+    drop = -1;
+    note_line[0] = 0;
+}
+
+/* up and down in the list that is down */
+static int drop_rows(void) { return picked(drop) ? PICK_ROWS : DROP_ROWS; }
+
+static void walk(int way)
+{
+    int n = options(drop);
+
+    drop_at = drop_at + way < 0 ? 0 : drop_at + way >= n ? n - 1 : drop_at + way;
+    if (drop_top > drop_at)
+        drop_top = drop_at;
+    if (drop_top < drop_at - drop_rows() + 1)
+        drop_top = drop_at - drop_rows() + 1;
+}
+
+/* a key while a name is being typed */
+static void type(uint8_t k, int shift)
+{
+    char c = 0;
+
+    if (k == KEY_ESCAPE) {
+        naming = 0;
+    } else if (k == KEY_RETURN || k == KEY_ENTER) {
+        if (typed_length) {
+            if (naming >= 4)        /* the Hard files page's names */
+                want_hf_name = 1;
+            else
+                want_named = 1;
+        }
+    } else if (k == 0x2a) {
+        if (typed_length)
+            typed[--typed_length] = 0;
+    } else if (k >= 0x04 && k <= 0x1d) {
+        c = (char)((shift ? 'A' : 'a') + k - 0x04);
+    } else if (k >= 0x1e && k <= 0x27) {
+        c = k == 0x27 ? '0' : (char)('1' + k - 0x1e);
+    } else if (k == 0x2c) {
+        c = typed_length ? ' ' : 0;
+    } else if (k == 0x2d) {
+        c = shift ? '_' : '-';
+    }
+    if (c && typed_length < TYPED_MOST) {
+        typed[typed_length++] = c;
+        typed[typed_length] = 0;
+    }
+    want_draw = 1;
+}
+
+static void ask_name(int what)
+{
+    naming = what;
+    typed_length = 0;
+    if (what == NAME_RENAME)
+        while (configs[config_chosen][typed_length] && typed_length < TYPED_MOST) {
+            typed[typed_length] = configs[config_chosen][typed_length];
+            typed_length++;
+        }
+    typed[typed_length] = 0;
+    want_draw = 1;
+}
+
+static int running(const char *name)
+{
+    return !h6_machine_stopped() && h6_setup_active() && same_text(name, h6_setup_name());
+}
+
+static void take_disks(void);
+static int running_machine(void);
+
+static void open_settings(void)
+{
+    if (!config_count)
+        return;
+    /* disks changed since the start belong to the running configuration's settings */
+    if (running_machine())
+        take_disks();
+    settings = 1;
+    want_lists = 1;
+    detail = 0;
+    cursor = 1;
+    note_line[0] = 0;
+}
+
+static void shut_settings(int keep)
+{
+    if (!keep) {
+        edit = saved;
+        if (running_machine())
+            h6_audio_sounds(edit.floppyclick, edit.hardsound);
+    }
+    drag = 0;
+    settings = cursor = 0;
+    drop = -1;
+}
+
+/* whether an action can be used now: with no configuration there is little to do, and a stopped Amiga has nothing to
+ * stop or to go back to */
+static int can(int what)
+{
+    if (what == ACT_STOP)
+        return !h6_machine_stopped();
+    if (what == ACT_CLOSE)
+        return !h6_machine_stopped();
+    return what == ACT_NEW || config_count;
+}
+
+/* the next usable action from `from` going `way`, as a cursor (from 1); `from` if there is none */
+static int next_action(int from, int way)
+{
+    for (int i = from + way; i >= 1 && i <= ACTIONS; i += way)
+        if (can(i - 1))
+            return i;
+    return from;
+}
+
+static void act(int what)
+{
+    if (what == ACT_NEW)
+        ask_name(NAME_NEW);
+    else if (what == ACT_CLOSE)
+        want_close = 1;
+    else if (what == ACT_STOP)
+        want_stop = 1;
+    else if (!config_count)
+        return;
+    else if (what == ACT_START)
+        want_use = 1;
+    else if (what == ACT_SETTINGS)
+        open_settings();
+    else if (what == ACT_DEFAULT)
+        want_default = 1;
+    else if (what == ACT_COPY)
+        ask_name(NAME_COPY);
+    else if (what == ACT_RENAME)
+        ask_name(NAME_RENAME);
+    else if (what == ACT_DELETE)
+        asking = 1;
+    want_draw = 1;
+}
+
 static void jump(int letter)
 {
-    for (int i = 1; i <= count; i++) {
-        int n = (chosen + i) % count;
-        if (lower((uint8_t)disks[n].name[0]) == letter) {
-            chosen = n;
-            follow();
-            want_draw = 1;
+    const choices_t *from = files_of(drop);
+
+    if (!from)
+        return;
+    if (picked(drop)) {
+        for (int i = 1; i <= view_count; i++) {
+            int n = (drop_at + i) % view_count;
+            char name[64];
+            item_name(n, name, sizeof name);
+            if (view[n].kind != ITEM_UP && view[n].kind != ITEM_NONE && lower((uint8_t)name[0]) == letter) {
+                walk(n - drop_at);
+                return;
+            }
+        }
+        return;
+    }
+    for (int i = 1; i <= from->count; i++) {
+        int n = (drop_at + i) % from->count;
+        const char *name = from->path[n];
+        for (const char *p = name; *p; p++)
+            if (*p == '/')
+                name = p + 1;
+        if (lower((uint8_t)name[0]) == letter) {
+            walk(n - drop_at);
             return;
         }
     }
 }
 
-static void press(uint8_t k, int shift)
+/* a key while a list or the picker is up */
+static void press_drop(uint8_t k)
 {
-    if (k == KEY_ESCAPE) {
+    if (k == KEY_UP || k == KEY_DOWN)
+        walk(k == KEY_UP ? -1 : 1);
+    else if (k == KEY_RETURN || k == KEY_ENTER)
+        choose(drop_at);
+    else if ((k == KEY_LEFT || k == 0x2a) && picked(drop) && !pick_at_top())
+        pick_up();
+    else if (k == KEY_ESCAPE || k == KEY_LEFT)
+        drop = -1;
+    else if (k >= 0x04 && k <= 0x1d)
+        jump('a' + k - 0x04);
+    else if (k >= 0x1e && k <= 0x27)
+        jump(k == 0x27 ? '0' : '1' + k - 0x1e);
+}
+
+/* a key in the Settings window */
+static void press_settings(uint8_t k)
+{
+    int rows = rows_of(detail), way = k == KEY_UP || k == KEY_LEFT ? -1 : 1;
+
+    if (drop >= 0) {
+        press_drop(k);
+    } else if (k == KEY_ESCAPE) {
+        shut_settings(0);
+    } else if (k == KEY_TAB) {
+        detail = (detail + 1) % DETAILS;
+        cursor = rows_of(detail) ? 1 : -1;
+    } else if (k == KEY_UP || k == KEY_DOWN) {
+        cursor += way;
+        if (!cursor)
+            cursor += way;
+        cursor = cursor < -1 ? -1 : cursor > rows + 3 ? rows + 3 : cursor;
+    } else if ((k == KEY_LEFT || k == KEY_RIGHT) && cursor > 0 && cursor <= rows &&
+               is_slider(detail_rows[detail][cursor - 1])) {
+        int setting = detail_rows[detail][cursor - 1];
+        slide(setting, (setting == SET_CLICK ? edit.floppyclick : edit.hardsound) + way * 10);
+    } else if (k == KEY_LEFT || k == KEY_RIGHT) {
+        if (cursor < 0)
+            detail = (detail + way + DETAILS) % DETAILS;
+        else if (cursor > rows)
+            cursor = cursor + way <= rows ? rows + 1 : cursor + way > rows + 3 ? rows + 3 : cursor + way;
+        else if (k == KEY_RIGHT)
+            open_list(detail_rows[detail][cursor - 1]);
+    } else if (k == KEY_RETURN || k == KEY_ENTER) {
+        if (cursor < 0)
+            cursor = 1;
+        else if (cursor <= rows)
+            open_list(detail_rows[detail][cursor - 1]);
+        else if (cursor == rows + 1)
+            want_ok = 1;
+        else if (cursor == rows + 2)
+            shut_settings(0);
+        else
+            want_save = 1;
+    }
+}
+
+/* a key on the Configurations screen */
+static int strip_shown(void)
+{
+    return config_count && !h6_machine_stopped() && running(edit_name);
+}
+
+/* the disk after this one in its set: the number after "disk" in the name (or else its last number) one higher, or 1
+ * again after the last */
+static int next_disk(const char *path, char *out)
+{
+    int length = 0, name = 0, at = -1, end;
+
+    while (path[length]) {
+        if (path[length] == '/')
+            name = length + 1;
+        length++;
+    }
+    for (int i = name; i + 4 < length; i++)
+        if (lower((uint8_t)path[i]) == 'd' && lower((uint8_t)path[i + 1]) == 'i' && lower((uint8_t)path[i + 2]) == 's' &&
+            lower((uint8_t)path[i + 3]) == 'k') {
+            int k = i + 4;
+            while (path[k] == ' ' || path[k] == '_' || path[k] == '-')
+                k++;
+            if (path[k] >= '0' && path[k] <= '9')
+                at = k;
+        }
+    if (at < 0)
+        for (int i = length - 5; i >= name; i--)
+            if (path[i] >= '0' && path[i] <= '9') {
+                at = i;
+                while (at > name && path[at - 1] >= '0' && path[at - 1] <= '9')
+                    at--;
+                break;
+            }
+    if (at < 0)
+        return 0;
+    int number = 0;
+    for (end = at; path[end] >= '0' && path[end] <= '9' && number < 1000; end++)
+        number = number * 10 + path[end] - '0';
+    for (int attempt = 0; attempt < 2; attempt++) {
+        int want = attempt ? 1 : number + 1, n = 0, digits[6], count = 0;
+        for (int v = want; v || !count; v /= 10)
+            digits[count++] = v % 10;
+        for (int i = 0; i < at; i++)
+            out[n++] = path[i];
+        for (int i = count; i < end - at; i++)
+            out[n++] = '0';
+        while (count && n < H6_CONFIG_PATH_MAX)
+            out[n++] = (char)('0' + digits[--count]);
+        for (int i = end; path[i] && n < H6_CONFIG_PATH_MAX; i++)
+            out[n++] = path[i];
+        out[n] = 0;
+        for (int i = 0; i < floppies.count; i++) {
+            const char *a = floppies.path[i], *b = out;
+            while (*a && lower((uint8_t)*a) == lower((uint8_t)*b))
+                a++, b++;
+            if (!*a && !*b && !same_text(floppies.path[i], path)) {
+                for (int k = 0; k <= H6_CONFIG_PATH_MAX; k++)
+                    if (!(out[k] = floppies.path[i][k]))
+                        break;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void press_configs(uint8_t k)
+{
+    int way = k == KEY_UP || k == KEY_LEFT ? -1 : 1;
+
+    if (drop >= 0 && !settings) {
+        press_drop(k);
+    } else if (!settings && !asking && k >= 0x1e && k <= 0x27 && strip_shown() &&
+               (k == 0x27 ? 0 : k - 0x1e + 1) < units) {
+        want_pick = (k == 0x27 ? 0 : k - 0x1e + 1) + 1;
+    } else if (asking) {
+        if (k == KEY_RETURN || k == KEY_ENTER)
+            want_delete = 1;
+        else if (k == KEY_ESCAPE)
+            asking = 0;
+    } else if (settings) {
+        press_settings(k);
+    } else if (k == KEY_ESCAPE) {
         want_close = 1;
     } else if (k == KEY_TAB) {
-        page ^= 1;
-        want_draw = 1;
-    } else if (k == KEY_RETURN || k == KEY_ENTER) {
-        if (page) {
-            want_close = want_restart = 1;
+        page = 0;
+        hf_cursor = 0;
+        want_hf_scan = 1;
+        cursor = 0;
+    } else if (k == KEY_UP || k == KEY_DOWN) {
+        if (!cursor) {
+            if (config_chosen + way >= 0 && config_chosen + way < config_count) {
+                config_chosen += way;
+                want_load = 1;
+            }
         } else {
-            want_insert = 1;
-            want_restart = shift;
+            cursor = next_action(cursor, way);
         }
-    } else if (page) {
-        return;
-    } else if (k == KEY_LEFT || k == KEY_RIGHT) {
-        drive ^= 1;
-        want_draw = 1;
-    } else if (count && (k == KEY_UP || k == KEY_DOWN)) {
-        chosen = (chosen + (k == KEY_UP ? count - 1 : 1)) % count;
-        follow();
-        want_draw = 1;
-    } else if (count && k >= 0x04 && k <= 0x1d) {
-        jump('a' + k - 0x04);
-    } else if (count && k >= 0x1e && k <= 0x27) {
-        jump(k == 0x27 ? '0' : '1' + k - 0x1e);
+    } else if (k == KEY_LEFT) {
+        cursor = 0;
+    } else if (k == KEY_RIGHT) {
+        if (!cursor)
+            cursor = next_action(0, 1);
+    } else if (k == KEY_RETURN || k == KEY_ENTER) {
+        act(cursor ? cursor - 1 : ACT_SETTINGS);
+    } else if (k == 0x04 + 'd' - 'a') {
+        act(ACT_DEFAULT);
+    } else if (k == 0x04 + 'n' - 'a') {
+        act(ACT_NEW);
+    } else if (k == 0x04 + 'r' - 'a') {
+        act(ACT_RENAME);
+    } else if (k == 0x4c) {                         /* Delete */
+        act(ACT_DELETE);
     }
+    want_draw = 1;
+}
+
+/* ---- the Hard files page: what is in baremetal/harddrives, made, copied, renamed and deleted there ---- */
+
+#define HF_MOST     64
+#define HF_NAME     104                 /* what the stick writer takes */
+#define HF_FOLDER   "baremetal/harddrives/"
+enum { HF_NEW, HF_COPY, HF_RENAME, HF_DELETE, HF_ACTIONS };
+enum { NAME_HF_NEW = 4, NAME_HF_COPY, NAME_HF_RENAME };
+static const uint32_t hf_sizes[] = { 100, 250, 500, 1000, 2000 };          /* MB */
+static const char *const hf_size_names[] = { "100 MB", "250 MB", "500 MB", "1 GB", "2 GB" };
+#define HF_SIZES    5
+static struct hardfile {
+    char name[HF_NAME + 1];
+    uint32_t mb;
+    char used[64];                      /* the configurations that name it */
+    uint8_t live;                       /* and whether the running Amiga has it */
+} hf[HF_MOST];
+static int hf_hdf;                          /* a new file is a .vhd, or with this a .hdf */
+static int hf_count, hf_chosen, hf_asking, hf_size = 2;
+static volatile int want_hf_delete, want_hf_cancel;
+static h6_job_t job;
+static int job_on, job_shown;
+static int before(const char *a, const char *b);
+static int write_file(const char *name, const char *suffix, const char *text, int length);
+
+static void put_text(char *to, int room, const char *from)
+{
+    int n = 0;
+    while (to[n])
+        n++;
+    while (*from && n < room - 1)
+        to[n++] = *from++;
+    to[n] = 0;
+}
+
+/* "harddrives/NAME" as a configuration writes it, against a file of the list */
+static int names_file(const char *path, const char *name)
+{
+    const char *f = "harddrives/";
+
+    while (*f)
+        if (lower((uint8_t)*path++) != *f++)
+            return 0;
+    while (*path && lower((uint8_t)*path) == lower((uint8_t)*name))
+        path++, name++;
+    return !*path && !*name;
+}
+
+static void hf_scan(void)
+{
+    share_entry_t folder, entry;
+    share_dir_t at;
+    static h6_config_t other;
+    static char names[CONFIGS][H6_CONFIG_NAME_MAX + 1];
+    char err[H6_CONFIG_ERR_MAX];
+
+    hf_count = 0;
+    if (!usb_h6_disk_sectors() || share_open(raw_read) || share_lookup(0, "baremetal/harddrives", &folder) != 1 ||
+        !folder.directory)
+        return;
+    share_dir_open(&folder, &at);
+    while (hf_count < HF_MOST && share_dir_next(&at, &entry) == 1) {
+        if (entry.directory || entry.name[0] == '.')
+            continue;
+        int n = 0, plain = 1;
+        for (; entry.name[n]; n++)
+            plain &= (uint8_t)entry.name[n] >= 0x20 && (uint8_t)entry.name[n] < 0x7f;
+        if (!plain || n > HF_NAME)
+            continue;
+        int i = hf_count++;
+        while (i && before(entry.name, hf[i - 1].name)) {
+            hf[i] = hf[i - 1];
+            i--;
+        }
+        for (int k = 0; k <= n; k++)
+            hf[i].name[k] = entry.name[k];
+        hf[i].mb = (uint32_t)(entry.size >> 20);
+        hf[i].used[0] = hf[i].live = 0;
+    }
+    int configs_there = h6_config_list(names, CONFIGS, err, sizeof err);
+    for (int c = 0; c < configs_there && c < CONFIGS; c++) {
+        h6_config_load(names[c], &other, err, sizeof err);
+        for (int i = 0; i < hf_count; i++)
+            if (names_file(other.harddrive, hf[i].name) || names_file(other.harddrive1, hf[i].name)) {
+                if (hf[i].used[0])
+                    put_text(hf[i].used, sizeof hf[i].used, ", ");
+                put_text(hf[i].used, sizeof hf[i].used, names[c]);
+            }
+    }
+    if (!h6_machine_stopped())
+        for (int i = 0; i < hf_count; i++)
+            hf[i].live = names_file(h6_setup()->harddrive, hf[i].name) || names_file(h6_setup()->harddrive1, hf[i].name);
+    if (hf_chosen >= hf_count)
+        hf_chosen = hf_count ? hf_count - 1 : 0;
+    want_lists = 1;
+}
+
+/* what the running Amiga has open must stay as it is */
+static int hf_can(int what)
+{
+    return what == HF_NEW || (hf_count && !hf[hf_chosen].live);
+}
+
+static void hf_act(int what)
+{
+    want_draw = 1;
+    if (job_on || !hf_can(what))
+        return;
+    note_line[0] = 0;
+    if (what == HF_DELETE) {
+        hf_asking = 1;
+        return;
+    }
+    naming = what == HF_NEW ? NAME_HF_NEW : what == HF_COPY ? NAME_HF_COPY : NAME_HF_RENAME;
+    typed_length = 0;
+    if (what == HF_RENAME)              /* the name without its ending, which stays */
+        while (hf[hf_chosen].name[typed_length] && typed_length < TYPED_MOST) {
+            typed[typed_length] = hf[hf_chosen].name[typed_length];
+            typed_length++;
+        }
+    for (int i = typed_length - 1; i > 0; i--)
+        if (typed[i] == '.') {
+            typed_length = i;
+            break;
+        }
+    typed[typed_length] = 0;
+}
+
+static void press_hardfiles(uint8_t k)
+{
+    int way = k == KEY_UP || k == KEY_LEFT ? -1 : 1;
+
+    want_draw = 1;
+    if (job_on) {
+        if (k == KEY_ESCAPE)
+            want_hf_cancel = 1;
+    } else if (hf_asking) {
+        if (k == KEY_RETURN || k == KEY_ENTER)
+            want_hf_delete = 1;
+        else if (k == KEY_ESCAPE)
+            hf_asking = 0;
+    } else if (k == KEY_ESCAPE) {
+        want_close = 1;
+    } else if (k == KEY_TAB) {
+        page = 1;
+    } else if (k == KEY_UP || k == KEY_DOWN) {
+        if (!hf_cursor) {
+            if (hf_chosen + way >= 0 && hf_chosen + way < hf_count)
+                hf_chosen += way;
+        } else {
+            for (int i = hf_cursor + way; i >= 1 && i <= HF_ACTIONS; i += way)
+                if (hf_can(i - 1)) {
+                    hf_cursor = i;
+                    break;
+                }
+        }
+    } else if (k == KEY_LEFT) {
+        hf_cursor = 0;
+    } else if (k == KEY_RIGHT) {
+        if (!hf_cursor)
+            hf_cursor = 1;
+    } else if ((k == KEY_RETURN || k == KEY_ENTER) && hf_cursor) {
+        hf_act(hf_cursor - 1);
+    } else if (k == 0x04 + 'n' - 'a') {
+        hf_act(HF_NEW);
+    } else if (k == 0x04 + 'r' - 'a') {
+        hf_act(HF_RENAME);
+    } else if (k == 0x4c) {
+        hf_act(HF_DELETE);
+    }
+}
+
+/* the path on the stick of a file in the list, or of the typed name with an ending */
+static void hf_path(char *to, int room, const char *name)
+{
+    to[0] = 0;
+    put_text(to, room, HF_FOLDER);
+    put_text(to, room, name);
+}
+
+/* the typed name with the chosen file's ending, or .hdf */
+static void hf_typed_name(char *to, int room, const char *like)
+{
+    const char *end = ".hdf";
+
+    for (const char *p = like; p && *p; p++)
+        if (*p == '.')
+            end = p;
+    to[0] = 0;
+    put_text(to, room, typed);
+    /* not twice, if it was typed */
+    int n = 0, m = 0;
+    while (typed[n])
+        n++;
+    while (end[m])
+        m++;
+    int i = 0;
+    while (n > m && i < m && lower((uint8_t)typed[n - m + i]) == lower((uint8_t)end[i]))
+        i++;
+    if (!(n > m && i == m))
+        put_text(to, room, end);
+}
+
+/* the configurations that name a renamed file follow it */
+static void hf_follow(const char *was, const char *now)
+{
+    static h6_config_t other;
+    static char names[CONFIGS][H6_CONFIG_NAME_MAX + 1], text[H6_CONFIG_FILE_MAX + 1];
+    char err[H6_CONFIG_ERR_MAX];
+
+    if (share_open(raw_read))
+        return;
+    int n = h6_config_list(names, CONFIGS, err, sizeof err);
+    for (int c = 0; c < n && c < CONFIGS; c++) {
+        if (share_open(raw_read))
+            return;
+        h6_config_load(names[c], &other, err, sizeof err);
+        int changed = 0;
+        for (int unit = 0; unit < 2; unit++) {
+            char *path = unit ? other.harddrive1 : other.harddrive;
+            if (!names_file(path, was))
+                continue;
+            path[0] = 0;
+            put_text(path, H6_CONFIG_PATH_MAX + 1, "harddrives/");
+            put_text(path, H6_CONFIG_PATH_MAX + 1, now);
+            changed = 1;
+        }
+        if (changed) {
+            int length = h6_config_format(&other, text, sizeof text);
+            if (length > 0 && write_file(names[c], ".cfg", text, length))
+                return;
+        }
+    }
+}
+
+static void hf_named(int what)
+{
+    static char path[sizeof HF_FOLDER + HF_NAME + 8], file[HF_NAME + 8], was[HF_NAME + 1];
+    const char *like = what == NAME_HF_NEW ? (hf_hdf ? ".hdf" : ".vhd") : !hf_count ? 0 : hf[hf_chosen].name;
+
+    if (!usb_h6_disk_sectors() || share_open(raw_read)) {
+        say_note("there is no stick");
+        return;
+    }
+    hf_typed_name(file, sizeof file, like);
+    for (int i = 0; i < hf_count; i++) {
+        const char *a = hf[i].name, *b = file;
+        while (*a && lower((uint8_t)*a) == lower((uint8_t)*b))
+            a++, b++;
+        if (!*a && !*b) {
+            say_note("there is one with that name already");
+            return;
+        }
+    }
+    note_line[0] = 0;
+    if (what == NAME_HF_NEW) {
+        hf_path(path, sizeof path, file);
+        if (hf_hdf ? h6_create_begin(&job, stick_rw, path, hf_sizes[hf_size] * 1048576u, note_line, sizeof note_line)
+                   : h6_create_vhd_begin(&job, stick_rw, path, hf_sizes[hf_size] * 1048576u, note_line, sizeof note_line))
+            return;
+        job_on = 1;
+        job_shown = 0;
+        return;
+    }
+    if (!like)
+        return;
+    hf_path(path, sizeof path, like);
+    if (what == NAME_HF_COPY) {
+        if (h6_copy_begin(&job, stick_rw, path, file, note_line, sizeof note_line))
+            return;
+        job_on = 1;
+        job_shown = 0;
+        return;
+    }
+    for (int i = 0; i <= HF_NAME; i++)
+        was[i] = like[i];
+    if (h6_rename_file(stick_rw, path, file, note_line, sizeof note_line))
+        return;
+    if (usb_h6_disk_flush()) {
+        say_note("the stick did not take the flush");
+        return;
+    }
+    hf_follow(was, file);
+    say_note("Renamed.");
+    hf_scan();
+}
+
+static void hf_delete(void)
+{
+    static char path[sizeof HF_FOLDER + HF_NAME + 8];
+
+    if (!hf_count || !usb_h6_disk_sectors() || share_open(raw_read))
+        return;
+    note_line[0] = 0;
+    hf_path(path, sizeof path, hf[hf_chosen].name);
+    if (h6_delete_file(stick_rw, path, note_line, sizeof note_line))
+        return;
+    if (usb_h6_disk_flush())
+        say_note("the stick did not take the flush");
+    else
+        say_note("Deleted.");
+    hf_scan();
+}
+
+/* what the page asked for, and a piece of a copy or a new file each time round */
+static void hf_work(void)
+{
+    if (want_lists && drop < 0) {
+        want_lists = 0;
+        scan_choices();
+        want_draw = 1;
+    }
+    if (want_hf_scan) {
+        want_hf_scan = 0;
+        hf_scan();
+        want_draw = 1;
+    }
+    if (want_hf_name) {
+        int what = naming;
+        want_hf_name = 0;
+        naming = 0;
+        hf_named(what);
+        want_draw = 1;
+    }
+    if (want_hf_delete) {
+        want_hf_delete = hf_asking = 0;
+        hf_delete();
+        want_draw = 1;
+    }
+    if (want_hf_cancel) {
+        want_hf_cancel = 0;
+        if (job_on) {
+            h6_job_cancel(&job);
+            job_on = 0;
+            say_note("Cancelled.");
+            hf_scan();
+            want_draw = 1;
+        }
+    }
+    if (job_on) {
+        int r = h6_job_step(&job, note_line, sizeof note_line);
+        if (r == 1) {
+            if (++job_shown % 4 == 0)
+                want_draw = 1;
+            return;
+        }
+        job_on = 0;
+        if (!r) {
+            say_note(usb_h6_disk_flush() ? "the stick did not take the flush" : "Done.");
+        }
+        hf_scan();
+        want_draw = 1;
+    }
+}
+
+static void press(uint8_t k, int shift)
+{
+    if (naming && (page == 2 || page == 0)) {
+        if (naming >= NAME_HF_NEW && (k == KEY_LEFT || k == KEY_RIGHT)) {
+            hf_size = (hf_size + (k == KEY_LEFT ? HF_SIZES - 1 : 1)) % HF_SIZES;
+            want_draw = 1;
+        } else if (naming == NAME_HF_NEW && (k == KEY_UP || k == KEY_DOWN)) {
+            hf_hdf = !hf_hdf;
+            want_draw = 1;
+        } else {
+            type(k, shift);
+        }
+    } else if (page == 2) {
+        press_configs(k);
+    } else if (page == 0) {
+        press_hardfiles(k);
+        if (page == 1)
+            want_draw = 1;
+    } else {
+        if (k == KEY_ESCAPE) {
+            want_close = 1;
+        } else if (k == KEY_TAB) {
+            page = 2;
+            cursor = 0;
+            want_draw = 1;
+        }
+    }
+}
+
+int h6_menu_showing(void)
+{
+    return up;
 }
 
 int h6_menu_keyboard(const uint8_t report[8])
@@ -163,10 +1267,19 @@ int h6_menu_keyboard(const uint8_t report[8])
         if (k < 4 || has(last, k))
             continue;
         if (k == KEY_HOME || k == KEY_F12) {
-            if (up)
+            static uint64_t opened;
+            uint64_t now, hz;
+            asm volatile("mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(now), "=r"(hz));
+            if (opened && now - opened < hz / 2) {
+                want_pick = 1;              /* twice: DF0's picker */
+                quick_return = 1;
+                opened = 0;
+            } else if (up) {
                 want_close = 1;
-            else
+            } else {
                 want_open = 1;
+                opened = now;
+            }
         } else if (up) {
             press(k, (report[0] & 0x22) != 0);
         }
@@ -246,15 +1359,7 @@ static void scan(void)
 }
 
 /* read an image and put it in DF0, with the change of disk the Amiga can see */
-static void note(int at, const char *name)
-{
-    int i = 0;
-    for (; name[i] && i < NAME_MOST; i++)
-        in[at][i] = name[i];
-    in[at][i] = 0;
-}
-
-static int insert(int into, const share_entry_t *file)
+static int insert(int into, const share_entry_t *file, int at_once)
 {
     if (file->size != 901120 && file->size != 1802240) {
         kprintf("[H6] not a disk image: wrong size\n");
@@ -264,12 +1369,467 @@ static int insert(int into, const share_entry_t *file)
     uint8_t *image = calloc(1, size);
     int ok = image && share_read(file, 0, image, size) == (int32_t)size;
     if (ok) {
-        h6_disk_change(into, image, size);
-        note(into, file->name);
+        h6_disk_change(into, image, size, at_once);
+        utf8_path(in_path[into], "floppies/", file->name);
     } else
         kprintf("[H6] could not read the disk image\n");
     free(image);
     return ok ? 0 : -1;
+}
+
+void h6_floppy_drives(int count)
+{
+    units = count < 1 ? 1 : count > DRIVES ? DRIVES : count;
+    h6_disk_connect(units);
+    for (int d = units; d < DRIVES; d++)
+        h6_floppy_set(d, 0);
+}
+
+void h6_floppy_set(int into, const share_entry_t *file)
+{
+    if (file && !insert(into, file, 1)) {
+        /* it may be from another folder than the popup's: keep the configuration's own path */
+        h6_config_t *now = (h6_config_t *)h6_setup();
+        const char *path = disk_of(now, into);
+        for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
+            if (!(in_path[into][i] = path[i]))
+                break;
+        return;
+    }
+    h6_disk_change(into, 0, 0, 1);
+    in_path[into][0] = 0;
+}
+
+static int ends(const char *name, const char *suffix)
+{
+    int n = 0, m = 0;
+    while (name[n])
+        n++;
+    while (suffix[m])
+        m++;
+    if (n <= m)
+        return 0;
+    for (int i = 0; i < m; i++)
+        if (lower((uint8_t)name[n - m + i]) != suffix[i])
+            return 0;
+    return 1;
+}
+
+/* the files of a folder below baremetal/ ("" or ending in '/') that a setting could name */
+static void offer(choices_t *to, const char *below, int want_roms)
+{
+    char path[64] = "baremetal/";
+    share_entry_t folder, entry;
+    share_dir_t at;
+    int n = 10;
+
+    for (const char *p = below; *p && n < 62; p++)
+        path[n++] = *p;
+    path[n] = 0;
+    if (share_lookup(0, path, &folder) != 1 || !folder.directory || share_dir_open(&folder, &at))
+        return;
+    while (to->count < CHOICES && share_dir_next(&at, &entry) == 1) {
+        if (entry.directory || entry.hidden || entry.name[0] == '.')
+            continue;
+        if (want_roms ? entry.size != 0x40000 && entry.size != 0x80000
+                      : !ends(entry.name, ".vhd") && !ends(entry.name, ".hdf"))
+            continue;
+        utf8_path(to->path[to->count++], below, entry.name);
+    }
+}
+
+/* the disks or drives in a folder and the folders in it, by path */
+static void offer_tree(choices_t *to, const share_entry_t *folder, const char *prefix, int disks_wanted, int depth)
+{
+    char path[H6_CONFIG_PATH_MAX + 1];
+    share_entry_t entry;
+    share_dir_t at;
+
+    if (share_dir_open(folder, &at))
+        return;
+    while (to->count < CHOICES && share_dir_next(&at, &entry) == 1) {
+        if (entry.hidden || entry.name[0] == '.')
+            continue;
+        utf8_path(path, prefix, entry.name);
+        if (entry.directory) {
+            int n = 0;
+            while (path[n])
+                n++;
+            if (depth && n < H6_CONFIG_PATH_MAX - 2) {
+                path[n] = '/';
+                path[n + 1] = 0;
+                offer_tree(to, &entry, path, disks_wanted, depth - 1);
+            }
+            continue;
+        }
+        if (disks_wanted ? !is_adf(entry.name) : !ends(entry.name, ".vhd") && !ends(entry.name, ".hdf"))
+            continue;
+        int i = to->count++;
+        while (i && before(path, to->path[i - 1])) {
+            for (int k = 0; k <= H6_CONFIG_PATH_MAX; k++)
+                to->path[i][k] = to->path[i - 1][k];
+            i--;
+        }
+        for (int k = 0; k <= H6_CONFIG_PATH_MAX; k++)
+            if (!(to->path[i][k] = path[k]))
+                break;
+    }
+}
+
+/* "shared" and the folders in it */
+static void offer_folders(choices_t *to, const share_entry_t *folder, const char *prefix, int depth)
+{
+    char path[H6_CONFIG_PATH_MAX + 1];
+    share_entry_t entry;
+    share_dir_t at;
+
+    if (share_dir_open(folder, &at))
+        return;
+    while (to->count < CHOICES && share_dir_next(&at, &entry) == 1) {
+        if (!entry.directory || entry.hidden || entry.name[0] == '.')
+            continue;
+        utf8_path(path, prefix, entry.name);
+        int n = 0;
+        while (path[n])
+            n++;
+        for (int k = 0; k <= n; k++)
+            to->path[to->count][k] = path[k];
+        to->count++;
+        if (depth && n < H6_CONFIG_PATH_MAX - 2) {
+            path[n] = '/';
+            path[n + 1] = 0;
+            offer_folders(to, &entry, path, depth - 1);
+        }
+    }
+}
+
+static void scan_choices(void)
+{
+    share_entry_t folder;
+
+    roms.count = drives.count = floppies.count = folders.count = 0;
+    if (!usb_h6_disk_sectors() || share_open(raw_read))
+        return;
+    offer(&roms, "roms/", 1);
+    offer(&roms, "", 1);
+    if (share_lookup(0, "baremetal/harddrives", &folder) == 1 && folder.directory)
+        offer_tree(&drives, &folder, "harddrives/", 0, 3);
+    offer(&drives, "", 0);
+    if (share_lookup(0, "baremetal/floppies", &folder) == 1 && folder.directory)
+        offer_tree(&floppies, &folder, "floppies/", 1, 3);
+    if (share_lookup(0, "baremetal/shared", &folder) == 1 && folder.directory)
+        utf8_path(folders.path[folders.count++], "", "shared");
+    if (folders.count)
+        offer_folders(&folders, &folder, "shared/", 2);
+}
+
+static void name_edit(const char *name)
+{
+    int i = 0;
+    for (; name[i] && i < H6_CONFIG_NAME_MAX; i++)
+        edit_name[i] = name[i];
+    edit_name[i] = 0;
+}
+
+static void say_note(const char *t)
+{
+    int i = 0;
+    for (; t[i] && i < H6_CONFIG_ERR_MAX - 1; i++)
+        note_line[i] = t[i];
+    note_line[i] = 0;
+}
+
+/* the disks in the drives now are part of what is saved */
+static void take_disks(void)
+{
+    for (int d = 0; d < units; d++) {
+        char *to = disk_of(&edit, d);
+        for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
+            if (!(to[i] = in_path[d][i]))
+                break;
+    }
+}
+
+/* the names on the stick, the marked one kept on `mark` if it is there, and which one the machine starts with */
+static void list_configs(const char *mark)
+{
+    char err[H6_CONFIG_ERR_MAX];
+
+    config_count = config_chosen = 0;
+    default_name[0] = 0;
+    if (!usb_h6_disk_sectors() || share_open(raw_read))
+        return;
+    int n = h6_config_list(configs, CONFIGS, err, sizeof err);
+    config_count = n < 0 ? 0 : n > CONFIGS ? CONFIGS : n;
+    for (int i = 0; i < config_count; i++)
+        if (same_text(configs[i], mark))
+            config_chosen = i;
+    if (h6_config_default(default_name, err, sizeof err) != 1)
+        default_name[0] = 0;
+}
+
+static void load_chosen(void)
+{
+    if (!config_count || !usb_h6_disk_sectors() || share_open(raw_read))
+        return;
+    note_line[0] = 0;
+    h6_config_load(configs[config_chosen], &edit, note_line, sizeof note_line);
+    name_edit(configs[config_chosen]);
+    saved = edit;
+    on_stick = 1;
+}
+
+/* the configurations on the stick, the one in use marked */
+static void scan_configs(void)
+{
+    cursor = naming = asking = detail = settings = 0;
+    drop = -1;
+    scan_choices();
+    edit = *h6_setup();
+    name_edit(h6_setup_name()[0] ? h6_setup_name() : "Workbench");
+    saved = edit;
+    list_configs(edit_name);
+    load_chosen();
+    say_note(h6_setup_error());
+}
+
+static int stick_rw(uint32_t lba, uint32_t n, void *data, int write)
+{
+    return usb_h6_disk(lba, n, data, write);
+}
+
+/* a file of baremetal/configs: 0, or -1 with why in note_line */
+static int write_file(const char *name, const char *suffix, const char *text, int length)
+{
+    char path[sizeof "baremetal/configs/" + H6_CONFIG_NAME_MAX + 4];
+    int n = 0;
+
+    for (const char *p = "baremetal/configs/"; *p; p++)
+        path[n++] = *p;
+    while (*name)
+        path[n++] = *name++;
+    while (*suffix)
+        path[n++] = *suffix++;
+    path[n] = 0;
+    if (h6_write_file(stick_rw, path, text, (uint32_t)length, note_line, sizeof note_line))
+        return -1;
+    if (usb_h6_disk_flush()) {
+        say_note("the stick did not take the flush");
+        return -1;
+    }
+    return 0;
+}
+
+/* the settings on the screen into NAME.cfg: 0, or -1 */
+static int running_machine(void)
+{
+    return !h6_setup_active() || running(edit_name);
+}
+
+/* put into the drives what the saved settings name, where that differs from what is in them */
+static void apply_disks(void)
+{
+    static char path[H6_CONFIG_PATH_MAX + 1];
+
+    if (!running_machine() || !usb_h6_disk_sectors())
+        return;
+    for (int d = 0; d < units; d++) {
+        const char *want = disk_of(&edit, d);
+        share_entry_t file;
+        if (same_text(want, in_path[d]))
+            continue;
+        for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
+            if (!(path[i] = want[i]))
+                break;
+        if (path[0] && !share_open(raw_read) && h6_config_file(path, &file) == 1 && !insert(d, &file, 0)) {
+            /* insert() takes it to be from floppies/: keep the path the settings have */
+            for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
+                if (!(in_path[d][i] = path[i]))
+                    break;
+        } else {
+            h6_disk_change(d, 0, 0, 0);
+            in_path[d][0] = 0;
+        }
+    }
+}
+
+static int save(void)
+{
+    static char text[H6_CONFIG_FILE_MAX + 1];
+
+    note_line[0] = 0;
+    if (!usb_h6_disk_sectors() || share_open(raw_read)) {
+        say_note("there is no stick");
+        return -1;
+    }
+    if (h6_config_validate(&edit, note_line, sizeof note_line))
+        return -1;
+    int length = h6_config_format(&edit, text, sizeof text);
+    if (length < 0) {
+        say_note("these settings cannot be written to a file");
+        return -1;
+    }
+    if (write_file(edit_name, ".cfg", text, length))
+        return -1;
+    saved = edit;
+    on_stick = 1;
+    list_configs(edit_name);
+    say_note("Saved.");
+    if (settings) {
+        apply_disks();
+        if (running_machine())
+            h6_audio_sounds(edit.floppyclick, edit.hardsound);
+    }
+    return 0;
+}
+
+static int delete_file(const char *name, const char *suffix);
+
+static void save_default(void)
+{
+    static char text[2 * H6_CONFIG_NAME_MAX + 16];
+
+    if (!usb_h6_disk_sectors() || share_open(raw_read)) {
+        say_note("there is no stick");
+        return;
+    }
+    if (same_text(edit_name, default_name)) {
+        if (!delete_file("default.txt", "")) {
+            list_configs(edit_name);
+            say_note("No default: the machine will wait at this screen.");
+        }
+        return;
+    }
+    int length = h6_config_format_default(edit_name, text, sizeof text);
+    if (length < 0)
+        say_note("that name cannot be the default");
+    else if (!write_file("default.txt", "", text, length)) {
+        list_configs(edit_name);
+        say_note("This is what the machine starts with now.");
+    }
+}
+
+static int delete_file(const char *name, const char *suffix)
+{
+    char path[sizeof "baremetal/configs/" + H6_CONFIG_NAME_MAX + 4];
+    int n = 0;
+
+    for (const char *p = "baremetal/configs/"; *p; p++)
+        path[n++] = *p;
+    while (*name)
+        path[n++] = *name++;
+    while (*suffix)
+        path[n++] = *suffix++;
+    path[n] = 0;
+    if (h6_delete_file(stick_rw, path, note_line, sizeof note_line))
+        return -1;
+    if (usb_h6_disk_flush()) {
+        say_note("the stick did not take the flush");
+        return -1;
+    }
+    return 0;
+}
+
+/* the marked configuration off the stick; a default.txt that named it goes first, so it never names nothing */
+static void delete_chosen(void)
+{
+    if (!config_count || !usb_h6_disk_sectors() || share_open(raw_read))
+        return;
+    note_line[0] = 0;
+    if (same_text(configs[config_chosen], default_name) && delete_file("default.txt", ""))
+        return;
+    if (delete_file(configs[config_chosen], ".cfg"))
+        return;
+    int was = config_chosen;
+    list_configs("");
+    config_chosen = was < config_count ? was : config_count ? config_count - 1 : 0;
+    if (config_count)
+        load_chosen();
+    else
+        on_stick = 0;
+    say_note("Deleted.");
+}
+
+/* "NAME.cfg" or its path below the stick's root */
+static void config_path(char *path, const char *prefix, const char *name)
+{
+    int n = 0;
+
+    while (*prefix)
+        path[n++] = *prefix++;
+    while (*name)
+        path[n++] = *name++;
+    for (const char *p = ".cfg"; *p; p++)
+        path[n++] = *p;
+    path[n] = 0;
+}
+
+static void rename_chosen(void)
+{
+    static char path[sizeof "baremetal/configs/" + H6_CONFIG_NAME_MAX + 4];
+    static char file[H6_CONFIG_NAME_MAX + 5], was[H6_CONFIG_NAME_MAX + 1];
+    static char text[2 * H6_CONFIG_NAME_MAX + 16];
+
+    if (!config_count || !usb_h6_disk_sectors() || share_open(raw_read))
+        return;
+    for (int i = 0; i <= H6_CONFIG_NAME_MAX; i++)
+        was[i] = configs[config_chosen][i];
+    config_path(path, "baremetal/configs/", was);
+    config_path(file, "", typed);
+    if (h6_rename_file(stick_rw, path, file, note_line, sizeof note_line))
+        return;
+    if (usb_h6_disk_flush()) {
+        say_note("the stick did not take the flush");
+        return;
+    }
+    if (running(was))
+        h6_setup_renamed(typed);
+    if (same_text(was, default_name)) {
+        int length = h6_config_format_default(typed, text, sizeof text);
+        if (length < 0 || write_file("default.txt", "", text, length))
+            return;
+    }
+    name_edit(typed);
+    list_configs(edit_name);
+    load_chosen();
+    say_note("Renamed.");
+}
+
+/* the typed name has been accepted: rename, copy the marked one, or make a new one */
+static void named(int what)
+{
+    for (int i = 0; i < config_count; i++) {
+        const char *a = configs[i], *b = typed;
+        while (*a && lower((uint8_t)*a) == lower((uint8_t)*b))
+            a++, b++;
+        if (!*a && !*b) {
+            say_note("there is one with that name already");
+            return;
+        }
+    }
+    if (!usb_h6_disk_sectors() || share_open(raw_read)) {
+        say_note("there is no stick");
+        return;
+    }
+    if (what == NAME_RENAME) {
+        rename_chosen();
+        return;
+    }
+    if (what == NAME_NEW) {
+        h6_config_defaults(&edit);
+        scan_choices();
+        if (roms.count)
+            cycle(edit.kickstart, &roms, 1, 0);
+    } else {
+        edit = saved;
+    }
+    name_edit(typed);
+    if (save()) {
+        load_chosen();                  /* leave the screen on one that exists */
+        return;
+    }
+    if (what == NAME_NEW)
+        open_settings();
 }
 
 void h6_floppy_boot(void)
@@ -280,9 +1840,9 @@ void h6_floppy_boot(void)
         return;
     share_root(&root);
     if (share_lookup(&root, "baremetal/df0.adf", &file) == 1 && !file.directory)
-        insert(0, &file);
+        insert(0, &file, 1);
     if (share_lookup(&root, "baremetal/df1.adf", &file) == 1 && !file.directory)
-        insert(1, &file);
+        insert(1, &file, 1);
 }
 
 /* the CPU runs big-endian; the display reads little-endian */
@@ -405,8 +1965,459 @@ static void tab(volatile uint32_t *tv, int x, const char *label, int which)
     spot(x, BOX_Y + TITLE_H + 8, 120, 30, PAGE, which);
 }
 
+/* a setting's value as the screen can show it */
+static const char *value_of(int setting)
+{
+    static char shown[NAME_MOST * 2];
+    const char *value = "";
+    int n = 0;
+
+    if (setting == SET_VIDEO)
+        return edit.ntsc ? "NTSC, 60 Hz" : "PAL, 50 Hz";
+    if (setting == SET_DRIVES)
+        return edit.floppydrives == 4 ? "4" : edit.floppydrives == 3 ? "3" : edit.floppydrives == 2 ? "2" : "1";
+    if (files_of(setting))
+        value = path_of(setting);
+
+    if (setting == SET_GRAPHICS)
+        return edit.graphicscard ? "on" : "off";
+    if (setting == SET_FASTMEM)
+        return edit.fastmem ? "8 MB" : "none";
+    if (setting == SET_STEREO) {
+        int v = edit.stereo;
+        if (v >= 100)
+            shown[n++] = '1';
+        if (v >= 10)
+            shown[n++] = (char)('0' + v / 10 % 10);
+        shown[n++] = (char)('0' + v % 10);
+        shown[n++] = '%';
+    } else {
+        /* the screen's letters are ASCII */
+        for (const uint8_t *s = (const uint8_t *)value; *s && n < (int)sizeof shown - 1; s++)
+            if ((*s & 0xc0) != 0x80)
+                shown[n++] = *s < 0x80 ? (char)*s : '?';
+    }
+    shown[n] = 0;
+    return shown;
+}
+
+/* the labels of the settings */
+static const char *const labels[SETTINGS] = {
+    "Kickstart", "Device 0", "Device 1", "Shared folder", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
+    "Fast memory", "Stereo", "Floppy click", "Disk sounds"
+};
+
+/* a box that shows what will be settable one day */
+static void off_row(volatile uint32_t *tv, int x, int y, int w, const char *label, const char *value)
+{
+    text(tv, x, y + 5, 170, label, 0, FAINT, PANEL);
+    box(tv, x + 180, y, w - 180, 30, PANEL, 1);
+    text(tv, x + 190, y + 5, w - 200, value, 0, FAINT, PANEL);
+}
+
+/* the Settings window, over the list */
+static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
+{
+    /* a list that is down, over the rows below its own; a click anywhere else shuts it */
+    if (drop >= 0) {
+        const choices_t *from = files_of(drop);
+        int n = options(drop), rows = n < drop_rows() ? n : drop_rows(), row = 0;
+        for (int i = 0; i < rows_of(detail); i++)
+            if (detail_rows[detail][i] == drop)
+                row = i;
+        int x = right + 176, at = top + 48 + row * 40 + 30, w = right_w - 192;
+
+        if (at + rows * ROW_H + 8 > TV_H - 8)
+            at -= rows * ROW_H + 8 + 30;            /* no room below: open upwards */
+        spot_count = 0;
+        spot(0, 0, TV_W, TV_H, SHUT, 0);
+        if (picked(drop)) {                         /* a picker of its own, in the middle */
+            static const char *const titles[DRIVES] = { "Disk for DF0", "Disk for DF1", "Disk for DF2", "Disk for DF3" };
+            w = 640;
+            x = (TV_W - w) / 2;
+            at = (TV_H - PICK_ROWS * ROW_H - 8) / 2 + 20;
+            box(tv, x, at - 40, w, PICK_ROWS * ROW_H + 48, PANEL, 0);
+            text(tv, x + 14, at - 31, 300, is_disk(drop) ? titles[drop - SET_DF0] : drop == SET_HARDDRIVE ? "Device 0" :
+                 drop == SET_HARDDRIVE1 ? "Device 1" : "Shared folder", 1, INK, PANEL);
+            text(tv, x + 180, at - 31, 400, pick_dir, 0, FAINT, PANEL);
+            button(tv, x + w - 38, at - 34, 32, "X", 0, SHUT, 0);
+            box(tv, x, at, w, PICK_ROWS * ROW_H + 8, TITLE, 0);
+        } else {
+            box(tv, x, at, w, rows * ROW_H + 8, TITLE, 0);
+        }
+        for (int i = 0; i < rows; i++) {
+            int option = drop_top + i;
+            uint32_t face = option == drop_at ? ACCENT : TITLE;
+            char label[NAME_MOST * 2];
+            const char *value = "none";
+            int k = 0;
+
+            if (picked(drop)) {
+                item_name(option, label, sizeof label);
+                value = label;
+            } else if (from && option < from->count) {
+                const char *shown = from->path[option];
+                for (const uint8_t *c = (const uint8_t *)shown; *c && k < (int)sizeof label - 1; c++)
+                    if ((*c & 0xc0) != 0x80)
+                        label[k++] = *c < 0x80 ? (char)*c : '?';
+                label[k] = 0;
+                value = label;
+            } else if (drop == SET_STEREO) {
+                static const char *const names[] = { "100%", "75%", "50%", "25%", "0% (mono)" };
+                value = names[option];
+            } else if (drop == SET_DRIVES) {
+                value = option == 3 ? "4" : option == 2 ? "3" : option == 1 ? "2" : "1";
+            } else if (drop == SET_VIDEO) {
+                value = option ? "NTSC, 60 Hz" : "PAL, 50 Hz";
+            } else if (drop == SET_GRAPHICS) {
+                value = option ? "off" : "on";
+            } else if (drop == SET_FASTMEM) {
+                value = option ? "none" : "8 MB";
+            }
+            fill(tv, x + 4, at + 4 + i * ROW_H, w - 8, ROW_H, face);
+            text(tv, x + 10, at + 4 + i * ROW_H, w - 56, value, 0, INK, face);
+            spot(x + 4, at + 4 + i * ROW_H, w - 40, ROW_H, OPTION, option);
+        }
+        if (n > rows) {
+            button(tv, x + w - 34, at + 4, 30, "^", 0, SCROLL, -1);
+            button(tv, x + w - 34, at + rows * ROW_H - 26, 30, "v", 0, SCROLL, 1);
+        }
+    }
+}
+
+static void draw_settings(volatile uint32_t *tv)
+{
+    int right = DLG_X + 24, right_w = DLG_W - 48, top = DLG_Y + TITLE_H + 12;
+    int rows = rows_of(detail), y = top;
+
+    spot_count = 0;                     /* nothing behind it can be clicked */
+    fill(tv, DLG_X + 10, DLG_Y + 10, DLG_W, DLG_H, 0);
+    box(tv, DLG_X, DLG_Y, DLG_W, DLG_H, PANEL, 0);
+    fill(tv, DLG_X + 2, DLG_Y + 2, DLG_W - 4, TITLE_H - 2, TITLE);
+    fill(tv, DLG_X + 2, DLG_Y + TITLE_H, DLG_W - 4, 2, ACCENT);
+    text(tv, DLG_X + 18, DLG_Y + 11, 130, "Settings for", 0, FAINT, TITLE);
+    text(tv, DLG_X + 150, DLG_Y + 11, DLG_W - 220, edit_name, 1, INK, TITLE);
+    button(tv, DLG_X + DLG_W - 42, DLG_Y + 6, 32, "X", 0, CANCEL, 0);
+
+    fill(tv, right, y, right_w, 30, TITLE);
+    for (int i = 0; i < DETAILS; i++) {
+        uint32_t face = detail != i ? TITLE : cursor < 0 ? ACCENT : FIELD;
+        fill(tv, right + i * 130, y, 130, 30, face);
+        if (detail == i)
+            fill(tv, right + i * 130, y, 130, 3, ACCENT);
+        text(tv, right + i * 130 + (130 - width(detail_names[i], 1)) / 2, y + 5, 120, detail_names[i], 1,
+             detail == i ? INK : FAINT, face);
+        spot(right + i * 130, y, 130, 30, SECTION, i);
+    }
+    box(tv, right, y + 30, right_w, 330, FIELD, 1);
+    y += 48;
+    for (int i = 0; i < rows; i++, y += 40) {
+        int setting = detail_rows[detail][i];
+        uint32_t face = cursor == i + 1 ? ACCENT : PANEL;
+        if (is_slider(setting)) {
+            int v = setting == SET_CLICK ? edit.floppyclick : edit.hardsound;
+            int tx = right + 186, tw = right_w - 280, n = 0;
+            char shown[6];
+            slide_x = tx;
+            slide_w = tw;
+            text(tv, right + 16, y + 5, 150, labels[setting], 0, FAINT, FIELD);
+            box(tv, right + 176, y, right_w - 192, 30, face, 1);
+            fill(tv, tx, y + 13, tw, 4, FAINT);
+            fill(tv, tx, y + 13, tw * v / 100, 4, INK);
+            box(tv, tx + tw * v / 100 - 6, y + 4, 12, 22, FACE, 0);
+            if (!v) {
+                shown[n++] = 'o';
+                shown[n++] = 'f';
+                shown[n++] = 'f';
+            } else {
+                if (v >= 100)
+                    shown[n++] = '1';
+                if (v >= 10)
+                    shown[n++] = (char)('0' + v / 10 % 10);
+                shown[n++] = (char)('0' + v % 10);
+                shown[n++] = '%';
+            }
+            shown[n] = 0;
+            text(tv, right + right_w - 76, y + 5, 60, shown, 0, INK, face);
+            spot(right + 176, y, right_w - 192, 30, SLIDER, i);
+            continue;
+        }
+        const char *value = value_of(setting);
+        text(tv, right + 16, y + 5, 150, labels[setting], 0, FAINT, FIELD);
+        box(tv, right + 176, y, right_w - 192, 30, face, 1);
+        text(tv, right + 186, y + 5, right_w - 240, value[0] ? value : "none", 0, value[0] ? INK : FAINT, face);
+        text(tv, right + right_w - 40, y + 5, 22, picked(setting) ? "..." : "v", 1, INK, face);
+        spot(right + 176, y, right_w - 192, 30, ROW, i);
+    }
+    if (detail == TAB_NETWORK) {
+        off_row(tv, right + 16, y, right_w - 32, "Network", "None");
+        text(tv, right + 16, y + 48, right_w - 32, "Not available yet: there is no network driver.", 0, FAINT, FIELD);
+    }
+
+    y = top + 30 + 330 + 8;
+    if (note_line[0])
+        text(tv, right, y, right_w, note_line, 0, INK, PANEL);
+    y = DLG_Y + DLG_H - 46;
+    button(tv, right + right_w - 340, y, 100, "OK", cursor == rows + 1, OK, 0);
+    button(tv, right + right_w - 228, y, 110, "Cancel", cursor == rows + 2, CANCEL, 0);
+    button(tv, right + right_w - 106, y, 106, "Apply", cursor == rows + 3, SAVE, 0);
+    if (running(edit_name))
+        text(tv, right, y + 6, right_w - 360, "Running: disks change on OK, the rest at the next start", 0, FAINT, PANEL);
+
+    draw_drop(tv, right, right_w, top);
+}
+
+static int next_disk(const char *path, char *out);
+static int strip_shown(void);
+
+/* the running Amiga's floppy drives, below the list: a disk goes in or out at once */
+static void draw_drives(volatile uint32_t *tv, int x, int y, int w)
+{
+    char next[H6_CONFIG_PATH_MAX + 1];
+
+    text(tv, x + 12, y + 10, 400, "Floppy drives of the running Amiga", 0, FAINT, FIELD);
+    for (int d = 0; d < units; d++) {
+        const char *path = disk_of(&edit, d);
+        int at = y + 40 + d * 38, n = 0;
+        char label[4] = { 'D', 'F', (char)('0' + d), 0 }, name[NAME_MOST * 2];
+
+        if (inside(path, "floppies/"))
+            path += 9;
+        for (const uint8_t *c = (const uint8_t *)path; *c && n < (int)sizeof name - 1; c++)
+            if ((*c & 0xc0) != 0x80)
+                name[n++] = *c < 0x80 ? (char)*c : '?';
+        name[n] = 0;
+        text(tv, x + 12, at + 5, 40, label, 0, INK, FIELD);
+        box(tv, x + 60, at, w - 348, 30, PANEL, 1);
+        text(tv, x + 70, at + 5, w - 368, n ? name : "none", 0, n ? INK : FAINT, PANEL);
+        button(tv, x + w - 280, at, 48, "...", 0, QUICK_PICK, d);
+        if (n)
+            button(tv, x + w - 224, at, 80, "Eject", 0, QUICK_EJECT, d);
+        if (next_disk(disk_of(&edit, d), next))
+            button(tv, x + w - 136, at, 124, "Next disk", 0, QUICK_NEXT, d);
+    }
+}
+
+/* a configuration's settings in a few lines, below the list */
+static void draw_summary(volatile uint32_t *tv, int x, int y, int w)
+{
+    static const uint8_t shown[] = { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_VIDEO };
+
+    text(tv, x + 12, y + 10, w - 24, edit_name, 1, INK, FIELD);
+    for (int i = 0; i < (int)sizeof shown; i++) {
+        const char *value = value_of(shown[i]);
+        text(tv, x + 12, y + 38 + i * 22, 160, labels[shown[i]], 0, FAINT, FIELD);
+        text(tv, x + 180, y + 38 + i * 22, w - 192, value[0] ? value : "none", 0, value[0] ? INK : FAINT, FIELD);
+    }
+}
+
+/* the Configurations screen: the list with the marked one's settings below, and the actions on the right */
+/* the text cursor of the name box on show: drawn by itself, so that blinking does not redraw the screen */
+static int caret_x, caret_y;            /* caret_x 0: no name box */
+
+static void caret_at(int x, int y)
+{
+    caret_x = x;
+    caret_y = y;
+}
+
+static int caret_lit(void)
+{
+    uint64_t now, hz;
+
+    asm volatile("mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(now), "=r"(hz));
+    return !(now / (hz / 2) & 1);          /* half a second each way */
+}
+
+static void draw_configs(volatile uint32_t *tv)
+{
+    static const char *const actions[ACTIONS] = {
+        "Start", "Stop", "Settings...", "Make default", "Duplicate...", "Rename...", "Delete...", "New...", "Close"
+    };
+    int top_y = BOX_Y + TITLE_H + 50;
+    int foot = BOX_Y + BOX_H - 34;
+    int left = BOX_X + 24, left_w = BOX_W - SIDE_W - 60;
+    int side = left + left_w + 12;
+    int first = config_chosen < TABLE_ROWS ? 0 : config_chosen - TABLE_ROWS + 1;
+
+    box(tv, left, top_y, left_w, 30 + TABLE_ROWS * ROW_H + 8, FIELD, 1);
+    fill(tv, left + 2, top_y + 2, left_w - 4, 26, TITLE);
+    text(tv, left + 36, top_y + 4, 200, "Name", 0, FAINT, TITLE);
+    text(tv, left + left_w - 300, top_y + 4, 100, "State", 0, FAINT, TITLE);
+    text(tv, left + left_w - 140, top_y + 4, 120, "Power-on", 0, FAINT, TITLE);
+    for (int i = 0; i < TABLE_ROWS && first + i < config_count; i++) {
+        int at = top_y + 32 + i * ROW_H;
+        const char *name = configs[first + i];
+        uint32_t face = first + i == config_chosen ? (cursor ? FACE : ACCENT) : FIELD;
+        fill(tv, left + 4, at, left_w - 8, ROW_H, face);
+        text(tv, left + 36, at, left_w - 350, name, 0, INK, face);
+        text(tv, left + left_w - 300, at, 100, running(name) ? "Running" : "Off", 0, running(name) ? INK : FAINT, face);
+        if (same_text(name, default_name))
+            text(tv, left + left_w - 140, at, 60, "yes", 0, INK, face);
+        spot(left + 4, at, left_w - 8, ROW_H, CONFIG, first + i);
+    }
+    if (!config_count)
+        text(tv, left + 36, top_y + 32, left_w - 60, "No configurations yet: New makes the first", 0, FAINT, FIELD);
+
+    int below = top_y + 30 + TABLE_ROWS * ROW_H + 20;
+    box(tv, left, below, left_w, foot - below - 10, FIELD, 1);
+    if (config_count)
+        (strip_shown() ? draw_drives : draw_summary)(tv, left, below, left_w);
+
+    for (int i = 0; i < ACTIONS; i++) {
+        const char *label = i == ACT_START && config_count && running(edit_name) ? "Restart" :
+                            i == ACT_DEFAULT && config_count && same_text(edit_name, default_name) ? "Clear default" : actions[i];
+        int at = top_y + i * 40 + (i >= ACT_NEW ? 24 : 0);
+        if (can(i)) {
+            button(tv, side, at, SIDE_W, label, cursor == i + 1, ACTION, i);
+        } else {                        /* flat and faint, and not to be clicked */
+            box(tv, side, at, SIDE_W, 30, PANEL, 1);
+            text(tv, side + (SIDE_W - width(label, 1)) / 2, at + 5, SIDE_W - 10, label, 1, FAINT, PANEL);
+        }
+    }
+    if (note_line[0] && !settings)
+        text(tv, left, foot, BOX_W - 48, note_line, 0, INK, PANEL);
+    else
+        text(tv, left, foot, BOX_W - 48, strip_shown() ? "0 to 3 change a floppy; Return opens Settings; F12 twice goes straight to DF0" :
+             "Up and Down pick, Right to the actions, Return opens Settings, Tab next page",
+             0, FAINT, PANEL);
+
+    if (settings)
+        draw_settings(tv);
+    else if (drop >= 0)
+        draw_drop(tv, 0, 192, 0);
+
+    /* a question in the middle, and then nothing else can be clicked */
+    if (naming || asking) {
+        int x = TV_W / 2 - 260, at = TV_H / 2 - 80;
+        spot_count = 0;
+        box(tv, x, at, 520, 160, PANEL, 0);
+        fill(tv, x + 2, at + 2, 516, 3, ACCENT);
+        if (naming) {
+            text(tv, x + 20, at + 20, 480, naming == NAME_RENAME ? "New name" : naming == NAME_COPY ? "Name of the copy" :
+                 "Name of the new configuration", 1, INK, PANEL);
+            box(tv, x + 20, at + 56, 480, 32, FIELD, 1);
+            text(tv, x + (typed_length ? 30 : 38), at + 62, 460, typed_length ? typed : "type, then Return", 0, typed_length ? INK : FAINT,
+                 FIELD);
+            caret_at(x + 30 + (typed_length ? width(typed, 0) + 1 : 0), at + 62);
+            button(tv, x + 250, at + 110, 120, "OK", 1, YES, 0);
+        } else {
+            text(tv, x + 20, at + 20, 480, "Delete this configuration?", 1, INK, PANEL);
+            text(tv, x + 20, at + 62, 480, configs[config_chosen], 0, INK, PANEL);
+            button(tv, x + 250, at + 110, 120, "Delete", 1, YES, 0);
+        }
+        button(tv, x + 380, at + 110, 120, "Cancel", 0, NO, 0);
+    }
+}
+
+static void draw_hardfiles(volatile uint32_t *tv)
+{
+    static const char *const actions[HF_ACTIONS] = { "New...", "Copy...", "Rename...", "Delete..." };
+    int top_y = BOX_Y + TITLE_H + 50;
+    int foot = BOX_Y + BOX_H - 34;
+    int left = BOX_X + 24, left_w = BOX_W - SIDE_W - 60;
+    int side = left + left_w + 12;
+    int rows = 16, first = hf_chosen < rows ? 0 : hf_chosen - rows + 1;
+
+    box(tv, left, top_y, left_w, 30 + rows * ROW_H + 8, FIELD, 1);
+    fill(tv, left + 2, top_y + 2, left_w - 4, 26, TITLE);
+    text(tv, left + 36, top_y + 4, 200, "File in baremetal/harddrives", 0, FAINT, TITLE);
+    text(tv, left + 380, top_y + 4, 80, "Size", 0, FAINT, TITLE);
+    text(tv, left + 500, top_y + 4, 200, "Used by", 0, FAINT, TITLE);
+    for (int i = 0; i < rows && first + i < hf_count; i++) {
+        const struct hardfile *h = &hf[first + i];
+        int at = top_y + 32 + i * ROW_H;
+        uint32_t face = first + i == hf_chosen ? (hf_cursor ? FACE : ACCENT) : FIELD;
+        char size[16];
+        int n = 0;
+        uint32_t v = h->mb, d = 1;
+        while (v / d >= 10)
+            d *= 10;
+        for (; d; d /= 10)
+            size[n++] = (char)('0' + v / d % 10);
+        size[n++] = ' ';
+        size[n++] = 'M';
+        size[n++] = 'B';
+        size[n] = 0;
+        fill(tv, left + 4, at, left_w - 8, ROW_H, face);
+        text(tv, left + 36, at, 330, h->name, 0, INK, face);
+        text(tv, left + 380, at, 110, size, 0, INK, face);
+        text(tv, left + 500, at, left_w - 520, h->used, 0, h->live ? INK : FAINT, face);
+        spot(left + 4, at, left_w - 8, ROW_H, HF_PICK, first + i);
+    }
+    if (!hf_count)
+        text(tv, left + 36, top_y + 32, left_w - 60, "No hard files yet: New makes one", 0, FAINT, FIELD);
+    if (hf_count && hf[hf_chosen].live)
+        text(tv, left, top_y + 30 + rows * ROW_H + 18, left_w,
+             "The running Amiga has this one open: Stop it to copy, rename or delete.", 0, FAINT, PANEL);
+
+    for (int i = 0; i < HF_ACTIONS; i++) {
+        int at = top_y + i * 40;
+        if (hf_can(i)) {
+            button(tv, side, at, SIDE_W, actions[i], hf_cursor == i + 1, HF_ACT, i);
+        } else {
+            box(tv, side, at, SIDE_W, 30, PANEL, 1);
+            text(tv, side + (SIDE_W - width(actions[i], 1)) / 2, at + 5, SIDE_W - 10, actions[i], 1, FAINT, PANEL);
+        }
+    }
+    text(tv, left, foot, BOX_W - 48, note_line[0] ? note_line : "A new file is blank: partition it with HDToolBox", 0,
+         note_line[0] ? INK : FAINT, PANEL);
+
+    if (!naming && !hf_asking && !job_on)
+        return;
+    int x = TV_W / 2 - 280, at = TV_H / 2 - 110;
+    spot_count = 0;
+    box(tv, x, at, 560, 220, PANEL, 0);
+    fill(tv, x + 2, at + 2, 556, 3, ACCENT);
+    if (job_on) {
+        uint32_t size = h6_job_size(&job), done = h6_job_done(&job);
+        int w = size >> 10 ? (int)((uint64_t)(done >> 10) * 520 / (size >> 10)) : 0;
+        text(tv, x + 20, at + 24, 520, "Writing to the stick...", 1, INK, PANEL);
+        box(tv, x + 20, at + 70, 520, 26, FIELD, 1);
+        fill(tv, x + 20, at + 70, w, 26, ACCENT);
+        button(tv, x + 420, at + 170, 120, "Cancel", 0, NO, 0);
+    } else if (hf_asking) {
+        text(tv, x + 20, at + 24, 520, "Delete this hard file and all that is in it?", 1, INK, PANEL);
+        text(tv, x + 20, at + 66, 520, hf[hf_chosen].name, 0, INK, PANEL);
+        if (hf[hf_chosen].used[0]) {
+            text(tv, x + 20, at + 96, 80, "Used by", 0, FAINT, PANEL);
+            text(tv, x + 100, at + 96, 440, hf[hf_chosen].used, 0, INK, PANEL);
+        }
+        button(tv, x + 290, at + 170, 120, "Delete", 1, YES, 0);
+        button(tv, x + 420, at + 170, 120, "Cancel", 0, NO, 0);
+    } else {
+        text(tv, x + 20, at + 24, 520, naming == NAME_HF_NEW ? "Name of the new hard file" :
+             naming == NAME_HF_COPY ? "Name of the copy" : "New name", 1, INK, PANEL);
+        box(tv, x + 20, at + 58, 520, 32, FIELD, 1);
+        text(tv, x + (typed_length ? 30 : 38), at + 64, 500, typed_length ? typed : "type, then Return", 0, typed_length ? INK : FAINT,
+             FIELD);
+        caret_at(x + 30 + (typed_length ? width(typed, 0) + 1 : 0), at + 64);
+        if (naming == NAME_HF_NEW) {
+            button(tv, x + 364, at + 18, 80, ".vhd", !hf_hdf, HF_KIND, 0);
+            button(tv, x + 460, at + 18, 80, ".hdf", hf_hdf, HF_KIND, 1);
+            text(tv, x + 20, at + 104, 500, "Size (Left and Right); the kind with Up and Down", 0, FAINT, PANEL);
+            for (int i = 0; i < HF_SIZES; i++)
+                button(tv, x + 20 + i * 104, at + 128, 96, hf_size_names[i], hf_size == i, HF_SIZE, i);
+        }
+        button(tv, x + 290, at + 170, 120, "OK", 1, YES, 0);
+        button(tv, x + 420, at + 170, 120, "Cancel", 0, NO, 0);
+    }
+}
+
 static void draw(volatile uint32_t *tv)
 {
+    static int blanked;
+
+    caret_x = 0;
+
+    /* a stopped Amiga has no picture: black, not the last one it drew */
+    if (!h6_machine_stopped())
+        blanked = 0;
+    else if (!blanked) {
+        blanked = 1;
+        fresh = 0;
+        fill(tv, 0, 0, TV_W, TV_H, 0);
+    }
     spot_count = 0;
     if (fresh) {
         fresh = 0;
@@ -417,62 +2428,53 @@ static void draw(volatile uint32_t *tv)
     fill(tv, BOX_X + 2, BOX_Y + 2, BOX_W - 4, TITLE_H - 2, TITLE);
     fill(tv, BOX_X + 2, BOX_Y + TITLE_H, BOX_W - 4, 2, ACCENT);
     text(tv, BOX_X + 18, BOX_Y + 11, 300, "BareMetal1200", 1, INK, TITLE);
-    text(tv, BOX_X + 18 + width("BareMetal1200", 1) + 14, BOX_Y + 11, 360, "the machine's menu, not AmigaOS", 0,
+    text(tv, BOX_X + 18 + width("BareMetal1200", 1) + 14, BOX_Y + 11, 360, "Configuration", 0,
          FAINT, TITLE);
     button(tv, BOX_X + BOX_W - 42, BOX_Y + 6, 32, "X", 0, CLOSE, 0);
 
     fill(tv, BOX_X + 2, BOX_Y + TITLE_H + 8, BOX_W - 4, 30, TITLE);
-    tab(tv, BOX_X + 24, "Disks", 0);
-    tab(tv, BOX_X + 148, "Machine", 1);
-
-    int foot = BOX_Y + BOX_H - 34;
-    if (page == 1) {
-        button(tv, BOX_X + 24, BOX_Y + 100, 200, "Restart the Amiga", 1, RESTART, 0);
-        text(tv, BOX_X + 24, BOX_Y + 144, BOX_W - 48, "Also: Ctrl and both Amiga keys", 0, FAINT, PANEL);
-        text(tv, BOX_X + 24, foot, BOX_W - 48, "Tab turns the page, Esc closes", 0, FAINT, PANEL);
+    tab(tv, BOX_X + 148, "Hard files", 0);
+    tab(tv, BOX_X + 272, "Machine", 1);
+    tab(tv, BOX_X + 24, "Configs", 2);
+    if (page == 2) {
+        draw_configs(tv);
+        return;
+    }
+    if (page == 0) {
+        draw_hardfiles(tv);
         return;
     }
 
-    for (int d = 0; d < DRIVES; d++) {
-        int y = BOX_Y + 90 + d * 34;
-        uint32_t face = d == drive ? ACCENT : FACE;
-        box(tv, BOX_X + 24, y, 56, 30, face, d == drive);
-        text(tv, BOX_X + 36, y + 5, 40, d ? "DF1" : "DF0", 1, INK, face);
-        box(tv, BOX_X + 86, y, BOX_W - 86 - 110, 30, FIELD, 1);
-        text(tv, BOX_X + 96, y + 5, BOX_W - 86 - 130, in[d][0] ? in[d] : "(no disk)", 0, in[d][0] ? INK : FAINT,
-             FIELD);
-        spot(BOX_X + 24, y, BOX_W - 24 - 110, 30, DRIVE, d);
-        if (in[d][0])
-            button(tv, BOX_X + BOX_W - 104, y, 80, "Eject", 0, EJECT, d);
-    }
+    int foot = BOX_Y + BOX_H - 34;
+    {                                           /* the Machine page */
+        text(tv, BOX_X + 24, BOX_Y + 100, 300, "Network", 1, INK, PANEL);
+        text(tv, BOX_X + 24, BOX_Y + 126, BOX_W - 48,
+             "Shared by all configurations that use bsdsocket.library. Not available yet: there is no network driver.", 0, FAINT, PANEL);
+        static const char *const network[][2] = {
+            { "Addressing", "Automatic (DHCP)" }, { "IP address", "" }, { "Netmask", "" }, { "Gateway", "" },
+            { "DNS server", "" }, { "Time server (NTP)", "pool.ntp.org" },
+        };
+        for (int i = 0; i < 6; i++)
+            off_row(tv, BOX_X + 24, BOX_Y + 160 + i * 40, 560, network[i][0], network[i][1]);
+        text(tv, BOX_X + 24, foot, BOX_W - 48, "Tab turns the page, Esc closes", 0, FAINT, PANEL);
 
-    box(tv, LIST_X, LIST_Y, LIST_W, LIST_H, FIELD, 1);
-    for (int i = 0; i < SHOWN && top + i < count; i++) {
-        int y = LIST_Y + 4 + i * ROW_H;
-        uint32_t face = top + i == chosen ? ACCENT : FIELD;
-        fill(tv, LIST_X + 4, y, LIST_W - 8, ROW_H, face);
-        text(tv, LIST_X + 12, y, LIST_W - 24, disks[top + i].name, 0, INK, face);
-        spot(LIST_X + 4, y, LIST_W - 8, ROW_H, PICK, top + i);
+        static const char *const heard[H6_HEARD] = { "Gap in the sound", "Floppy head step", "Drive access" };
+        text(tv, BOX_X + 24, BOX_Y + 420, 300, "Heard a click?", 1, INK, PANEL);
+        text(tv, BOX_X + 24, BOX_Y + 446, 420, "Seconds since each last happened:", 0, FAINT, PANEL);
+        for (int i = 0; i < H6_HEARD; i++) {
+            int ago = h6_audio_ago(i), n = 0, digits[8], count = 0;
+            char shown[12] = "never";
+            if (ago >= 0) {
+                for (int v = ago; (v || !count) && count < 8; v /= 10)
+                    digits[count++] = v % 10;
+                while (count)
+                    shown[n++] = (char)('0' + digits[--count]);
+                shown[n] = 0;
+            }
+            text(tv, BOX_X + 24, BOX_Y + 476 + i * 28, 220, heard[i], 0, FAINT, PANEL);
+            text(tv, BOX_X + 260, BOX_Y + 476 + i * 28, 120, shown, 0, INK, PANEL);
+        }
     }
-    if (!count)
-        text(tv, LIST_X + 12, LIST_Y + 4, LIST_W - 24, "No .adf files in " FOLDER " on the stick", 0, FAINT, FIELD);
-
-    if (count > SHOWN) {
-        int x = LIST_X + LIST_W + 6, track = LIST_H - 68;
-        int knob = track * SHOWN / count;
-        knob = knob < 16 ? 16 : knob;
-        button(tv, x, LIST_Y, 30, "^", 0, UP, 0);
-        button(tv, x, LIST_Y + LIST_H - 30, 30, "v", 0, DOWN, 0);
-        box(tv, x, LIST_Y + 34, 30, track, FIELD, 1);
-        box(tv, x + 4, LIST_Y + 34 + (track - knob) * top / (count - SHOWN), 22, knob, FACE, 0);
-    }
-
-    int y = LIST_Y + LIST_H + 14;
-    button(tv, BOX_X + 24, y, 120, "Insert", 1, INSERT, 0);
-    button(tv, BOX_X + 156, y, 210, "Insert and restart", 0, RESTART_WITH, 0);
-    button(tv, BOX_X + BOX_W - 144, y, 120, "Close", 0, CLOSE, 0);
-    text(tv, BOX_X + 24, foot, BOX_W - 48,
-         "Return inserts, Shift+Return restarts too, Left and Right pick the drive, Esc closes", 0, FAINT, PANEL);
 }
 
 /* the pointer, and what was under it */
@@ -521,38 +2523,108 @@ static void click(void)
             continue;
         want_draw = 1;
         switch (s->what) {
-        case PICK:                      /* a second click on the marked disk puts it in */
-            if (chosen == s->which)
-                want_insert = 1, want_restart = 0;
-            chosen = s->which;
-            break;
-        case DRIVE:
-            drive = s->which;
-            break;
-        case EJECT:
-            drive = s->which;
-            want_eject = 1;
-            break;
         case PAGE:
             page = s->which;
-            break;
-        case UP:
-        case DOWN:
-            top += s->what == UP ? -(SHOWN - 1) : SHOWN - 1;
-            top = top > count - SHOWN ? count - SHOWN : top;
-            top = top < 0 ? 0 : top;
-            chosen = s->what == UP ? top : top + SHOWN - 1;
-            break;
-        case INSERT:
-        case RESTART_WITH:
-            want_insert = 1;
-            want_restart = s->what == RESTART_WITH;
-            break;
-        case RESTART:
-            want_close = want_restart = 1;
+            if (page == 0) {
+                hf_cursor = 0;
+                note_line[0] = 0;
+                want_hf_scan = 1;
+            }
             break;
         case CLOSE:
             want_close = 1;
+            break;
+        case CONFIG:                    /* a second click opens its settings */
+            if (s->which == config_chosen) {
+                open_settings();
+                break;
+            }
+            config_chosen = s->which;
+            cursor = 0;
+            want_load = 1;
+            break;
+        case ACTION:
+            cursor = s->which + 1;
+            act(s->which);
+            break;
+        case OK:
+            want_ok = 1;
+            break;
+        case CANCEL:
+            shut_settings(0);
+            break;
+        case SECTION:
+            detail = s->which;
+            cursor = rows_of(detail) ? 1 : -1;
+            break;
+        case ROW:
+            cursor = s->which + 1;
+            open_list(detail_rows[detail][s->which]);
+            break;
+        case SLIDER:
+            cursor = s->which + 1;
+            drag = detail_rows[detail][s->which];
+            break;
+        case QUICK_PICK:
+            want_pick = s->which + 1;
+            break;
+        case QUICK_EJECT:
+            disk_of(&edit, s->which)[0] = 0;
+            want_swap = 1;
+            break;
+        case QUICK_NEXT: {
+            static char next[H6_CONFIG_PATH_MAX + 1];
+            char *to = disk_of(&edit, s->which);
+            if (next_disk(to, next)) {
+                for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
+                    if (!(to[i] = next[i]))
+                        break;
+                want_swap = 1;
+            }
+            break;
+        }
+        case OPTION:
+            choose(s->which);
+            break;
+        case SHUT:
+            drop = -1;
+            break;
+        case SCROLL:
+            for (int i = 0; i < drop_rows() - 1; i++)
+                walk(s->which);
+            break;
+        case SAVE:
+            want_save = 1;
+            break;
+        case HF_PICK:
+            hf_chosen = s->which;
+            hf_cursor = 0;
+            break;
+        case HF_ACT:
+            hf_cursor = s->which + 1;
+            hf_act(s->which);
+            break;
+        case HF_KIND:
+            hf_hdf = s->which;
+            break;
+        case HF_SIZE:
+            hf_size = s->which;
+            break;
+        case YES:
+            if (page == 0) {
+                if (hf_asking)
+                    want_hf_delete = 1;
+                else if (typed_length)
+                    want_hf_name = 1;
+            } else if (asking)
+                want_delete = 1;
+            else if (typed_length)
+                want_named = 1;
+            break;
+        case NO:
+            if (job_on)
+                want_hf_cancel = 1;
+            naming = asking = hf_asking = 0;
             break;
         }
         return;
@@ -565,20 +2637,27 @@ void h6_menu_close(void)
         want_close = 1, want_restart = 0;
 }
 
+void h6_menu_open(void)
+{
+    want_open = 1;
+}
+
 int h6_menu_poll(volatile uint32_t *tv)
 {
     if (want_open) {
         want_open = 0;
         if (tv) {
             scan();
-            if (chosen >= count)
-                chosen = 0;
-            top = 0;
-            follow();
-            page = 0;
+            scan_configs();
+            want_lists = 1;
+            page = 2;                   /* Configs, the first tab */
             drawn = 0;
             fresh = 1;
-            want_insert = want_eject = want_restart = want_close = clicked = 0;
+            want_restart = want_close = want_use = clicked = 0;
+            want_load = want_save = want_default = want_named = want_delete = want_ok = want_stop = 0;
+            want_hf_name = want_hf_delete = want_hf_cancel = hf_asking = 0;
+            want_swap = 0;
+            drop = -1;
             up = 1;
             want_draw = 1;
         }
@@ -589,20 +2668,100 @@ int h6_menu_poll(volatile uint32_t *tv)
         clicked = 0;
         click();
     }
-    if (want_eject) {
-        want_eject = 0;
-        h6_disk_change(drive, 0, 0);
-        note(drive, "");
+    hf_work();
+    if (page == 1) {                        /* its counts of seconds move */
+        static int shown;
+        uint64_t now, hz;
+        asm volatile("mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(now), "=r"(hz));
+        if (shown != (int)(now / hz)) {
+            shown = (int)(now / hz);
+            want_draw = 1;
+        }
+    }
+    if (drag) {
+        if (slide_w)
+            slide(drag, ((px - slide_x) * 100 + slide_w / 2) / slide_w);
+        if (!held)
+            drag = 0;
+    }
+    if (want_pick) {
+        int d = want_pick - 1;
+        want_pick = 0;
+        if (!settings && drop < 0 && !naming && !asking && strip_shown() && d < units) {
+            page = 2;
+            scan_choices();
+            open_list(SET_DF0 + d);
+            want_draw = 1;
+        } else {
+            quick_return = 0;
+        }
+    }
+    if (want_swap) {
+        want_swap = 0;
+        apply_disks();
+        save();
         want_draw = 1;
     }
-    if (want_insert) {
-        want_insert = 0;
-        if (count && !insert(drive, &disks[chosen])) {
+    if (quick_return && drop < 0 && !want_pick) {
+        quick_return = 0;
+        want_close = 1;
+    }
+    if (want_close && job_on)
+        want_close = want_restart = 0;     /* not while a file is half written */
+    if (want_load) {
+        want_load = 0;
+        load_chosen();
+        want_draw = 1;
+    }
+    if (want_named) {
+        int what = naming;
+        want_named = 0;
+        naming = 0;
+        named(what);
+        want_draw = 1;
+    }
+    if (want_delete) {
+        want_delete = 0;
+        asking = 0;
+        delete_chosen();
+        want_draw = 1;
+    }
+    if (want_ok) {
+        want_ok = 0;
+        if (!save())
+            shut_settings(1);
+        want_draw = 1;
+    }
+    if (want_save) {
+        want_save = 0;
+        save();
+        want_draw = 1;
+    }
+    if (want_default) {
+        want_default = 0;
+        save_default();
+        want_draw = 1;
+    }
+    if (want_stop) {
+        want_stop = 0;
+        if (!h6_machine_stopped())
+            h6_machine_stop();
+        want_draw = 1;
+    }
+    if (want_use) {
+        want_use = 0;
+        if (!h6_setup_use(&edit, edit_name, note_line, sizeof note_line))
+            want_close = want_restart = 1;
+        else
             want_draw = 1;
-            if (want_restart)
-                want_close = 1;
-        } else
-            want_restart = 0;           /* never restart with the old disk still in */
+    }
+    if (want_close && h6_machine_stopped()) {
+        /* there is nothing to go back to: only starting the Amiga closes the menu */
+        if (want_restart)
+            h6_machine_start();
+        else
+            want_close = 0;
+        want_restart = 0;
     }
     if (want_close) {
         want_close = 0;
@@ -620,15 +2779,38 @@ int h6_menu_poll(volatile uint32_t *tv)
             swallow = 0;
         return 0;
     }
+    static int caret_drawn = -1;
+
     if (want_draw) {
         want_draw = 0;
-        pointer_hide(tv);
-        draw(tv);
+        /* drawn aside, and only what was drawn copied over: a redraw straight onto the screen is seen as a flash */
+        static uint32_t *aside;
+        if (!aside)
+            aside = calloc(TV_W * TV_H, sizeof *aside);
+        if (aside) {
+            for (int i = 0; i < TV_W * TV_H; i++)
+                aside[i] = UNDRAWN;
+            draw(aside);
+            pointer_hide(tv);
+            for (int i = 0; i < TV_W * TV_H; i++)
+                if (aside[i] != UNDRAWN)
+                    tv[i] = aside[i];
+        } else {
+            pointer_hide(tv);
+            draw(tv);
+        }
         pointer_show(tv);
         moved = 0;
+        caret_drawn = -1;
     } else if (moved) {
         moved = 0;
         pointer_hide(tv);
+        pointer_show(tv);
+    }
+    if (caret_x && caret_drawn != caret_lit()) {
+        caret_drawn = caret_lit();
+        pointer_hide(tv);
+        fill(tv, caret_x, caret_y + 1, 2, 19, caret_drawn ? INK : FIELD);
         pointer_show(tv);
     }
     return 1;

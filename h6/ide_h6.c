@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * The A1200's hard drive, as Kickstart's scsi.device sees it: Gayle's identity and interrupt registers, and behind them
- * one ATA drive. The drive is an image in memory, where what is written lasts until the power goes, or sectors that
- * something else reads and writes (stick_h6.c). Nothing here touches the H6, so the file also builds on a PC (idetest/).
+ * up to two ATA drives, Device 0 and Device 1. A drive is an image in memory, where what is written lasts until the power
+ * goes, or sectors that something else reads and writes (stick_h6.c). Nothing here touches the H6, so the file also builds on a PC (idetest/).
  *
  * The addresses:
  *   0xDA0000-0xDA3FFF  the drive's registers, one every four bytes; bit 12 picks the control block
@@ -28,22 +28,30 @@
 
 enum { NOTHING, TO_HOST, FROM_HOST };
 
-static struct {
+struct disk {
     uint8_t *image;
-    uint32_t sectors;
+    uint32_t sectors;                   /* 0: no drive here */
     /* a dynamic VHD: its table of blocks, and where the next new block goes */
     uint8_t *bat;
     uint32_t block, bitmap, used, room;
-    int (*rw)(uint32_t lba, uint32_t count, uint8_t *data, int write);
-} disk;
+    h6_ide_rw_t rw;
+};
+static struct disk disks[H6_IDE_DRIVES];
 
-static struct {
-    uint8_t error, feature, nsect, sector, lcyl, hcyl, select, status, control;
+/* what each drive has of its own: how its last command stands */
+struct drive {
+    uint8_t error, status;
     uint8_t buffer[MOST_MULTIPLE * SECTOR];
     uint32_t at, length;                /* the data port's place in the buffer */
     uint32_t lba, left;                 /* of the running command */
     uint8_t phase, multiple, per_block, irq;
     uint32_t heads, spt;                /* the translation in force */
+};
+static struct drive drives[H6_IDE_DRIVES];
+
+/* the registers both drives on the cable take alike; select's bit 4 says which one acts and answers */
+static struct {
+    uint8_t feature, nsect, sector, lcyl, hcyl, select, control;
 } ata;
 
 static struct {
@@ -78,39 +86,51 @@ static void copy(uint8_t *to, const uint8_t *from, uint32_t n)
         *to++ = *from++;
 }
 
-/* where a sector is in the image; 0 if it has no place (yet) */
-static uint8_t *place(uint32_t lba, int make)
+static int selected(void)
 {
-    if (!disk.bat)
-        return disk.image + (uint64_t)lba * SECTOR;
-
-    uint32_t per = disk.block / SECTOR;
-    uint8_t *entry = disk.bat + 4 * (lba / per);
-    uint32_t at = be(entry, 4);
-    if (at == 0xffffffff) {
-        uint32_t need = disk.bitmap + disk.block;
-        if (!make || need > disk.room - disk.used)
-            return 0;
-        at = disk.used / SECTOR;
-        fill(disk.image + disk.used, 0xff, disk.bitmap);
-        fill(disk.image + disk.used + disk.bitmap, 0, disk.block);
-        disk.used += need;
-        for (int i = 0; i < 4; i++)
-            entry[i] = at >> (24 - 8 * i);
-    } else if ((uint64_t)at * SECTOR + disk.bitmap + disk.block > disk.room) {
-        return 0;                       /* the table points outside the image */
-    }
-    return disk.image + (uint64_t)at * SECTOR + disk.bitmap + (lba % per) * SECTOR;
+    return (ata.select >> 4) & 1;
 }
 
-/* sectors of the drive, from or to where it is: 0, or -1 */
+static int present(void)
+{
+    return disks[0].sectors || disks[1].sectors;
+}
+
+/* where a sector is in the image; 0 if it has no place (yet) */
+static uint8_t *place(struct disk *disk, uint32_t lba, int make)
+{
+    if (!disk->bat)
+        return disk->image + (uint64_t)lba * SECTOR;
+
+    uint32_t per = disk->block / SECTOR;
+    uint8_t *entry = disk->bat + 4 * (lba / per);
+    uint32_t at = be(entry, 4);
+    if (at == 0xffffffff) {
+        uint32_t need = disk->bitmap + disk->block;
+        if (!make || need > disk->room - disk->used)
+            return 0;
+        at = disk->used / SECTOR;
+        fill(disk->image + disk->used, 0xff, disk->bitmap);
+        fill(disk->image + disk->used + disk->bitmap, 0, disk->block);
+        disk->used += need;
+        for (int i = 0; i < 4; i++)
+            entry[i] = at >> (24 - 8 * i);
+    } else if ((uint64_t)at * SECTOR + disk->bitmap + disk->block > disk->room) {
+        return 0;                       /* the table points outside the image */
+    }
+    return disk->image + (uint64_t)at * SECTOR + disk->bitmap + (lba % per) * SECTOR;
+}
+
+/* sectors of the selected drive, from or to where it is: 0, or -1 */
 static int sectors_move(uint32_t lba, uint32_t count, uint8_t *data, int write)
 {
-    if (disk.rw)
-        return disk.rw(lba, count, data, write);
+    struct disk *disk = &disks[selected()];
+
+    if (disk->rw)
+        return disk->rw(selected(), lba, count, data, write);
 
     for (uint32_t i = 0; i < count; i++, data += SECTOR) {
-        uint8_t *at = place(lba + i, write);
+        uint8_t *at = place(disk, lba + i, write);
         if (write) {
             if (!at)
                 return -1;              /* no room left for the image to grow */
@@ -124,7 +144,7 @@ static int sectors_move(uint32_t lba, uint32_t count, uint8_t *data, int write)
     return 0;
 }
 
-static int attach_vhd(uint8_t *image, uint32_t size, uint32_t room)
+static int attach_vhd(struct disk *disk, uint8_t *image, uint32_t size, uint32_t room)
 {
     uint64_t length = be(image + 48, 8);
     if (be(image + 60, 4) != 3 || size < 1536)
@@ -139,34 +159,39 @@ static int attach_vhd(uint8_t *image, uint32_t size, uint32_t room)
         (uint64_t)entries * block < length)
         return -1;
 
-    disk.image = image;
-    disk.bat = image + bat;
-    disk.block = block;
-    disk.bitmap = (block / SECTOR / 8 + SECTOR - 1) / SECTOR * SECTOR;
-    disk.used = (size + SECTOR - 1) / SECTOR * SECTOR;
-    disk.room = room;
-    disk.sectors = length / SECTOR;
+    disk->image = image;
+    disk->bat = image + bat;
+    disk->block = block;
+    disk->bitmap = (block / SECTOR / 8 + SECTOR - 1) / SECTOR * SECTOR;
+    disk->used = (size + SECTOR - 1) / SECTOR * SECTOR;
+    disk->room = room;
+    disk->sectors = length / SECTOR;
     return 0;
 }
 
-static void reset_drive(void)
+/* both drives at once: a reset reaches the whole cable */
+static void reset_drives(void)
 {
-    ata.error = 1;                      /* passed its own test */
+    for (int i = 0; i < H6_IDE_DRIVES; i++) {
+        drives[i].error = 1;            /* passed its own test */
+        drives[i].status = READY;
+        drives[i].phase = NOTHING;
+        drives[i].irq = 0;
+    }
     ata.nsect = ata.sector = 1;
     ata.lcyl = ata.hcyl = ata.select = 0;
-    ata.status = READY;
-    ata.phase = NOTHING;
-    ata.irq = 0;
 }
 
 static void start_port(void)
 {
-    ata.heads = 16;
-    ata.spt = 63;
-    ata.multiple = 0;
+    for (int i = 0; i < H6_IDE_DRIVES; i++) {
+        drives[i].heads = 16;
+        drives[i].spt = 63;
+        drives[i].multiple = 0;
+    }
     ata.control = 0;
     gayle.change = gayle.enable = gayle.config = gayle.id_bit = 0;
-    reset_drive();
+    reset_drives();
 }
 
 void h6_ide_reset(void)
@@ -174,21 +199,38 @@ void h6_ide_reset(void)
     start_port();
 }
 
-void h6_ide_attach_disk(uint32_t sectors, int (*rw)(uint32_t lba, uint32_t count, uint8_t *data, int write))
+static void empty(struct disk *disk)
 {
-    disk.bat = 0;
-    disk.rw = rw;
-    disk.sectors = sectors;
+    disk->sectors = 0;
+    disk->bat = 0;
+    disk->rw = 0;
+}
+
+void h6_ide_detach(void)
+{
+    for (int i = 0; i < H6_IDE_DRIVES; i++)
+        empty(&disks[i]);
     start_port();
 }
 
-int h6_ide_attach(uint8_t *image, uint32_t size, uint32_t room)
+void h6_ide_attach_disk(int unit, uint32_t sectors, h6_ide_rw_t rw)
 {
-    disk.sectors = 0;
-    disk.bat = 0;
-    disk.rw = 0;
+    if (unit < 0 || unit >= H6_IDE_DRIVES)
+        return;
+    empty(&disks[unit]);
+    disks[unit].rw = rw;
+    disks[unit].sectors = sectors;
+    start_port();
+}
+
+int h6_ide_attach(int unit, uint8_t *image, uint32_t size, uint32_t room)
+{
+    if (unit < 0 || unit >= H6_IDE_DRIVES)
+        return -1;
+    struct disk *disk = &disks[unit];
+    empty(disk);
     if (size >= 512 && room >= size && same(image, "conectix")) {
-        if (attach_vhd(image, size, room))
+        if (attach_vhd(disk, image, size, room))
             return -1;
     } else {
         /* a rigid disk block is in one of the first 16 sectors */
@@ -197,8 +239,8 @@ int h6_ide_attach(uint8_t *image, uint32_t size, uint32_t room)
             found |= same(image + i * SECTOR, "RDSK");
         if (!found)
             return -1;
-        disk.image = image;
-        disk.sectors = size / SECTOR;
+        disk->image = image;
+        disk->sectors = size / SECTOR;
     }
     start_port();
     return 0;
@@ -208,23 +250,25 @@ static void interrupt(void)
 {
     if (ata.control & 2)                /* told not to */
         return;
-    ata.irq = 1;
+    drives[selected()].irq = 1;
     gayle.change |= IRQ_IDE;
 }
 
 static void fail(uint8_t why)
 {
-    ata.error = why;
-    ata.status = READY | ERR;
-    ata.phase = NOTHING;
+    struct drive *d = &drives[selected()];
+
+    d->error = why;
+    d->status = READY | ERR;
+    d->phase = NOTHING;
     interrupt();
 }
 
 /* IDENTIFY's words are stored low byte first, as they are on the drive */
 static void word(int n, uint16_t v)
 {
-    ata.buffer[2 * n] = v;
-    ata.buffer[2 * n + 1] = v >> 8;
+    drives[selected()].buffer[2 * n] = v;
+    drives[selected()].buffer[2 * n + 1] = v >> 8;
 }
 
 /* its strings have the first character of each pair in the high byte */
@@ -239,27 +283,29 @@ static void string(int n, int words, const char *text)
 
 static void identify(void)
 {
-    uint32_t cylinders = disk.sectors / (16 * 63);
+    const struct drive *d = &drives[selected()];
+    uint32_t sectors = disks[selected()].sectors;
+    uint32_t cylinders = sectors / (16 * 63);
     uint32_t chs = cylinders * 16 * 63;
 
-    fill(ata.buffer, 0, SECTOR);
+    fill(drives[selected()].buffer, 0, SECTOR);
     word(0, 0x0040);
     word(1, cylinders);
     word(3, 16);
     word(6, 63);
-    string(10, 10, "BM1200-0001");
+    string(10, 10, selected() ? "BM1200-0002" : "BM1200-0001");
     string(23, 4, "1.0");
     string(27, 20, "BareMetal1200 memory drive");
     word(47, 0x8000 | MOST_MULTIPLE);
     word(49, 0x0200);                   /* LBA */
     word(53, 1);
-    word(54, disk.sectors / (ata.heads * ata.spt));
-    word(55, ata.heads);
-    word(56, ata.spt);
+    word(54, sectors / (d->heads * d->spt));
+    word(55, d->heads);
+    word(56, d->spt);
     word(57, chs);
     word(58, chs >> 16);
-    word(60, disk.sectors);
-    word(61, disk.sectors >> 16);
+    word(60, sectors);
+    word(61, sectors >> 16);
 }
 
 /* the sector the registers name */
@@ -267,67 +313,74 @@ static uint32_t address(void)
 {
     if (ata.select & 0x40)
         return (uint32_t)(ata.select & 15) << 24 | ata.hcyl << 16 | ata.lcyl << 8 | ata.sector;
-    return ((ata.hcyl << 8 | ata.lcyl) * ata.heads + (ata.select & 15)) * ata.spt + ata.sector - 1;
+    const struct drive *d = &drives[selected()];
+    return ((ata.hcyl << 8 | ata.lcyl) * d->heads + (ata.select & 15)) * d->spt + ata.sector - 1;
 }
 
 /* the next part of a read, into the buffer */
 static void read_block(void)
 {
-    uint32_t n = ata.left < ata.per_block ? ata.left : ata.per_block;
+    struct drive *d = &drives[selected()];
+    uint32_t n = d->left < d->per_block ? d->left : d->per_block;
 
-    if (sectors_move(ata.lba, n, ata.buffer, 0)) {
+    if (sectors_move(d->lba, n, d->buffer, 0)) {
         fail(ABRT);
         return;
     }
-    ata.lba += n;
-    ata.left -= n;
-    ata.at = 0;
-    ata.length = n * SECTOR;
-    ata.phase = TO_HOST;
-    ata.status = READY | DRQ;
+    d->lba += n;
+    d->left -= n;
+    d->at = 0;
+    d->length = n * SECTOR;
+    d->phase = TO_HOST;
+    d->status = READY | DRQ;
     interrupt();
 }
 
 /* room for the next part of a write */
 static void expect_block(void)
 {
-    uint32_t n = ata.left < ata.per_block ? ata.left : ata.per_block;
+    struct drive *d = &drives[selected()];
+    uint32_t n = d->left < d->per_block ? d->left : d->per_block;
 
-    ata.at = 0;
-    ata.length = n * SECTOR;
-    ata.phase = FROM_HOST;
-    ata.status = READY | DRQ;
+    d->at = 0;
+    d->length = n * SECTOR;
+    d->phase = FROM_HOST;
+    d->status = READY | DRQ;
 }
 
 static void block_written(void)
 {
-    uint32_t n = ata.length / SECTOR;
+    struct drive *d = &drives[selected()];
+    uint32_t n = d->length / SECTOR;
 
-    if (sectors_move(ata.lba, n, ata.buffer, 1)) {
+    if (sectors_move(d->lba, n, d->buffer, 1)) {
         fail(ABRT);
         return;
     }
-    ata.lba += n;
-    ata.left -= n;
-    if (ata.left)
+    d->lba += n;
+    d->left -= n;
+    if (d->left)
         expect_block();
     else {
-        ata.phase = NOTHING;
-        ata.status = READY;
+        d->phase = NOTHING;
+        d->status = READY;
     }
     interrupt();
 }
 
 static void transfer(int to_host, int per_block)
 {
-    ata.lba = address();
-    ata.left = ata.nsect ? ata.nsect : 256;
-    ata.per_block = per_block;
+    struct drive *d = &drives[selected()];
+    uint32_t sectors = disks[selected()].sectors;
+
+    d->lba = address();
+    d->left = ata.nsect ? ata.nsect : 256;
+    d->per_block = per_block;
     if (!per_block) {
         fail(ABRT);
         return;
     }
-    if (ata.lba >= disk.sectors || ata.left > disk.sectors - ata.lba) {
+    if (d->lba >= sectors || d->left > sectors - d->lba) {
         fail(IDNF);
         return;
     }
@@ -339,13 +392,14 @@ static void transfer(int to_host, int per_block)
 
 static void command(uint8_t c)
 {
-    if (ata.select & 0x10)              /* there is no second drive */
+    if (!disks[selected()].sectors)     /* nothing there to take it */
         return;
 
-    ata.irq = 0;
-    ata.error = 0;
-    ata.status = READY;
-    ata.phase = NOTHING;
+    struct drive *d = &drives[selected()];
+    d->irq = 0;
+    d->error = 0;
+    d->status = READY;
+    d->phase = NOTHING;
 
     switch (c) {
     case 0x20: case 0x21:               /* read */
@@ -355,26 +409,26 @@ static void command(uint8_t c)
         transfer(0, 1);
         break;
     case 0xc4:                          /* read multiple */
-        transfer(1, ata.multiple);
+        transfer(1, d->multiple);
         break;
     case 0xc5:                          /* write multiple */
-        transfer(0, ata.multiple);
+        transfer(0, d->multiple);
         break;
     case 0xc6:                          /* set multiple */
         if (ata.nsect > MOST_MULTIPLE) {
             fail(ABRT);
             break;
         }
-        ata.multiple = ata.nsect;
+        d->multiple = ata.nsect;
         interrupt();
         break;
     case 0xec:                          /* identify */
         identify();
-        ata.at = 0;
-        ata.length = SECTOR;
-        ata.left = 0;
-        ata.phase = TO_HOST;
-        ata.status = READY | DRQ;
+        d->at = 0;
+        d->length = SECTOR;
+        d->left = 0;
+        d->phase = TO_HOST;
+        d->status = READY | DRQ;
         interrupt();
         break;
     case 0x91:                          /* initialize device parameters */
@@ -382,13 +436,13 @@ static void command(uint8_t c)
             fail(ABRT);
             break;
         }
-        ata.heads = (ata.select & 15) + 1;
-        ata.spt = ata.nsect;
+        d->heads = (ata.select & 15) + 1;
+        d->spt = ata.nsect;
         interrupt();
         break;
     case 0x90:                          /* diagnostic */
-        reset_drive();
-        interrupt();
+        reset_drives();
+        interrupt();                    /* Device 0 is selected again and reports for both */
         break;
     case 0xe5:                          /* check power mode: awake */
         ata.nsect = 0xff;
@@ -412,17 +466,19 @@ static void command(uint8_t c)
 
 static uint16_t data_read(void)
 {
-    if (ata.phase != TO_HOST || (ata.select & 0x10))
+    struct drive *d = &drives[selected()];
+
+    if (d->phase != TO_HOST || !disks[selected()].sectors)
         return 0xffff;
 
-    uint16_t v = ata.buffer[ata.at] << 8 | ata.buffer[ata.at + 1];
-    ata.at += 2;
-    if (ata.at >= ata.length) {
-        if (ata.left)
+    uint16_t v = d->buffer[d->at] << 8 | d->buffer[d->at + 1];
+    d->at += 2;
+    if (d->at >= d->length) {
+        if (d->left)
             read_block();
         else {
-            ata.phase = NOTHING;
-            ata.status = READY;
+            d->phase = NOTHING;
+            d->status = READY;
         }
     }
     return v;
@@ -430,26 +486,29 @@ static uint16_t data_read(void)
 
 static void data_write(uint16_t v)
 {
-    if (ata.phase != FROM_HOST || (ata.select & 0x10))
+    struct drive *d = &drives[selected()];
+
+    if (d->phase != FROM_HOST || !disks[selected()].sectors)
         return;
 
-    ata.buffer[ata.at] = v >> 8;
-    ata.buffer[ata.at + 1] = v;
-    ata.at += 2;
-    if (ata.at >= ata.length)
+    d->buffer[d->at] = v >> 8;
+    d->buffer[d->at + 1] = v;
+    d->at += 2;
+    if (d->at >= d->length)
         block_written();
 }
 
 static uint8_t register_read(uint32_t addr)
 {
-    int absent = ata.select & 0x10;
+    struct drive *d = &drives[selected()];
+    int absent = !disks[selected()].sectors;
     int reg = (addr >> 2) & 7;
 
     if (addr & 0x1000)                  /* control block: the status again, without taking the interrupt */
-        return reg == 6 ? (absent ? 0 : ata.status) : 0xff;
+        return reg == 6 ? (absent ? 0 : d->status) : 0xff;
 
     switch (reg) {
-    case 1: return ata.error;
+    case 1: return d->error;
     case 2: return ata.nsect;
     case 3: return ata.sector;
     case 4: return ata.lcyl;
@@ -458,8 +517,8 @@ static uint8_t register_read(uint32_t addr)
     case 7:
         if (absent)
             return 0;
-        ata.irq = 0;
-        return ata.status;
+        d->irq = 0;
+        return d->status;
     }
     return 0xff;
 }
@@ -471,7 +530,7 @@ static void register_write(uint32_t addr, uint8_t v)
     if (addr & 0x1000) {
         if (reg == 6) {
             if ((ata.control & 4) && !(v & 4))
-                reset_drive();
+                reset_drives();
             ata.control = v;
         }
         return;
@@ -494,7 +553,7 @@ static int is_data(uint32_t addr)
 
 int h6_ide_address(uint64_t far)
 {
-    return disk.sectors && ((far >= 0xda0000 && far < 0xdac000) || (far >= 0xde1000 && far < 0xde2000));
+    return present() && ((far >= 0xda0000 && far < 0xdac000) || (far >= 0xde1000 && far < 0xde2000));
 }
 
 uint64_t h6_ide_read(uint32_t addr, int size)
@@ -514,7 +573,7 @@ uint64_t h6_ide_read(uint32_t addr, int size)
         v = register_read(addr);
     else
         switch (addr >> 12) {
-        case 0xda8: v = ata.irq ? IRQ_IDE : 0; break;
+        case 0xda8: v = drives[selected()].irq ? IRQ_IDE : 0; break;
         case 0xda9: v = gayle.change; break;
         case 0xdaa: v = gayle.enable; break;
         case 0xdab: v = gayle.config; break;
@@ -549,5 +608,5 @@ void h6_ide_write(uint32_t addr, uint64_t value, int size)
 
 int h6_ide_irq(void)
 {
-    return disk.sectors && (gayle.change & gayle.enable & IRQ_IDE);
+    return present() && (gayle.change & gayle.enable & IRQ_IDE);
 }

@@ -22,6 +22,9 @@
 #include "floppy_h6.h"
 #include "stick_h6.h"
 #include "rtg_h6.h"
+#include "setup_h6.h"
+#include "share_h6.h"
+#include "dosdir_h6.h"
 
 /* The screen: set up by the boot loader, and passed by Emu68 to the program it runs. Zero without a picture. */
 uint16_t *framebuffer;
@@ -115,8 +118,26 @@ static const uint8_t board_nibbles[0x30] = {
     /* 18 */ 0xe, 0x1, 0xf, 0x5, 0x1, 0x4, 0x9, 0x7,  /* serial number 0x1e0aeb68 */
     /* 28 */ 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf,
 };
-static int board_done;              /* boards placed: the fast memory, then the graphics card (rtg_h6.c) */
-#define BOARDS          2
+/* the boards there are, in the order Kickstart is shown them, and how many it has placed */
+enum { BOARD_FAST, BOARD_RTG, BOARD_DIR };
+static uint8_t boards[3];
+static int board_count, board_done;
+
+/* which there are follows the configuration */
+static void boards_list(void)
+{
+    const h6_config_t *config = h6_setup();
+
+    board_count = 0;
+    if (config->fastmem)
+        boards[board_count++] = BOARD_FAST;
+    if (config->graphicscard)
+        boards[board_count++] = BOARD_RTG;
+    if (h6_dosdir_present())
+        boards[board_count++] = BOARD_DIR;
+    /* the memory the directory drive may be asked to read and write */
+    h6_dosdir_memory(0, config->fastmem ? FAST_ADDR + FAST_SIZE : H6_CHIP_SIZE);
+}
 
 void h6_boards_reset(void)
 {
@@ -126,6 +147,8 @@ void h6_boards_reset(void)
     }
     board_done = 0;
     h6_rtg_reset();
+    h6_dosdir_reset();
+    boards_list();
 }
 
 /* 1 if the address was a board's */
@@ -135,10 +158,15 @@ int h6_board_read(uint64_t *value, int size, uint64_t far)
         *value = h6_rtg_read(far, size);
         return 1;
     }
-    if (board_done >= BOARDS || !fast_phys || far < 0xe80000 || far > 0xe8ffff)
+    if (h6_dosdir_address(far)) {
+        *value = h6_dosdir_read(far, size);
+        return 1;
+    }
+    if (board_done >= board_count || !fast_phys || far < 0xe80000 || far > 0xe8ffff)
         return 0;
 
-    const uint8_t *nibbles = board_done ? h6_rtg_nibbles : board_nibbles;
+    const uint8_t *nibbles = boards[board_done] == BOARD_FAST ? board_nibbles :
+                             boards[board_done] == BOARD_RTG ? h6_rtg_nibbles : h6_dosdir_nibbles;
     uint64_t v = 0;
     for (int i = 0; i < size && i < 8; i++) {
         uint32_t at = (far + i) & 0xffff;
@@ -157,19 +185,22 @@ int h6_board_write(uint64_t value, int size, uint64_t far)
         h6_rtg_write(far, value, size);
         return 1;
     }
-    if (board_done >= BOARDS || !fast_phys || far < 0xe80000 || far > 0xe8ffff)
+    if (board_done >= board_count || !fast_phys || far < 0xe80000 || far > 0xe8ffff)
         return 0;
 
     if (far == 0xe80048) {
-        if (!board_done) {
+        /* the byte written is bits 23..16 of the board's address */
+        uint32_t placed = (uint32_t)((value >> (8 * (size - 1))) & 0xff) << 16;
+        if (boards[board_done] == BOARD_FAST) {
             mmu_map(fast_phys, FAST_ADDR, FAST_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
             kprintf("[H6] 8 MB of fast memory\n");
-        } else {
+        } else if (boards[board_done] == BOARD_RTG) {
             mmu_map(vram_phys, H6_VRAM_ADDR, H6_VRAM_SIZE,
                     MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
             h6_rtg_memory((const void *)(0xffffff9000000000UL + vram_phys));
-            /* the byte written is bits 23..16 of the board's address */
-            h6_rtg_placed((uint32_t)((value >> (8 * (size - 1))) & 0xff) << 16);
+            h6_rtg_placed(placed);
+        } else {
+            h6_dosdir_placed(placed);
         }
         board_done++;
     } else if (far == 0xe8004c) {
@@ -257,6 +288,8 @@ static void usb_start_qemu(void)
 
 static int stick_raw(uint32_t lba, uint32_t count, void *data, int write)
 {
+    if (!h6_menu_showing())
+        h6_audio_disk();                    /* the Amiga's drive or folder, not the menu's own reading */
     return usb_h6_disk(lba, count, data, write);
 }
 
@@ -270,9 +303,12 @@ static uint64_t counter_now(uint64_t *hz)
 /* when AmigaDOS last wrote to the stick: the power button waits for this to be a while ago */
 static uint64_t wrote_at;
 
-static int drive_rw(uint32_t lba, uint32_t count, uint8_t *data, int write)
+static int drive_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write)
 {
-    int result = h6_stick_rw(lba, count, data, write);
+    int result = h6_stick_rw(unit, lba, count, data, write);
+    /* a run of clicks, longer for more: here and not only at the stick, as much is read ahead and held */
+    for (uint32_t i = 0; i < 3 + count / 4 && i < 10; i++)
+        h6_audio_disk();
     uint64_t hz;
 
     if (write)
@@ -291,7 +327,7 @@ static void drive_from_stick(void)
         kprintf("[H6] no baremetal/drive.hdf or fixed drive.vhd on the stick\n");
         return;
     }
-    h6_ide_attach_disk(sectors, drive_rw);
+    h6_ide_attach_disk(0, sectors, drive_rw);
     kprintf("[H6] hard drive from the stick, %d MB\n", (int)(sectors / 2048));
 }
 
@@ -447,6 +483,105 @@ static int is_drive(const uint8_t *p, uint32_t size)
 
 static void drive_from_stick(void);
 
+/* a Kickstart is 0x1111 or 0x1114 and a jump */
+static int is_rom(const uint8_t *p, uint32_t size)
+{
+    return (size == ROM_SIZE || size == ROM_SIZE / 2) && p[0] == 0x11 && (p[1] == 0x11 || p[1] == 0x14) &&
+           p[2] == 0x4e && p[3] == 0xf9;
+}
+
+/* a 256 KB ROM is seen twice */
+static void rom_put(const uint8_t *p, uint32_t size)
+{
+    uint8_t *rom = (uint8_t *)(0xffffff9000000000UL + rom_phys);
+    for (uint32_t i = 0; i < ROM_SIZE; i++)
+        rom[i] = p[i % size];
+}
+
+/* the Kickstart, the hard drive and the disks a configuration names, from the stick */
+static void setup_apply(void)
+{
+    static uint8_t image[ROM_SIZE];
+    const h6_config_t *config = h6_setup();
+    share_entry_t file;
+
+    if (share_open(h6_setup_raw))
+        return;
+    if (h6_config_file(config->kickstart, &file) == 1 && file.size <= ROM_SIZE &&
+        share_read(&file, 0, image, (uint32_t)file.size) == (int32_t)file.size && is_rom(image, (uint32_t)file.size))
+        rom_put(image, (uint32_t)file.size);
+    else
+        kprintf("[H6] the Kickstart could not be read\n");
+
+    h6_ide_detach();
+    h6_stick_close();
+    for (int unit = 0; unit < H6_IDE_DRIVES; unit++) {
+        const char *path = unit ? config->harddrive1 : config->harddrive;
+        uint32_t sectors = 0;
+        if (!path[0])
+            continue;
+        if (h6_config_file(path, &file) == 1)
+            sectors = h6_stick_open_entry(unit, stick_raw, &file);
+        if (sectors) {
+            h6_ide_attach_disk(unit, sectors, drive_rw);
+            kprintf("[H6] Device %d from the stick, %d MB\n", unit, (int)(sectors / 2048));
+        } else
+            kprintf("[H6] Device %d's hard drive cannot be used\n", unit);
+    }
+
+    h6_floppy_drives(config->floppydrives);
+    for (int i = 0; i < config->floppydrives; i++) {
+        const char *path = i == 0 ? config->df0 : i == 1 ? config->df1 : i == 2 ? config->df2 : config->df3;
+        h6_floppy_set(i, path[0] && h6_config_file(path, &file) == 1 ? &file : 0);
+    }
+}
+
+/* the settings that are not files */
+static void setup_devices(void)
+{
+    const h6_config_t *config = h6_setup();
+    static char folder[sizeof "baremetal/" + H6_CONFIG_PATH_MAX];
+    uint32_t n = 0;
+
+    h6_chip_video(config->ntsc);
+    h6_audio_stereo(config->stereo);
+    h6_audio_sounds(config->floppyclick, config->hardsound);
+    h6_chip_mouse(config->port0 == H6_PORT_MOUSE);
+
+    /* the folder's name as the stick has it (Latin-1): the file is UTF-8 */
+    folder[0] = 0;
+    if (h6_setup_active() && config->shared[0]) {
+        for (const char *p = "baremetal/"; *p; p++)
+            folder[n++] = *p;
+        for (const uint8_t *p = (const uint8_t *)config->shared; *p; p++) {
+            if (*p < 0x80)
+                folder[n++] = (char)*p;
+            else {
+                folder[n++] = (char)((p[0] & 3) << 6 | (p[1] & 0x3f));
+                p++;
+            }
+        }
+        folder[n] = 0;
+    }
+    h6_dosdir_folder(folder);
+}
+
+/* from the reset, with the chips held: the configuration chosen in the popup, as if the machine had been switched on */
+void h6_setup_reset(void)
+{
+    if (!h6_setup_take())
+        return;
+    /* another Kickstart must find nothing left of the last one */
+    uint64_t *ram = (uint64_t *)(0xffffff9000000000UL + chip_phys);
+    for (uint32_t i = 0; i < H6_CHIP_SIZE / 8; i++)
+        ram[i] = 0;
+    ram = (uint64_t *)(0xffffff9000000000UL + fast_phys);
+    for (uint32_t i = 0; i < FAST_SIZE / 8; i++)
+        ram[i] = 0;
+    setup_devices();
+    setup_apply();
+}
+
 static void drive_insert(const uint8_t *p, uint32_t size)
 {
     if (size > DRIVE_ROOM) {
@@ -456,7 +591,7 @@ static void drive_insert(const uint8_t *p, uint32_t size)
     uint8_t *at = (uint8_t *)(0xffffff9000000000UL + drive_phys);
     for (uint32_t i = 0; i < size; i++)
         at[i] = p[i];
-    if (h6_ide_attach(at, size, DRIVE_ROOM) == 0)
+    if (h6_ide_attach(0, at, size, DRIVE_ROOM) == 0)
         kprintf("[H6] hard drive on the IDE port\n");
     else
         kprintf("[H6] that is not a hard drive image\n");
@@ -484,15 +619,27 @@ int h6_rom_install(const void *image, uint32_t size)
     if (p[0] != 0x11 || (p[1] != 0x11 && p[1] != 0x14) || p[2] != 0x4e || p[3] != 0xf9)
         return 0;
 
-    uint8_t *rom = (uint8_t *)(0xffffff9000000000UL + rom_phys);
-    for (uint32_t i = 0; i < ROM_SIZE; i++)
-        rom[i] = p[i % size];
+    rom_put(p, size);
+
+    /* this runs after the USB has started */
+    h6_setup_boot();
+    if (h6_setup_waiting())
+        h6_machine_stop();
+    setup_devices();
+    if (usb_h6_disk_sectors())
+        h6_dosdir_init(h6_setup_raw);
+    boards_list();
 
     mmu_map(rom_phys, ROM_ADDR, ROM_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
     kprintf("[H6] %d KB ROM at 0xF80000\n", (int)(size >> 10));
+    /* a configuration says what the machine has, whatever the ROM file holds */
+    if (h6_setup_active()) {
+        setup_apply();
+        return 1;
+    }
     if (adf)
         h6_disk_insert(p + ROM_SIZE, adf);
-    /* this runs after the USB has started: a drive in the ROM file wins, and without one it is the stick's */
+    /* a drive in the ROM file wins, and without one it is the stick's */
     if (drive)
         drive_insert(p + ROM_SIZE + adf, drive);
     else

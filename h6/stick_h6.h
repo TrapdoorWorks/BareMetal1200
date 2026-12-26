@@ -1,11 +1,25 @@
-/* The hard drive as a file on a USB stick: see stick_h6.c */
+/* The hard drives as files on a USB stick: see stick_h6.c */
 #include <stdint.h>
+
+#include "share_h6.h"
 
 /* the stick itself, in 512-byte sectors: 0, or -1 */
 typedef int (*stick_raw_t)(uint32_t lba, uint32_t count, void *data, int write);
 
-/* find baremetal/drive.hdf or baremetal/drive.vhd (a fixed one) on the stick; its size in sectors, or 0 */
-uint32_t h6_stick_open(stick_raw_t raw);
+#define H6_STICK_DRIVES         2       /* unit 0 and unit 1, as in ide_h6.h */
+/* a file without a rigid disk block is taken only as a blank one, to be partitioned: this much of its start (or all of a
+ * shorter file) is zeros, and it is at least one cylinder of 16 heads of 63 sectors */
+#define H6_STICK_BLANK_SECTORS  2048
+#define H6_STICK_BLANK_LEAST    1008
 
-/* sectors of that file: 0, or -1. Writes go to the stick before it returns */
-int h6_stick_rw(uint32_t lba, uint32_t count, uint8_t *data, int write);
+/* find baremetal/drive.hdf or baremetal/drive.vhd (a fixed one) on the stick and take it as unit 0; its size in sectors,
+ * or 0 */
+uint32_t h6_stick_open(stick_raw_t raw);
+/* likewise a named file, as share_h6.c found it, as either unit; its size in sectors, or 0. A file the other unit holds
+ * is refused */
+uint32_t h6_stick_open_entry(int unit, stick_raw_t raw, const share_entry_t *entry);
+/* neither unit holds a file any more: before taking another set */
+void h6_stick_close(void);
+
+/* sectors of a unit's file: 0, or -1. Writes go to the stick before it returns */
+int h6_stick_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write);
