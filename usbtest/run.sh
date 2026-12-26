@@ -8,7 +8,7 @@ out=${1:-/tmp/usbtest}
 mkdir -p "$out"
 aarch64-linux-gnu-gcc -mbig-endian -mgeneral-regs-only -mstrict-align -ffreestanding -nostdlib -static -O2 -Wall -Wextra \
     -I"$here" -I"$here/../h6" -Wl,-Ttext=0x40080000 -Wl,--build-id=none \
-    "$here/start.S" "$here/main.c" "$here/../h6/usb_h6.c" "$here/../h6/ecm_h6.c" -o "$out/usbtest.elf"
+    "$here/start.S" "$here/main.c" "$here/../h6/usb_h6.c" "$here/../h6/ecm_h6.c" "$here/../h6/pad_h6.c" -o "$out/usbtest.elf"
 rm -f "$out/serial.txt"
 {
     sleep 6

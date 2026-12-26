@@ -18,6 +18,7 @@ static int reports;
 
 void kprintf(const char *format, ...) { (void)format; }
 void usb_h6_mouse(int buttons, int dx, int dy) { (void)buttons; (void)dx; (void)dy; }
+void usb_h6_pad(int pad, uint16_t state) { (void)pad; (void)state; }
 void usb_h6_keyboard(const uint8_t report[8])
 {
     if (reports < 8)

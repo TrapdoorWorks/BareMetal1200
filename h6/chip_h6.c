@@ -22,6 +22,7 @@
 #include "chip_h6.h"
 #include "cia_h6.h"
 #include "usb_h6.h"
+#include "joy_h6.h"
 #include "keys_h6.h"
 #include "screen_h6.h"
 #include "audio_h6.h"
@@ -104,28 +105,37 @@ static inline uint32_t le(uint32_t x)
 #endif
 }
 
-/* the mouse in port 1: two counters that the movement runs round, and three buttons (bit 0 left, 1 right, 2 middle) */
-static uint8_t mouse_x, mouse_y;
-static int mouse_buttons;
-static int mouse_plugged = 1;
-
-void h6_chip_mouse(int plugged)
+/* what is in the two ports: joy_h6.c */
+void h6_chip_ports(int port0, int port1)
 {
-    mouse_plugged = plugged;
-    mouse_buttons = 0;
+    h6_joy_ports(port0, port1);
 }
 
 void usb_h6_mouse(int buttons, int dx, int dy)
 {
     if (h6_menu_mouse(buttons, dx, dy)) {
-        mouse_buttons = 0;
+        h6_joy_mouse(0, 0, 0);
         return;
     }
-    if (!mouse_plugged)
-        return;
-    mouse_x += dx;
-    mouse_y += dy;
-    mouse_buttons = buttons;
+    h6_joy_mouse(buttons, dx, dy);
+}
+
+void usb_h6_pad(int pad, uint16_t state)
+{
+    h6_joy_pad(pad, state);
+}
+
+/* POTGO is where a program asks a CD32 pad for its buttons; the chip core does not keep it */
+static void potgo_written(uint32_t reg, uint32_t value, int size)
+{
+    if (size == 2 && reg == 0x034)
+        h6_joy_potgo((uint16_t)value);
+    else if (size == 1 && (reg & ~1u) == 0x034)
+        h6_joy_potgo((uint16_t)((value & 0xff) * 0x101));
+    else if (size == 4 && reg == 0x034)
+        h6_joy_potgo((uint16_t)(value >> 16));
+    else if (size == 4 && reg == 0x032)
+        h6_joy_potgo((uint16_t)value);
 }
 
 /* the registers the core leaves to the machine around it */
@@ -134,9 +144,11 @@ static uint16_t ext_read(void *user, uint32_t reg)
     (void)user;
     switch (reg) {
     case 0x00a:     /* JOY0DAT */
-        return (uint16_t)((mouse_y << 8) | mouse_x);
-    case 0x016:     /* POTGOR: a button pulls its bit low */
-        return 0xff00 & ~((mouse_buttons & 2 ? 0x0400 : 0) | (mouse_buttons & 4 ? 0x0100 : 0));
+        return h6_joy_dat(0);
+    case 0x00c:     /* JOY1DAT */
+        return h6_joy_dat(1);
+    case 0x016:     /* POTGOR */
+        return h6_joy_potgor();
     case 0x018:     /* SERDATR: the serial port is empty */
         return 0x3000;
     }
@@ -365,6 +377,7 @@ static void machine(void)
     h6_bsd_poll();
     h6_keys_tick();
     int menu = h6_menu_poll(tv);
+    h6_joy_withhold(h6_menu_showing());
     interrupts();
     unlock();
     if (menu) {
@@ -451,8 +464,8 @@ static void drive_status(void)
 {
     uint8_t bits;
     uint8_t pins = aga_disk_cia_pra(aga, &bits) ? (0xc3 | (bits & 0x3c)) : 0xeb;
-    /* and the left mouse button, port 1's fire line */
-    cia_drive_status(mouse_buttons & 1 ? pins & ~0x40 : pins);
+    /* and the two ports' fire lines: the left mouse button, a joystick's fire */
+    cia_drive_status(pins & (uint8_t)~h6_joy_fire());
 }
 
 static void disk_index(void *user, int drive)
@@ -520,6 +533,9 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
         /* byte by byte, the first one highest */
         for (int i = 0; i < size && i < 8; i++) {
             cia_write(far + i, value >> (8 * (size - 1 - i)));
+            uint8_t pra, ddra;
+            cia_port_a(&pra, &ddra);
+            h6_joy_cia(pra, ddra);                  /* a CD32 pad's clock */
             uint8_t prb = cia_drive_control();
             static uint8_t was = 0xff;
             /* STEP (bit 0) going low with a connected drive selected (bits 3 to 6, low): the head moves */
@@ -540,6 +556,7 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
     case 2:
     case 4:
         aga_write(aga, reg, (uint32_t)value, size);
+        potgo_written(reg, (uint32_t)value, size);
         break;
     case 16:
         aga_write(aga, reg + 8, (uint32_t)(value2 >> 32), 4);
@@ -693,6 +710,7 @@ void h6_machine_reset(void)
     aga_reset(aga);
     cia_reset();
     h6_keys_reset();
+    h6_joy_reset();
     if (!stopped)
         h6_menu_close();
     h6_ide_reset();
@@ -719,6 +737,7 @@ void h6_machine_reset(void)
     lock();
     aga_reset(aga);
     cia_reset();
+    h6_joy_reset();
     h6_ide_reset();
     h6_setup_reset();
     h6_boards_reset();

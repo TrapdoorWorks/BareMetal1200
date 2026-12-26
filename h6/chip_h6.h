@@ -16,8 +16,8 @@ int h6_chip_start(struct M68KState *ctx);
 /* start_h6.c: the fast memory board's autoconfig; 1 if the address was its */
 int h6_board_read(uint64_t *value, int size, uint64_t far);
 int h6_board_write(uint64_t value, int size, uint64_t far);
-/* whether the mouse is plugged in */
-void h6_chip_mouse(int plugged);
+/* what is in the two ports: H6_PORT_* */
+void h6_chip_ports(int port0, int port1);
 void h6_chip_video(int ntsc);          /* 0 PAL, 1 NTSC */
 /* halt the Amiga with the menu left up, and let it go again with what has been chosen since */
 void h6_machine_stop(void);

@@ -22,7 +22,7 @@ the same kind of processor cores (Cortex-A53).
 | Mouse and keyboard | our own USB driver (`h6/usb_h6.c`, tested in QEMU by `usbtest/run.sh`); mouse and keyboard work on a machine, 2026-12-24 |
 | USB sticks | one stick, for the boot files and the hard drive |
 | Hard drive | a Gayle IDE drive, from an image file (below) |
-| Gamepads | not started |
+| Gamepads and joysticks | USB HID and XInput pads as joysticks or CD32 pads, in the ports a configuration names; tested on a PC (`padtest/run.sh`), not yet on a machine |
 | AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; floppy drives DF0 and DF1 that read disk images; a USB mouse and keyboard |
 
 ## Steps

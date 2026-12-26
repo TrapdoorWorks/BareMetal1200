@@ -40,6 +40,7 @@ void kprintf(const char *f, ...)
 
 void usb_h6_mouse(int buttons, int dx, int dy) { (void)buttons; (void)dx; (void)dy; }
 void usb_h6_keyboard(const uint8_t r[8]) { (void)r; }
+void usb_h6_pad(int pad, uint16_t state) { (void)pad; (void)state; }
 
 /* gcc may call these */
 void *memcpy(void *d, const void *s, size_t n) { uint8_t *a = d; const uint8_t *b = s; while (n--) *a++ = *b++; return d; }

@@ -36,6 +36,42 @@ static const uint16_t default_map[PAD_BUTTONS] = {
     PAD_FIRE, PAD_FIRE2, PAD_GREEN, PAD_YELLOW, PAD_RWD, PAD_FFW, PAD_RWD, PAD_FFW, PAD_PLAY, PAD_PLAY,
 };
 
+/*
+ * The button orders of known devices, as SDL's controller database has them for Linux (its b0 is HID button 1), with
+ * the bottom face button as CD32 red, right as blue, left as green and top as yellow.
+ */
+static const uint16_t thec64_map[PAD_BUTTONS] = {
+    PAD_FIRE, PAD_FIRE2, PAD_GREEN, PAD_YELLOW, PAD_RWD, PAD_FFW, PAD_PLAY, PAD_PLAY,
+};
+static const uint16_t thegamepad_map[PAD_BUTTONS] = {       /* top, right, bottom, left, shoulders, back, start */
+    PAD_YELLOW, PAD_FIRE2, PAD_FIRE, PAD_GREEN, PAD_RWD, PAD_FFW, PAD_PLAY, PAD_PLAY,
+};
+static const uint16_t sony_map[PAD_BUTTONS] = {             /* square, cross, circle, triangle; also Logitech's */
+    PAD_GREEN, PAD_FIRE, PAD_FIRE2, PAD_YELLOW, PAD_RWD, PAD_FFW, PAD_RWD, PAD_FFW, PAD_PLAY, PAD_PLAY,
+};
+
+static const struct {
+    uint16_t vendor, product;
+    const uint16_t *map;
+} known[] = {
+    { 0x1c59, 0x0023, thec64_map },         /* THEC64 joystick (not in SDL's list: taken to be as 0024) */
+    { 0x1c59, 0x0024, thec64_map },         /* THEC64 joystick */
+    { 0x1c59, 0x0026, thegamepad_map },     /* THEGamepad */
+    { 0x054c, 0x05c4, sony_map },           /* DualShock 4 */
+    { 0x054c, 0x09cc, sony_map },
+    { 0x054c, 0x0ce6, sony_map },           /* DualSense */
+    { 0x046d, 0xc216, sony_map },           /* Logitech F310 and Dual Action, switch at D */
+    { 0x046d, 0xc219, sony_map },           /* Logitech F710, switch at D */
+};
+
+void pad_map_device(struct pad *pad, uint16_t vendor, uint16_t product)
+{
+    for (unsigned i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (known[i].vendor == vendor && known[i].product == product)
+            for (int k = 0; k < PAD_BUTTONS; k++)
+                pad->map[k] = known[i].map[k];
+}
+
 /* the i'th usage of the main item at hand, page in the upper half; 0 for none */
 static uint32_t usage_of(const struct locals *l, uint32_t i)
 {
@@ -93,6 +129,7 @@ int pad_parse(struct pad *pad, const uint8_t *desc, uint32_t length, int index)
 
     pad->fields = 0;
     pad->has_ids = 0;
+    pad->bytes = 0;
     for (int i = 0; i < PAD_BUTTONS; i++)
         pad->map[i] = default_map[i];
     g.page = g.size = g.count = g.umax = 0;
@@ -195,6 +232,11 @@ int pad_parse(struct pad *pad, const uint8_t *desc, uint32_t length, int index)
         }
     }
 
+    for (int i = 0; i < n_ids; i++) {
+        uint32_t n = (bits[i] + 7) / 8 + pad->has_ids;
+        if (n > pad->bytes)
+            pad->bytes = (uint16_t)n;
+    }
     for (int i = 0; i < pad->fields; i++)
         if (pad->field[i].kind != KIND_BUTTON)
             return 1;

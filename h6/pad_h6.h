@@ -38,6 +38,7 @@ struct pad_field {
 struct pad {
     int fields;
     int has_ids;
+    uint16_t bytes;                 /* of the longest input report, its ID included */
     uint16_t map[PAD_BUTTONS];      /* what HID button n + 1 is; may be changed after pad_parse() */
     struct pad_field field[PAD_FIELDS];
 };
@@ -47,6 +48,9 @@ struct pad {
  * Returns 1 when that one is there and has directions, else 0 (a mouse, a keyboard, nonsense).
  */
 int pad_parse(struct pad *pad, const uint8_t *desc, uint32_t length, int index);
+
+/* what HID button n is differs from maker to maker: set the map of a device we know, after pad_parse() */
+void pad_map_device(struct pad *pad, uint16_t vendor, uint16_t product);
 
 /* one input report, as it arrived; returns all that is held down now */
 uint16_t pad_report(struct pad *pad, const uint8_t *report, uint32_t length);

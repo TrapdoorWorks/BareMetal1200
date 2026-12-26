@@ -558,7 +558,7 @@ static void setup_devices(void)
     h6_chip_video(config->ntsc);
     h6_audio_stereo(config->stereo);
     h6_audio_sounds(config->floppyclick, config->hardsound);
-    h6_chip_mouse(config->port0 == H6_PORT_MOUSE);
+    h6_chip_ports(config->port0, config->port1);
 
     /* the folder's name as the stick has it (Latin-1): the file is UTF-8 */
     folder[0] = 0;

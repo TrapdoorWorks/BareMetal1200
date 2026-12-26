@@ -9,7 +9,7 @@ out=${1:-/tmp/ecmtest}
 mkdir -p "$out"
 ${CC:-aarch64-linux-gnu-gcc} -mbig-endian -mgeneral-regs-only -mstrict-align -ffreestanding -nostdlib -static -O2 \
     -Wall -Wextra -I"$here" -I"$here/../h6" -Wl,-Ttext=0x40080000 -Wl,--build-id=none \
-    "$here/start.S" "$here/qemu.c" -o "$out/ecmtest.elf"
+    "$here/start.S" "$here/qemu.c" "$here/../h6/pad_h6.c" -o "$out/ecmtest.elf"
 rm -f "$out/serial.txt" "$out/net.pcap"
 dd if=/dev/urandom of="$out/stick.img" bs=1M count=8 2>/dev/null
 usb="-device qemu-xhci,id=x"

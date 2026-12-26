@@ -11,7 +11,7 @@ index 3c103f4..a8b8e12 100644
  set(TARGET "raspi64" CACHE STRING "One of target machines: ${SUPPORTED_TARGETS}")
  set_property(CACHE TARGET PROPERTY STRINGS ${SUPPORTED_TARGETS})
  
-@@ -280,6 +280,40 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
+@@ -280,6 +280,42 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
          install(FILES ${CMAKE_SOURCE_DIR}/blobs/rk3399-pinebookpro.dtb DESTINATION .)
          install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION .)
          install(FILES ${CMAKE_SOURCE_DIR}/scripts/extlinux.conf DESTINATION extlinux/)
@@ -25,6 +25,8 @@ index 3c103f4..a8b8e12 100644
 +            src/h6/cia_h6.c
 +            src/h6/irq_h6.c
 +            src/h6/keys_h6.c
++            src/h6/pad_h6.c
++            src/h6/joy_h6.c
 +            src/h6/usb_h6.c
 +            src/h6/audio_h6.c
 +            src/h6/ide_h6.c
@@ -48,7 +50,7 @@ index 3c103f4..a8b8e12 100644
 +        file(GLOB AGA_CORE_SRC ${CMAKE_SOURCE_DIR}/src/aga/src/*.c)
 +        list(APPEND TARGET_FILES ${AGA_CORE_SRC})
 +        include_directories(${CMAKE_SOURCE_DIR}/src/aga/include)
-+        set_source_files_properties(${AGA_CORE_SRC} ${CMAKE_SOURCE_DIR}/src/h6/ide_h6.c ${CMAKE_SOURCE_DIR}/src/h6/stick_h6.c ${CMAKE_SOURCE_DIR}/src/h6/share_h6.c ${CMAKE_SOURCE_DIR}/src/h6/dosdir_h6.c ${CMAKE_SOURCE_DIR}/src/h6/config_h6.c ${CMAKE_SOURCE_DIR}/src/h6/setup_h6.c ${CMAKE_SOURCE_DIR}/src/h6/floppy_h6.c ${CMAKE_SOURCE_DIR}/src/h6/write_h6.c ${CMAKE_SOURCE_DIR}/src/h6/config_write_h6.c ${CMAKE_SOURCE_DIR}/src/h6/ecm_h6.c ${CMAKE_SOURCE_DIR}/src/h6/bsd_h6.c ${CMAKE_SOURCE_DIR}/src/h6/net_none.c PROPERTIES COMPILE_OPTIONS "-Wno-error;-fno-tree-vectorize;-DFRF_VIRTUAL_AGA")
++        set_source_files_properties(${AGA_CORE_SRC} ${CMAKE_SOURCE_DIR}/src/h6/ide_h6.c ${CMAKE_SOURCE_DIR}/src/h6/stick_h6.c ${CMAKE_SOURCE_DIR}/src/h6/share_h6.c ${CMAKE_SOURCE_DIR}/src/h6/dosdir_h6.c ${CMAKE_SOURCE_DIR}/src/h6/config_h6.c ${CMAKE_SOURCE_DIR}/src/h6/setup_h6.c ${CMAKE_SOURCE_DIR}/src/h6/floppy_h6.c ${CMAKE_SOURCE_DIR}/src/h6/write_h6.c ${CMAKE_SOURCE_DIR}/src/h6/config_write_h6.c ${CMAKE_SOURCE_DIR}/src/h6/ecm_h6.c ${CMAKE_SOURCE_DIR}/src/h6/bsd_h6.c ${CMAKE_SOURCE_DIR}/src/h6/net_none.c ${CMAKE_SOURCE_DIR}/src/h6/usb_h6.c ${CMAKE_SOURCE_DIR}/src/h6/pad_h6.c ${CMAKE_SOURCE_DIR}/src/h6/joy_h6.c PROPERTIES COMPILE_OPTIONS "-Wno-error;-fno-tree-vectorize;-DFRF_VIRTUAL_AGA")
      elseif(${TARGET} STREQUAL "virt")
          list(APPEND TARGET_FILES
              src/virt/start_virt.c

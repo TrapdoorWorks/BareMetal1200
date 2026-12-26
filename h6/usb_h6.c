@@ -2,9 +2,10 @@
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * A small USB host driver for THE A1200: the H6's xHCI controller (in a DesignWare USB3 block), the hub behind it,
- * the boot protocol of a keyboard and a mouse, one USB stick (bulk-only mass storage) and one Ethernet adapter (the
- * transport for ecm_h6.c). No interrupts: usb_h6_poll() looks for what has arrived. Each
- * keyboard and mouse always has one request waiting, which the device answers when something happens.
+ * the boot protocol of a keyboard and a mouse, HID gamepads and joysticks and XInput ones (decoded by pad_h6.c), one
+ * USB stick (bulk-only mass storage) and one Ethernet adapter (the transport for ecm_h6.c). No interrupts:
+ * usb_h6_poll() looks for what has arrived. Each input device always has one request waiting, which the device answers
+ * when something happens.
  *
  * Everything the controller reads or writes is little-endian, so all of it goes through rd32le()/wr32le(); the CPU
  * may be either way round (Emu68 is big-endian). The H6 parts follow U-Boot's phy-sun50i-usb3.c and xhci-dwc3.c.
@@ -18,6 +19,7 @@
 #include "support.h"
 #include "usb_h6.h"
 #include "ecm_h6.h"
+#include "pad_h6.h"
 
 /* operational registers */
 #define USBCMD          0x00
@@ -60,8 +62,13 @@
 
 #define RING_TRBS       256
 #define MAX_SLOTS       16
-#define MAX_HID         4
+#define MAX_HID         8
+#define PADS_MOST       4           /* gamepads and joysticks */
+#define REPORT_MOST     128         /* bytes of an input report we take */
+#define DESCRIPTOR_MOST 2048        /* of a report descriptor */
 #define EVENTS_AT_ONCE  64      /* a busy network must not hold the caller up for good */
+
+enum { HID_KEYBOARD = 1, HID_MOUSE, HID_PAD, HID_XINPUT };
 
 struct ring {
     uintptr_t base;
@@ -83,7 +90,8 @@ struct device {
 
 struct hid {
     int slot, dci;
-    int keyboard;
+    int kind;
+    int first_pad, pads;        /* which of pads[] it feeds: two for a twin adapter */
     uint32_t length;
     uintptr_t buffer;
     struct ring ring;
@@ -99,6 +107,13 @@ static int max_ports;
 static struct device devices[MAX_SLOTS + 1];
 static struct hid hids[MAX_HID];
 static int hid_count;
+
+static struct {
+    struct pad pad;
+    uint16_t state;             /* of an XInput one */
+} pads[PADS_MOST];
+static int pad_count;
+static uint8_t report_descriptor[DESCRIPTOR_MOST];
 
 #define BULK_MOST       0x10000         /* one transfer: what one TRB can point at without crossing 64 KB */
 
@@ -209,16 +224,28 @@ static void hid_queue(struct hid *h)
 
 static void hid_report(struct hid *h, uint32_t got)
 {
-    uint8_t r[8] = { 0 };
+    uint8_t r[REPORT_MOST];
     const volatile uint8_t *p = (const volatile uint8_t *)h->buffer;
 
-    for (uint32_t i = 0; i < got && i < 8; i++)
-        r[i] = p[i];
+    if (got > h->length)
+        got = 0;
+    for (uint32_t i = 0; i < got || i < 8; i++)
+        r[i] = i < got ? p[i] : 0;
 
-    if (h->keyboard)
+    if (h->kind == HID_KEYBOARD)
         usb_h6_keyboard(r);
-    else if (got >= 3)
+    else if (h->kind == HID_MOUSE && got >= 3)
         usb_h6_mouse(r[0] & 7, (int8_t)r[1], (int8_t)r[2]);
+    else if (h->kind == HID_PAD)
+        for (int i = h->first_pad; i < h->first_pad + h->pads; i++)
+            usb_h6_pad(i, pad_report(&pads[i].pad, r, got));
+    else if (h->kind == HID_XINPUT && pad_x360_report(r, got, &pads[h->first_pad].state))
+        usb_h6_pad(h->first_pad, pads[h->first_pad].state);
+}
+
+static const char *hid_name(int kind)
+{
+    return kind == HID_KEYBOARD ? "keyboard" : kind == HID_MOUSE ? "mouse" : "gamepad";
 }
 
 /*
@@ -357,7 +384,10 @@ void usb_h6_poll(void)
                     hid_report(h, h->length - (status & 0xffffff));
                     hid_queue(h);
                 } else {
-                    kprintf("[USB] %s stopped, code %d\n", h->keyboard ? "keyboard" : "mouse", code);
+                    kprintf("[USB] %s stopped, code %d\n", hid_name(h->kind), code);
+                    /* nothing it held stays held */
+                    for (int i = h->first_pad; i < h->first_pad + h->pads; i++)
+                        usb_h6_pad(i, 0);
                 }
                 continue;
             }
@@ -546,19 +576,68 @@ static void hub(struct device *d)
     }
 }
 
-static void interface_start(struct device *d, int keyboard, int number, int address, int max_packet, int interval)
-{
-    int dci = 2 * (address & 15) + 1;
+struct interface {
+    int kind, number, address, max_packet, interval;
+    int report;                 /* the length of its report descriptor */
+};
 
-    if (hid_count >= MAX_HID || max_packet > 64)
+/*
+ * A HID interface that is no boot keyboard or mouse: read what its reports are. Returns how many gamepads or joysticks
+ * it has (kept from pads[pad_count] on), and in *length how long a transfer to ask for.
+ */
+static int pads_of(struct device *d, const struct interface *f, uint16_t vendor, uint16_t product, uint32_t *length)
+{
+    int asked = f->report > 0 && f->report <= DESCRIPTOR_MOST ? f->report : DESCRIPTOR_MOST;
+    int got = control(d, 0x81, 6, 0x2200, f->number, asked);
+    int n = 0;
+
+    if (got <= 0 || got > asked)
+        return 0;
+    for (int i = 0; i < got; i++)
+        report_descriptor[i] = data8(i);
+    while (n < 2 && pad_count + n < PADS_MOST && pad_parse(&pads[pad_count + n].pad, report_descriptor, got, n)) {
+        pad_map_device(&pads[pad_count + n].pad, vendor, product);
+        n++;
+    }
+    if (n) {
+        /* a transfer ends with a short packet or when it is full: full must mean one whole report */
+        uint32_t packet = f->max_packet;
+        uint32_t want = pads[pad_count].pad.bytes > packet ? pads[pad_count].pad.bytes : packet;
+        want = (want + packet - 1) / packet * packet;
+        while (want > REPORT_MOST)
+            want -= packet;
+        *length = want;
+    }
+    return n;
+}
+
+static void interface_start(struct device *d, const struct interface *f, uint16_t vendor, uint16_t product)
+{
+    int dci = 2 * (f->address & 15) + 1;
+    int number = f->number, max_packet = f->max_packet;
+    int keyboard = f->kind == HID_KEYBOARD, boot = keyboard || f->kind == HID_MOUSE;
+    uint32_t length = max_packet;
+    int n = 0;
+
+    if (hid_count >= MAX_HID || max_packet < 1 || max_packet > 64)
+        return;
+    if (f->kind == HID_PAD)
+        n = pads_of(d, f, vendor, product, &length);
+    else if (f->kind == HID_XINPUT && pad_count < PADS_MOST) {
+        pads[pad_count].state = 0;
+        n = 1;
+    }
+    if (!boot && !n)
         return;
 
     struct hid *h = &hids[hid_count];
     h->slot = d->slot;
     h->dci = dci;
-    h->keyboard = keyboard;
-    h->length = max_packet;
-    h->buffer = alloc(64, 64);
+    h->kind = f->kind;
+    h->first_pad = pad_count;
+    h->pads = n;
+    h->length = length;
+    h->buffer = alloc(REPORT_MOST, REPORT_MOST);
     if (!h->buffer || !ring_new(&h->ring))
         return;
 
@@ -566,12 +645,14 @@ static void interface_start(struct device *d, int keyboard, int number, int addr
         d->entries = dci;
     input_clear(1 | (1u << dci));
     slot_context(d, 0, 0);
-    endpoint_context(dci, 7, max_packet, interval_of(d->speed, interval), &h->ring, max_packet);
+    endpoint_context(dci, 7, max_packet, interval_of(d->speed, f->interval), &h->ring, max_packet);
     if (command(input, (TRB_CONFIGURE << 10) | ((uint32_t)d->slot << 24), NULL) != CC_SUCCESS)
         return;
 
-    control(d, 0x21, 11, 0, number, 0);             /* boot protocol */
-    control(d, 0x21, 10, 0, number, 0);             /* report only when something changes; some refuse */
+    if (boot)
+        control(d, 0x21, 11, 0, number, 0);         /* boot protocol */
+    if (f->kind != HID_XINPUT)
+        control(d, 0x21, 10, 0, number, 0);         /* report only when something changes; some refuse */
 
     /* what is down already: a key held since before now would otherwise not be heard of */
     if (keyboard && control(d, 0xa1, 1, 0x100, number, 8) >= 1) {
@@ -582,7 +663,8 @@ static void interface_start(struct device *d, int keyboard, int number, int addr
         usb_h6_keyboard(r);
     }
 
-    kprintf("[USB] %s ready\n", keyboard ? "keyboard" : "mouse");
+    kprintf("[USB] %s ready\n", hid_name(f->kind));
+    pad_count += n;
     hid_count++;
     hid_queue(h);
 }
@@ -939,7 +1021,8 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
 
     int device_class = data8(4);
     int configs = data8(17);
-    kprintf("[USB] device %04x:%04x\n", data8(8) | (data8(9) << 8), data8(10) | (data8(11) << 8));
+    uint16_t vendor = data8(8) | (data8(9) << 8), product = data8(10) | (data8(11) << 8);
+    kprintf("[USB] device %04x:%04x\n", vendor, product);
 
     if (device_class != 9 && configs > 1 && !ecm_h6_present() && net_other_config(d, configs))
         return;
@@ -959,30 +1042,38 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
         return;
     }
 
-    /* the boot keyboard and mouse interfaces, each with its interrupt endpoint */
-    struct { int keyboard, number, address, max_packet, interval; } found[MAX_HID];
-    int n = 0, want = 0, keyboard = 0, number = 0;
+    /* keyboard, mouse and gamepad interfaces, each with its interrupt endpoint */
+    struct interface found[MAX_HID];
+    int n = 0, last = -1;
+    struct interface f = { 0 };
 
     for (int i = 0; i + 2 <= total && data8(i) >= 2; i += data8(i)) {
         if (data8(i + 1) == 4) {
-            want = data8(i + 5) == 3 && data8(i + 6) == 1 && (data8(i + 7) == 1 || data8(i + 7) == 2) &&
-                   data8(i + 3) == 0;
-            keyboard = data8(i + 7) == 1;
-            number = data8(i + 2);
-        } else if (data8(i + 1) == 5 && want && (data8(i + 2) & 0x80) && (data8(i + 3) & 3) == 3 && n < MAX_HID) {
-            found[n].keyboard = keyboard;
-            found[n].number = number;
-            found[n].address = data8(i + 2);
-            found[n].max_packet = data8(i + 4) | ((data8(i + 5) & 7) << 8);
-            found[n].interval = data8(i + 6);
-            n++;
-            want = 0;
+            f.kind = 0;
+            last = -1;
+            f.report = 0;
+            f.number = data8(i + 2);
+            if (data8(i + 3) != 0)
+                continue;
+            if (data8(i + 5) == 3)
+                f.kind = data8(i + 6) == 1 && data8(i + 7) == 1 ? HID_KEYBOARD :
+                         data8(i + 6) == 1 && data8(i + 7) == 2 ? HID_MOUSE : HID_PAD;
+            else if (data8(i + 5) == 0xff && data8(i + 6) == 0x5d && data8(i + 7) == 0x01)
+                f.kind = HID_XINPUT;
+        } else if (data8(i + 1) == 0x21 && data8(i) >= 9) {
+            /* the HID descriptor, before the endpoint or after it */
+            f.report = data8(i + 7) | (data8(i + 8) << 8);
+            if (last >= 0)
+                found[last].report = f.report;
+        } else if (data8(i + 1) == 5 && f.kind && (data8(i + 2) & 0x80) && (data8(i + 3) & 3) == 3 && n < MAX_HID) {
+            f.address = data8(i + 2);
+            f.max_packet = data8(i + 4) | ((data8(i + 5) & 7) << 8);
+            f.interval = data8(i + 6);
+            last = n;
+            found[n++] = f;
+            f.kind = 0;
         }
     }
-
-    for (int i = 0; i < n; i++)
-        interface_start(d, found[i].keyboard, found[i].number, found[i].address, found[i].max_packet,
-                        found[i].interval);
 
     /* a stick: mass storage, SCSI commands, bulk-only transport, with one bulk endpoint each way */
     int storage = 0, in = 0, out = 0, in_packet = 0, out_packet = 0;
@@ -1004,6 +1095,10 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
             }
         }
     }
+    /* only now: their requests write over the descriptors above */
+    for (int i = 0; i < n; i++)
+        interface_start(d, &found[i], vendor, product);
+
     if (storage && in && out && !stick.slot)
         stick_start(d, in, in_packet, out, out_packet);
 
@@ -1044,6 +1139,7 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
     dma_end = dma + dma_size;
     events.base = 0;
     hid_count = 0;
+    pad_count = 0;
     stick.slot = 0;
     net.slot = 0;
     ecm_h6_reset();
@@ -1063,7 +1159,7 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
 
     dcbaa = alloc(8 * (MAX_SLOTS + 1), 4096);
     input = alloc(33 * 64, 4096);
-    data = alloc(512, 512);
+    data = alloc(DESCRIPTOR_MOST, DESCRIPTOR_MOST);
 
     int scratch = ((params2 >> 21) & 0x1f) << 5 | (params2 >> 27);
     if (scratch) {

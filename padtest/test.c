@@ -190,6 +190,33 @@ static uint32_t rnd(uint32_t n)
     return seed % n;
 }
 
+/* the length of the longest report, and the known devices' buttons */
+static void test_devices(void)
+{
+    struct pad p;
+    CHECK(pad_parse(&p, generic, sizeof generic, 0) && p.bytes == 7);
+    CHECK(pad_parse(&p, wide, sizeof wide, 0) && p.bytes == 5);
+    CHECK(pad_parse(&p, twin, sizeof twin, 1) && p.bytes == 4);
+
+    static const struct { uint16_t vendor, product, button[8]; } want[] = {
+        /* THEGamepad: top, right, bottom, left */
+        { 0x1c59, 0x0026, { PAD_YELLOW, PAD_FIRE2, PAD_FIRE, PAD_GREEN, PAD_RWD, PAD_FFW, PAD_PLAY, PAD_PLAY } },
+        { 0x1c59, 0x0024, { PAD_FIRE, PAD_FIRE2, PAD_GREEN, PAD_YELLOW, PAD_RWD, PAD_FFW, PAD_PLAY, PAD_PLAY } },
+        /* DualShock 4: square, cross, circle, triangle */
+        { 0x054c, 0x09cc, { PAD_GREEN, PAD_FIRE, PAD_FIRE2, PAD_YELLOW, PAD_RWD, PAD_FFW, PAD_RWD, PAD_FFW } },
+        { 0x1234, 0x0001, { PAD_FIRE, PAD_FIRE2, PAD_GREEN, PAD_YELLOW, PAD_RWD, PAD_FFW, PAD_RWD, PAD_FFW } },
+    };
+    for (unsigned d = 0; d < sizeof want / sizeof want[0]; d++) {
+        CHECK(pad_parse(&p, generic, sizeof generic, 0));
+        pad_map_device(&p, want[d].vendor, want[d].product);
+        for (int b = 0; b < 8; b++) {
+            uint8_t r[] = { 1, 0x80, 0x80, 0, 0, 0x0f, 0 };
+            r[b < 4 ? 5 : 6] |= b < 4 ? 0x10 << b : 1 << (b - 4);
+            CHECK(pad_report(&p, r, sizeof r) == want[d].button[b]);
+        }
+    }
+}
+
 /* random and damaged descriptors, in buffers of exactly their size so that the sanitiser sees any step beyond */
 static void fuzz(long rounds)
 {
@@ -237,6 +264,7 @@ int main(int argc, char **argv)
     test_generic();
     test_wide();
     test_others();
+    test_devices();
     test_joydat();
     test_ports();
     fuzz(argc > 1 ? atol(argv[1]) : 300000);

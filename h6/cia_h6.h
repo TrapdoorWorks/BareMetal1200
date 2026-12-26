@@ -15,6 +15,9 @@ uint8_t cia_drive_control(void);
 void cia_drive_status(uint8_t pins);
 void cia_drive_index(void);
 
+/* the ports' fire lines are driven and read through CIA-A port A: what was written, and which bits are outputs */
+void cia_port_a(uint8_t *pra, uint8_t *ddra);
+
 /* the keyboard: a key code (bit 7: up) into CIA-A's serial register, and whether the Amiga has taken it */
 void cia_key_send(uint8_t code);
 int cia_key_taken(void);

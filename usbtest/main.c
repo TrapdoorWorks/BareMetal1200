@@ -45,6 +45,7 @@ void kprintf(const char *f, ...)
 }
 
 void usb_h6_mouse(int buttons, int dx, int dy) { kprintf("mouse %d %d %d\n", buttons, dx, dy); }
+void usb_h6_pad(int pad, uint16_t state) { kprintf("pad %d %x\n", pad, state); }
 void usb_h6_keyboard(const uint8_t r[8]) { kprintf("key %x %x %x\n", r[0], r[2], r[3]); }
 
 void main(void)

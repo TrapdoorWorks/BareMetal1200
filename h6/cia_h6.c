@@ -238,6 +238,13 @@ void cia_write(uint32_t addr, uint8_t value)
         write_register(&cia[1], reg, value);
 }
 
+/* CIA-A's port A as written, and which of its bits are outputs: the ports' fire lines are bits 6 and 7 */
+void cia_port_a(uint8_t *pra, uint8_t *ddra)
+{
+    *pra = cia[0].pra;
+    *ddra = cia[0].ddra;
+}
+
 uint8_t cia_drive_control(void)
 {
     return (cia[1].prb & cia[1].ddrb) | (0xff & ~cia[1].ddrb);
