@@ -2976,28 +2976,32 @@ static int menu_poll(volatile uint32_t *tv)
         stick_sectors = usb_h6_disk_sectors();
         want_draw = 1;
     }
-    if (!up)
-        return 0;
-    /* the stick came or went (or was swapped) while a list was already up: rescan it, if nothing else is in the
-       middle of using it */
+    /* the stick came or went (or was swapped), menu up or not: never keep the Amiga running against
+       storage that just vanished */
     uint32_t sectors = usb_h6_disk_sectors();
     if (sectors != stick_sectors) {
         stick_sectors = sectors;
-        if (setup_asking && !sectors) {
-            setup_asking = 0;           /* the stick it was asking about is gone */
-            want_draw = 1;
-        } else if (!naming && !asking && !setup_asking && !settings && drop < 0 && !job_on) {
-            if (page == 0 || page == 3)
-                hf_enter(page);
-            else if (page == 2)
-                list_configs(edit_name);
-            if (stick_needs_setup()) {
-                page = 2;               /* the only page that shows the question */
-                setup_asking = 1;
+        if (!sectors && !h6_machine_stopped())
+            h6_machine_stop();
+        if (up) {
+            if (setup_asking && !sectors) {
+                setup_asking = 0;           /* the stick it was asking about is gone */
+                want_draw = 1;
+            } else if (!naming && !asking && !setup_asking && !settings && drop < 0 && !job_on) {
+                if (page == 0 || page == 3)
+                    hf_enter(page);
+                else if (page == 2)
+                    list_configs(edit_name);
+                if (stick_needs_setup()) {
+                    page = 2;               /* the only page that shows the question */
+                    setup_asking = 1;
+                }
+                want_draw = 1;
             }
-            want_draw = 1;
         }
     }
+    if (!up)
+        return 0;
     if (clicked) {
         clicked = 0;
         click();
