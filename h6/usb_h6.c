@@ -34,6 +34,7 @@
 #define PORT_PR         (1u << 4)
 #define PORT_PP         (1u << 9)
 #define PORT_CHANGES    (0x7fu << 17)
+#define PORT_CSC        (1u << 17)
 #define PORT_PRC        (1u << 21)
 
 /* TRB types */
@@ -345,6 +346,7 @@ static int net_event(int type, int code, int slot, int dci, uint64_t param, uint
 static void port_changed(int p);
 static volatile uint32_t port_pending;          /* one bit per root port: noticed by usb_h6_poll(), not yet serviced */
 static volatile uint32_t port_change_events;    /* how many EV_PORT_CHANGE events have ever come in, for the debug line */
+static volatile uint32_t port_poll_detects;     /* how many times a direct PORTSC.CSC read has caught a port change */
 
 void usb_h6_poll(void)
 {
@@ -353,6 +355,19 @@ void usb_h6_poll(void)
     if (!events.base || busy)
         return;
     busy = 1;
+
+    /* the event ring alone is not trusted for a live change: some real silicon never posts one for a port whose
+       disconnect was never acknowledged in software, even with the interrupter armed. Reading PORTSC directly is
+       what the boot-time scan always relied on, so it is read the same way on every call, not just once at boot. */
+    for (int p = 1; p <= max_ports; p++) {
+        uint32_t sc = rd32le(op + PORTSC(p));
+        if (sc & PORT_CSC) {
+            wr32le(op + PORTSC(p), PORT_PP | (sc & PORT_CHANGES));
+            port_poll_detects++;
+            if (p <= 32)
+                port_pending |= 1u << (p - 1);
+        }
+    }
 
     for (int budget = EVENTS_AT_ONCE; budget; budget--) {
         uintptr_t trb = events.base + events.next * 16;
@@ -1341,8 +1356,8 @@ void usb_h6_debug_line(char *buf, uint32_t len)
 
     if (len)
         *buf = 0;
-    kprintf_pc(dbg_putc, &b, "PORTS=%d EV=%u PEND=%08x STICK=%u", max_ports, port_change_events, port_pending,
-               stick.slot);
+    kprintf_pc(dbg_putc, &b, "PORTS=%d EV=%u POLL=%u PEND=%08x STICK=%u", max_ports, port_change_events,
+               port_poll_detects, port_pending, stick.slot);
     for (int p = 1; p <= max_ports && p <= 8; p++)
         kprintf_pc(dbg_putc, &b, " P%d=%08x", p, op ? rd32le(op + PORTSC(p)) : 0);
 }
