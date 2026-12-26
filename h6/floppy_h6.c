@@ -2647,22 +2647,6 @@ static void draw(volatile uint32_t *tv)
         text(tv, x, BOX_Y + 245, 456, "Change the zone for summer time.", 0, FAINT, PANEL);
         text(tv, x, BOX_Y + 271, 456, "Left and Right change it too.", 0, FAINT, PANEL);
 
-        static const char *const heard[H6_HEARD] = { "Gap in the sound", "Floppy head step", "Drive access" };
-        text(tv, BOX_X + 24, BOX_Y + 420, 300, "Heard a click?", 1, INK, PANEL);
-        text(tv, BOX_X + 24, BOX_Y + 446, 420, "Seconds since each last happened:", 0, FAINT, PANEL);
-        for (int i = 0; i < H6_HEARD; i++) {
-            int ago = h6_audio_ago(i), n = 0, digits[8], count = 0;
-            char shown[12] = "never";
-            if (ago >= 0) {
-                for (int v = ago; (v || !count) && count < 8; v /= 10)
-                    digits[count++] = v % 10;
-                while (count)
-                    shown[n++] = (char)('0' + digits[--count]);
-                shown[n] = 0;
-            }
-            text(tv, BOX_X + 24, BOX_Y + 476 + i * 28, 220, heard[i], 0, FAINT, PANEL);
-            text(tv, BOX_X + 260, BOX_Y + 476 + i * 28, 120, shown, 0, INK, PANEL);
-        }
     }
 }
 
@@ -2870,7 +2854,7 @@ static int menu_poll(volatile uint32_t *tv)
             !h6_write_file(stick_rw, "baremetal/time.txt", line, (uint32_t)h6_clock_file(line), note_line, sizeof note_line))
             usb_h6_disk_flush();
     }
-    if (page == 1) {                        /* its counts of seconds move */
+    if (page == 1) {                        /* its clock moves */
         static int shown;
         uint64_t now, hz;
         asm volatile("mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(now), "=r"(hz));

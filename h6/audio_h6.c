@@ -194,29 +194,6 @@ static int stereo = 100;
 #define BACKLOG 14                          /* clicks still owed at most: about a quarter of a second */
 static int floppy_sound, disk_sound;
 static volatile uint32_t steps, ticks;      /* counted by whoever moves, heard by the chips' loop */
-static volatile uint64_t heard_at[H6_HEARD];    /* for the Machine page */
-
-static uint64_t now_counter(uint64_t *hz)
-{
-    uint64_t now;
-
-    asm volatile("mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(now), "=r"(*hz));
-    return now;
-}
-
-static void mark(int what)
-{
-    uint64_t hz;
-
-    heard_at[what] = now_counter(&hz);
-}
-
-int h6_audio_ago(int what)
-{
-    uint64_t hz, now = now_counter(&hz);
-
-    return heard_at[what] ? (int)((now - heard_at[what]) / hz) : -1;
-}
 
 void h6_audio_sounds(int floppy, int hard)
 {
@@ -224,8 +201,8 @@ void h6_audio_sounds(int floppy, int hard)
     disk_sound = hard;
 }
 
-void h6_audio_step(void) { steps++; mark(H6_HEARD_STEP); }
-void h6_audio_disk(void) { ticks++; mark(H6_HEARD_DISK); }
+void h6_audio_step(void) { steps++; }
+void h6_audio_disk(void) { ticks++; }
 
 static int drive_noise(void)
 {
@@ -316,7 +293,6 @@ void h6_audio_poll(aga_t *aga)
         /* 85 ms or more at once: not a position the DMA can have reached. It reads wrong now and then (some three
            times a second, seen on the machine); believing it silenced the whole ring, heard as stutter */
         now = rd & (FRAMES - 1);
-        /* not marked: this one is ignored, and nothing is heard of it */
     }
 
     /* what has been played is silenced, so that a stall is heard as silence and not as the same sound over again */
@@ -326,7 +302,6 @@ void h6_audio_poll(aga_t *aga)
     }
     if ((int32_t)(wr - rd) < LEAST) {
         wr = rd + TARGET;
-        mark(H6_HEARD_GAP);                 /* the ring ran dry: a hole in what is heard */
     }
 
     for (;;) {
