@@ -99,12 +99,14 @@ static volatile int want_lists;          /* read the files offered in Settings a
 static void scan_choices(void);
 static int hf_cursor;
 static volatile int want_stop, want_ok, want_use, want_load, want_save, want_default, want_named, want_delete;
+static volatile int want_setup;         /* make the baremetal folder and what is below it */
 static h6_config_t saved;               /* the chosen configuration as the stick has it */
 static int on_stick;                    /* whether it is there at all */
 static uint32_t stick_sectors;          /* usb_h6_disk_sectors(), to notice when the stick comes or goes while up */
 static char default_name[H6_CONFIG_NAME_MAX + 1];
 static int detail;                      /* the tab of the details that is open */
 static int asking;                      /* 1 while Delete wants a yes */
+static int setup_asking;                /* 1 while "set up this stick?" wants a yes */
 static int drop = -1;                   /* the setting whose list is down, or -1 */
 static int drop_at, drop_top;           /* the option marked in it, and the first one shown */
 #define DROP_ROWS   10
@@ -865,9 +867,14 @@ static void press_configs(uint8_t k)
 
     if (drop >= 0 && !settings) {
         press_drop(k);
-    } else if (!settings && !asking && k >= 0x1e && k <= 0x27 && strip_shown() &&
+    } else if (!settings && !asking && !setup_asking && k >= 0x1e && k <= 0x27 && strip_shown() &&
                (k == 0x27 ? 0 : k - 0x1e + 1) < units) {
         want_pick = (k == 0x27 ? 0 : k - 0x1e + 1) + 1;
+    } else if (setup_asking) {
+        if (k == KEY_RETURN || k == KEY_ENTER)
+            want_setup = 1;
+        else if (k == KEY_ESCAPE)
+            setup_asking = 0;
     } else if (asking) {
         if (k == KEY_RETURN || k == KEY_ENTER)
             want_delete = 1;
@@ -1715,6 +1722,34 @@ static void list_configs(const char *mark)
         default_name[0] = 0;
 }
 
+/* a stick that mounts but has no baremetal folder: one we could offer to set up */
+static int stick_needs_setup(void)
+{
+    share_entry_t e;
+
+    if (!usb_h6_disk_sectors() || share_open(raw_read))
+        return 0;
+    return share_lookup(0, "baremetal", &e) != 1 || !e.directory;
+}
+
+/* the baremetal folder and what goes below it, on the stick that mounted for stick_needs_setup() */
+static void do_stick_setup(void)
+{
+    static const char *const dirs[] = {
+        "baremetal", "baremetal/configs", "baremetal/floppies", "baremetal/harddrives", "baremetal/roms", "baremetal/shared"
+    };
+    const h6_store_t *store = h6_store(stick_rw, usb_h6_disk_flush, 0);
+    int r = 0;
+
+    for (uint32_t i = 0; i < sizeof dirs / sizeof *dirs && !r; i++) {
+        r = store->make_dir(dirs[i]);
+        if (r == H6_STORE_EXISTS)
+            r = 0;
+    }
+    say_note(r ? "Could not set it up." : "Set up.");
+    list_configs(edit_name);
+}
+
 static void load_chosen(void)
 {
     if (!config_count || !usb_h6_disk_sectors() || share_open(raw_read))
@@ -1737,7 +1772,9 @@ static void scan_configs(void)
     saved = edit;
     list_configs(edit_name);
     load_chosen();
-    say_note(h6_setup_error());
+    setup_asking = stick_needs_setup();
+    if (!setup_asking)
+        say_note(h6_setup_error());
 }
 
 static int menu_wrote;                  /* the menu has written the stick: Shared: must look again */
@@ -2473,7 +2510,7 @@ static void draw_configs(volatile uint32_t *tv)
         draw_drop(tv, 0, 192, 0);
 
     /* a question in the middle, and then nothing else can be clicked */
-    if (naming || asking) {
+    if (naming || asking || setup_asking) {
         int x = TV_W / 2 - 260, at = TV_H / 2 - 80;
         spot_count = 0;
         box(tv, x, at, 520, 160, PANEL, 0);
@@ -2486,6 +2523,10 @@ static void draw_configs(volatile uint32_t *tv)
                  FIELD);
             caret_at(x + 30 + (typed_length ? width(typed, 0) + 1 : 0), at + 62);
             button(tv, x + 250, at + 110, 120, "OK", 1, YES, 0);
+        } else if (setup_asking) {
+            text(tv, x + 20, at + 20, 480, "Set up this stick for BareMetal1200?", 1, INK, PANEL);
+            text(tv, x + 20, at + 62, 480, "Makes the baremetal folder, and what goes inside it.", 0, INK, PANEL);
+            button(tv, x + 250, at + 110, 120, "Set up", 1, YES, 0);
         } else {
             text(tv, x + 20, at + 20, 480, "Delete this configuration?", 1, INK, PANEL);
             text(tv, x + 20, at + 62, 480, configs[config_chosen], 0, INK, PANEL);
@@ -2871,7 +2912,9 @@ static void click(void)
                     want_hf_delete = 1;
                 else if (typed_length)
                     want_hf_name = 1;
-            } else if (asking)
+            } else if (setup_asking)
+                want_setup = 1;
+            else if (asking)
                 want_delete = 1;
             else if (typed_length)
                 want_named = 1;
@@ -2879,7 +2922,7 @@ static void click(void)
         case NO:
             if (job_on)
                 want_hf_cancel = 1;
-            naming = asking = hf_asking = 0;
+            naming = asking = hf_asking = setup_asking = 0;
             break;
         }
         return;
@@ -2909,7 +2952,7 @@ static int menu_poll(volatile uint32_t *tv)
             drawn = 0;
             fresh = 1;
             want_restart = want_close = want_use = clicked = 0;
-            want_load = want_save = want_default = want_named = want_delete = want_ok = want_stop = 0;
+            want_load = want_save = want_default = want_named = want_delete = want_setup = want_ok = want_stop = 0;
             want_hf_name = want_hf_delete = want_hf_cancel = hf_asking = 0;
             want_swap = 0;
             drop = -1;
@@ -2925,11 +2968,13 @@ static int menu_poll(volatile uint32_t *tv)
     uint32_t sectors = usb_h6_disk_sectors();
     if (sectors != stick_sectors) {
         stick_sectors = sectors;
-        if (!naming && !asking && !settings && drop < 0 && !job_on) {
+        if (!naming && !asking && !setup_asking && !settings && drop < 0 && !job_on) {
             if (page == 0 || page == 3)
                 hf_enter(page);
-            else if (page == 2)
+            else if (page == 2) {
                 list_configs(edit_name);
+                setup_asking = stick_needs_setup();
+            }
             want_draw = 1;
         }
     }
@@ -2965,7 +3010,7 @@ static int menu_poll(volatile uint32_t *tv)
     if (want_pick) {
         int d = want_pick - 1;
         want_pick = 0;
-        if (!settings && drop < 0 && !naming && !asking && strip_shown() && d < units) {
+        if (!settings && drop < 0 && !naming && !asking && !setup_asking && strip_shown() && d < units) {
             page = 2;
             scan_choices();
             open_list(SET_DF0 + d);
@@ -3008,6 +3053,12 @@ static int menu_poll(volatile uint32_t *tv)
         want_delete = 0;
         asking = 0;
         delete_chosen();
+        want_draw = 1;
+    }
+    if (want_setup) {
+        want_setup = 0;
+        setup_asking = 0;
+        do_stick_setup();
         want_draw = 1;
     }
     if (want_ok) {
