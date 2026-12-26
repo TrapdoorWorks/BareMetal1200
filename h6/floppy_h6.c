@@ -2103,7 +2103,7 @@ static const char *value_of(int setting)
 /* the labels of the settings */
 static const char *const labels[SETTINGS] = {
     "Kickstart", "Device 0", "Device 1", "Shared folder", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
-    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Mouse port", "Joystick port", "Boot from Shared", "CPU speed"
+    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "Boot from Shared", "CPU speed"
 };
 
 /* a box that shows what will be settable one day */
