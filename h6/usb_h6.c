@@ -50,6 +50,7 @@
 #define TRB_SET_DEQUEUE 16
 #define EV_TRANSFER     32
 #define EV_COMMAND      33
+#define EV_PORT_CHANGE  34
 
 #define CC_SUCCESS      1
 #define CC_STALL        6
@@ -341,6 +342,9 @@ static int net_event(int type, int code, int slot, int dci, uint64_t param, uint
     return 0;
 }
 
+static void port_changed(int p);
+static volatile uint32_t port_pending;          /* one bit per root port: noticed by usb_h6_poll(), not yet serviced */
+
 void usb_h6_poll(void)
 {
     static int busy;
@@ -369,6 +373,15 @@ void usb_h6_poll(void)
             events.cycle ^= 1;
         }
         wr64(rt + 0x38, (events.base + events.next * 16) | 8);
+
+        if (type == EV_PORT_CHANGE) {
+            /* not serviced here: bringing a new device up waits on usb_h6_poll() in turn, which would deadlock
+               if called while already inside it */
+            int p = (int)((param >> 24) & 0xff);
+            if (p >= 1 && p <= 32)
+                port_pending |= 1u << (p - 1);
+            continue;
+        }
 
         if (net.slot && net_event(type, code, slot, dci, param, status))
             continue;
@@ -412,6 +425,16 @@ void usb_h6_poll(void)
     }
     ecm_h6_service();
     busy = 0;
+}
+
+void usb_h6_service_ports(void)
+{
+    uint32_t pending = port_pending;
+
+    port_pending &= ~pending;
+    for (int p = 1; pending; p++, pending >>= 1)
+        if (pending & 1)
+            port_changed(p);
 }
 
 static int wait_done(uint32_t ms)
@@ -1124,6 +1147,57 @@ static int wait_bit(uintptr_t reg, uint32_t mask, uint32_t value, uint32_t ms)
     return 1;
 }
 
+/* a root port that just came up with something on it, at boot or afterwards: bring it up and enumerate it */
+static void port_connected(int p)
+{
+    uint32_t sc = rd32le(op + PORTSC(p));
+
+    if (!(sc & PORT_PED)) {
+        /* a USB 2 port is enabled by resetting it; a USB 3 port enables itself */
+        wr32le(op + PORTSC(p), PORT_PP | PORT_PR);
+        wait_bit(op + PORTSC(p), PORT_PRC, PORT_PRC, 500);
+        delay_ms(50);
+        sc = rd32le(op + PORTSC(p));
+    }
+    wr32le(op + PORTSC(p), PORT_PP | (sc & PORT_CHANGES));
+    if (!(sc & PORT_PED)) {
+        kprintf("[USB] root port %d did not come up\n", p);
+        return;
+    }
+    kprintf("[USB] root port %d, speed %d\n", p, (sc >> 10) & 15);
+    enumerate(p, (sc >> 10) & 15, 0, 0, 0, 0);
+}
+
+/* a root port's connect status changed, while running: bring a new device up, or notice one that left */
+static void port_changed(int p)
+{
+    uint32_t sc = rd32le(op + PORTSC(p));
+
+    wr32le(op + PORTSC(p), PORT_PP | (sc & PORT_CHANGES));
+    if (sc & PORT_CCS) {
+        /* a change notice for a port the static boot scan (or an earlier notice) already brought up: nothing new */
+        for (int slot = 1; slot <= MAX_SLOTS; slot++)
+            if (devices[slot].slot && devices[slot].root_port == p && devices[slot].depth == 0)
+                return;
+        kprintf("[USB] root port %d, something plugged in\n", p);
+        port_connected(p);
+        return;
+    }
+    /* left: a device straight off this port, however deep its own hub tree went, is gone with it */
+    for (int slot = 1; slot <= MAX_SLOTS; slot++)
+        if (devices[slot].slot && devices[slot].root_port == p && devices[slot].depth == 0) {
+            if (stick.slot == slot)
+                stick.slot = 0;
+            if (net.slot == slot)
+                net.slot = 0;
+            for (int i = 0; i < hid_count; i++)
+                if (hids[i].slot == slot)
+                    for (int k = hids[i].first_pad; k < hids[i].first_pad + hids[i].pads; k++)
+                        usb_h6_pad(k, 0);
+            devices[slot].slot = 0;
+        }
+}
+
 int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
 {
     uint32_t caplength = rd32le(xhci) & 0xff;
@@ -1193,24 +1267,8 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
     delay_ms(500);
 
     for (int p = 1; p <= max_ports; p++) {
-        uint32_t sc = rd32le(op + PORTSC(p));
-
-        if (!(sc & PORT_CCS))
-            continue;
-        if (!(sc & PORT_PED)) {
-            /* a USB 2 port is enabled by resetting it; a USB 3 port enables itself */
-            wr32le(op + PORTSC(p), PORT_PP | PORT_PR);
-            wait_bit(op + PORTSC(p), PORT_PRC, PORT_PRC, 500);
-            delay_ms(50);
-            sc = rd32le(op + PORTSC(p));
-        }
-        wr32le(op + PORTSC(p), PORT_PP | (sc & PORT_CHANGES));
-        if (!(sc & PORT_PED)) {
-            kprintf("[USB] root port %d did not come up\n", p);
-            continue;
-        }
-        kprintf("[USB] root port %d, speed %d\n", p, (sc >> 10) & 15);
-        enumerate(p, (sc >> 10) & 15, 0, 0, 0, 0);
+        if (rd32le(op + PORTSC(p)) & PORT_CCS)
+            port_connected(p);
     }
     return hid_count;
 }

@@ -2971,9 +2971,11 @@ static int menu_poll(volatile uint32_t *tv)
         if (!naming && !asking && !setup_asking && !settings && drop < 0 && !job_on) {
             if (page == 0 || page == 3)
                 hf_enter(page);
-            else if (page == 2) {
+            else if (page == 2)
                 list_configs(edit_name);
-                setup_asking = stick_needs_setup();
+            if (stick_needs_setup()) {
+                page = 2;               /* the only page that shows the question */
+                setup_asking = 1;
             }
             want_draw = 1;
         }

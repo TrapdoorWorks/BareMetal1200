@@ -488,6 +488,7 @@ static void clock_start(void)
         if (waited >= 8 * hz || (waited >= 3 * hz && !ecm_h6_link()))
             break;
         usb_h6_poll();
+        usb_h6_service_ports();
         net_poll();
         h6_clock_poll();
     }

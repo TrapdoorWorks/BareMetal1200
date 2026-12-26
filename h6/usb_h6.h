@@ -28,6 +28,10 @@ int usb_h6_disk_flush(void);
 /* handle what has arrived; returns at once */
 void usb_h6_poll(void);
 
+/* bring up or tear down whatever usb_h6_poll() noticed came or went since the last call; never called from
+   usb_h6_poll() itself, since enumerating a new device waits on usb_h6_poll() in turn */
+void usb_h6_service_ports(void);
+
 /* on the H6 only, before usb_h6_init(): power, clocks and PHY. The registers it uses must be mapped. */
 void usb_h6_power_on(void);
 
