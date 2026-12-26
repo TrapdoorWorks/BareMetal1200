@@ -196,6 +196,7 @@ static void interrupts(void)
  */
 static uint64_t speed_since, speed_cck, speed_chips, speed_copy;
 static uint32_t speed_pictures;
+static uint64_t speed_cycles;
 
 static void speed_report(uint64_t now, uint64_t hz)
 {
@@ -203,13 +204,18 @@ static void speed_report(uint64_t now, uint64_t hz)
 
     if (span < 5 * hz)
         return;
+    uint64_t cycles;
+    __asm__ volatile("mrs %0, PMCCNTR_EL0" : "=r"(cycles));
     if (speed_since) {
         screen_row(39);
-        kprintf("[H6] speed %d%%  pictures %d/s  chips %d%%  drawing %d%%    ",
+        kprintf("[H6] speed %d%%  pictures %d/s  chips %d%%  drawing %d%%  cpu %d MHz   ",
                 (int)(speed_cck * 100 * hz / CCK_HZ / span), (int)(speed_pictures * hz / span),
-                (int)(speed_chips * 100 / span), (int)(speed_copy * 100 / span));
+                (int)(speed_chips * 100 / span), (int)(speed_copy * 100 / span),
+                /* this core's cycle counter against the fixed 24 MHz timer: the real clock */
+                (int)((cycles - speed_cycles) * hz / span / 1000000));
     }
     speed_since = now;
+    speed_cycles = cycles;
     speed_cck = speed_chips = speed_copy = 0;
     speed_pictures = 0;
 }

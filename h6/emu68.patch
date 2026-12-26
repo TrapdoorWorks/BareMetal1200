@@ -494,3 +494,23 @@ index 6f5c14f..f2ff46d 100644
      
      switch(size)
      {
+diff --git a/src/M68k_LINE6.c b/src/M68k_LINE6.c
+--- a/src/M68k_LINE6.c
++++ b/src/M68k_LINE6.c
+@@ -95,7 +95,15 @@
+     int32_t var_EMU68_BRANCH_INLINE_DISTANCE = (__m68k_state->JIT_CONTROL >> JCCB_INLINE_RANGE) & JCCB_INLINE_RANGE_MASK;
+ 
+     /* If branch is done within +- 4KB, try to inline it instead of breaking up the translation unit */
+-    if ((uintptr_t)ctx->tc_M68kCodePtr >= 0x00f00000 && (bra_off >= -var_EMU68_BRANCH_INLINE_DISTANCE && bra_off <= var_EMU68_BRANCH_INLINE_DISTANCE)) {
++#ifdef THEA_H6
++    /* the fast memory is a Zorro II board at 0x200000: inline there too, as above 16 MB */
++    extern uint32_t h6_slow;            /* a slow CPU speed: short units, as it was */
++    int inline_here = (uintptr_t)ctx->tc_M68kCodePtr >= 0x00f00000 ||
++        (!h6_slow && (uintptr_t)ctx->tc_M68kCodePtr >= 0x00200000 && (uintptr_t)ctx->tc_M68kCodePtr < 0x00a00000);
++#else
++    int inline_here = (uintptr_t)ctx->tc_M68kCodePtr >= 0x00f00000;
++#endif
++    if (inline_here && (bra_off >= -var_EMU68_BRANCH_INLINE_DISTANCE && bra_off <= var_EMU68_BRANCH_INLINE_DISTANCE)) {
+         if (bsr) {
+             M68K_PushReturnAddress(ctx->tc_M68kCodePtr);
+         }
