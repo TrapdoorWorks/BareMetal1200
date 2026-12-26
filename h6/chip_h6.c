@@ -243,12 +243,13 @@ static void span(int *from, int *size, int least, int most)
 static void view(int *x, int *y, int *w, int *h)
 {
     static int now[4] = { 82, 18, VIEW_W, 256 }, next[4], held;
-    int seen[4] = {
-        aga->pf.diw_hstart / 2 - 2 * AGA_OUT_LEFT_LORES, aga->pf.diw_vstart - AGA_OUT_TOP,
-        (aga->pf.diw_hstop - aga->pf.diw_hstart) / 2, aga->pf.diw_vstop - aga->pf.diw_vstart
-    };
+    int x0, x1, y0, y1;
+    /* the core's own window tracking (pf_finish_line): hires pixels, already past the chipset's beam-position
+       offset, which the raw diw_hstart/hstop registers are not */
+    int ok = aga_last_frame_window(aga, &x0, &x1, &y0, &y1);
+    int seen[4] = { x0, y0, x1 - x0, y1 - y0 + 1 };
 
-    if (seen[2] > 0 && seen[3] > 0) {
+    if (ok && seen[2] > 0 && seen[3] > 0) {
         span(&seen[0], &seen[2], VIEW_W, AGA_OUT_W);
         /* NTSC has fewer real lines than AGA_OUT_H, which is PAL-sized: below them the core leaves the picture black */
         span(&seen[1], &seen[3], VIEW_H, aga_active_lines(aga));
