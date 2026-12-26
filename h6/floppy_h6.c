@@ -2159,7 +2159,7 @@ static const char *value_of(int setting)
         value = path_of(setting);
 
     if (setting == SET_GRAPHICS)
-        return edit.graphicscard ? "on" : "off";
+        return edit.graphicscard ? "uaegfx" : "off";
     if (setting == SET_FASTMEM)
         return edit.fastmem ? "8 MB" : "none";
     if (setting == SET_STEREO) {
@@ -2255,7 +2255,7 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
             } else if (drop == SET_VIDEO) {
                 value = option ? "NTSC, 60 Hz" : "PAL, 50 Hz";
             } else if (drop == SET_GRAPHICS) {
-                value = option ? "off" : "on";
+                value = option ? "off" : "uaegfx";
             } else if (drop == SET_FASTMEM) {
                 value = option ? "none" : "8 MB";
             }
