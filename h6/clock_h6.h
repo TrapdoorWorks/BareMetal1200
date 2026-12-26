@@ -18,6 +18,9 @@ int h6_clock_known(void);
 /* the Amiga is reset: the clock's control registers go back, the time stays */
 void h6_clock_reset(void);
 
+/* the local time in seconds since 1978, or 0 while it is not known */
+uint32_t h6_clock_seconds(void);
+
 /* "UTC-05:00" */
 void h6_clock_zone_text(char out[12]);
 /* "2026-12-26 09:41", or "not set" */

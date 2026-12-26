@@ -1705,7 +1705,8 @@ struct __attribute__((may_alias)) job {
     uint32_t free, next;        /* FSInfo as it was */
     uint32_t source_first, source_cluster, source_index;
     uint32_t source_valid;      /* bytes of the source that hold something */
-    uint8_t copying, source_contiguous, info, marked, vhd;
+    uint8_t copying, source_contiguous, info, marked, vhd, adf;
+    uint32_t date[3];           /* for a floppy image: days since 1978, minutes, ticks */
     char path[PATH_MOST];
 };
 
@@ -1849,6 +1850,63 @@ static void big(uint8_t *at, uint64_t value, int bytes)
     }
 }
 
+/*
+ * Sector n of an empty, formatted, not bootable double density floppy (OFS): the boot block, the root block in the
+ * middle and its bitmap after it; the rest is zeros, as s is on the way in. The volume takes the file's name.
+ */
+#define ADF_BYTES       901120u
+#define ADF_ROOT        880u
+
+static void adf_sector(uint8_t *s, uint32_t n, const struct job *j)
+{
+    uint32_t sum = 0, at;
+
+    if (n == 0) {
+        s[0] = 'D', s[1] = 'O', s[2] = 'S';
+        return;
+    }
+    if (n == ADF_ROOT) {
+        const char *name = j->path;
+        uint32_t length = 0;
+
+        for (const char *p = j->path; *p; p++)
+            if (*p == '/')
+                name = p + 1;
+        while (name[length] && length < 30)
+            length++;
+        for (uint32_t i = 0; name[i]; i++)              /* without ".adf" */
+            if (name[i] == '.' && !name[i + 4] && i < length)
+                length = i;
+        big(s, 2, 4);                                   /* a header block */
+        big(s + 12, 72, 4);                             /* its hash table's size */
+        big(s + 312, 0xffffffffu, 4);                   /* the bitmap is good */
+        big(s + 316, ADF_ROOT + 1, 4);
+        for (int k = 0; k < 3; k++) {
+            big(s + 420 + 4 * k, j->date[k], 4);        /* last changed */
+            big(s + 472 + 4 * k, j->date[k], 4);        /* the disk */
+            big(s + 484 + 4 * k, j->date[k], 4);        /* made */
+        }
+        s[432] = (uint8_t)length;
+        for (uint32_t i = 0; i < length; i++)
+            s[433 + i] = (uint8_t)name[i];
+        big(s + 508, 1, 4);                             /* the root */
+        at = 20;
+    } else if (n == ADF_ROOT + 1) {
+        /* a bit for each block from the third, set where it is free */
+        for (uint32_t block = 2; block < ADF_BYTES / SECTOR; block++) {
+            uint32_t bit = block - 2;
+            if (block != ADF_ROOT && block != ADF_ROOT + 1)
+                s[4 + 4 * (bit / 32) + 3 - bit % 32 / 8] |= (uint8_t)(1u << bit % 8);
+        }
+        at = 0;
+    } else {
+        return;
+    }
+    for (uint32_t i = 0; i < SECTOR; i += 4)
+        sum += (uint32_t)s[i] << 24 | (uint32_t)s[i + 1] << 16 | (uint32_t)s[i + 2] << 8 | s[i + 3];
+    big(s + at, 0u - sum, 4);
+}
+
 /* the last sector of a fixed VHD ("Virtual Hard Disk Image Format Specification"): all values big endian */
 static void vhd_footer(uint8_t *f, uint32_t bytes)
 {
@@ -1944,10 +2002,15 @@ static int write_part(struct job *j)
         int footer = j->vhd && !j->copying && s + r == j->sectors;
         if (footer)
             vhd_footer(bulk + (r - 1) * SECTOR, j->size - SECTOR);
+        if (j->adf && !j->copying)
+            for (uint32_t k = 0; k < r; k++)
+                adf_sector(bulk + k * SECTOR, s + k, j);
         if (put(to, r, bulk))
             return -1;
         if (footer)
             clear(bulk + (r - 1) * SECTOR, SECTOR);
+        if (j->adf && !j->copying)
+            clear(bulk, r * SECTOR);
         s += r;
     }
 #undef TO
@@ -2157,6 +2220,21 @@ int h6_create_vhd_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32
     int r = h6_create_begin(job, raw, path, data_size + SECTOR, err, errlen);
     if (!r)
         state(job)->vhd = 1;
+    return r;
+}
+
+int h6_create_adf_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32_t amiga_seconds, char *err,
+                        uint32_t errlen)
+{
+    int r = h6_create_begin(job, raw, path, ADF_BYTES, err, errlen);
+
+    if (!r) {
+        struct job *j = state(job);
+        j->adf = 1;
+        j->date[0] = amiga_seconds / 86400u;
+        j->date[1] = amiga_seconds % 86400u / 60u;
+        j->date[2] = amiga_seconds % 60u * 50u;
+    }
     return r;
 }
 

@@ -54,6 +54,13 @@ int h6_create_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32_t s
  */
 int h6_create_vhd_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32_t data_size, char *err, uint32_t errlen);
 
+/*
+ * A new floppy image: 880 KB, formatted and empty, named after the file, dated amiga_seconds (since 1978, 0 if the time
+ * is not known). Otherwise as h6_create_begin
+ */
+int h6_create_adf_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32_t amiga_seconds, char *err,
+                        uint32_t errlen);
+
 /* a copy of the file at path under new_name, in the same folder. Refused likewise */
 int h6_copy_begin(h6_job_t *job, write_raw_t raw, const char *path, const char *new_name, char *err, uint32_t errlen);
 

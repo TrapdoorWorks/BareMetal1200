@@ -143,6 +143,11 @@ int h6_clock_known(void)
     return known;
 }
 
+uint32_t h6_clock_seconds(void)
+{
+    return known ? h6_rtc_seconds(now()) : 0;
+}
+
 void h6_clock_reset(void)
 {
     h6_rtc_reset(now());
