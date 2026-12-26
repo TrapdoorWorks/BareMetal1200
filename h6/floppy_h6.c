@@ -2942,24 +2942,22 @@ void h6_menu_open(void)
 
 static int menu_poll(volatile uint32_t *tv)
 {
-    if (want_open) {
+    if (want_open && tv) {
         want_open = 0;
-        if (tv) {
-            scan();
-            scan_configs();
-            want_lists = 1;
-            page = 2;                   /* Configs, the first tab */
-            drawn = 0;
-            fresh = 1;
-            want_restart = want_close = want_use = clicked = 0;
-            want_load = want_save = want_default = want_named = want_delete = want_setup = want_ok = want_stop = 0;
-            want_hf_name = want_hf_delete = want_hf_cancel = hf_asking = 0;
-            want_swap = 0;
-            drop = -1;
-            up = 1;
-            stick_sectors = usb_h6_disk_sectors();
-            want_draw = 1;
-        }
+        scan();
+        scan_configs();
+        want_lists = 1;
+        page = 2;                       /* Configs, the first tab */
+        drawn = 0;
+        fresh = 1;
+        want_restart = want_close = want_use = clicked = 0;
+        want_load = want_save = want_default = want_named = want_delete = want_setup = want_ok = want_stop = 0;
+        want_hf_name = want_hf_delete = want_hf_cancel = hf_asking = 0;
+        want_swap = 0;
+        drop = -1;
+        up = 1;
+        stick_sectors = usb_h6_disk_sectors();
+        want_draw = 1;
     }
     if (!up)
         return 0;

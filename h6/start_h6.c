@@ -738,8 +738,10 @@ int h6_rom_install(const void *image, uint32_t size)
 
     /* this runs after the USB has started */
     h6_setup_boot();
-    if (h6_setup_waiting() || (none && !h6_setup_active()))
+    if (h6_setup_waiting() || (none && !h6_setup_active())) {
         h6_machine_stop();          /* nothing to run yet: wait for a configuration to be chosen and started */
+        h6_menu_open();              /* and show that, rather than making it be asked for */
+    }
     setup_devices();
     if (usb_h6_disk_sectors()) {
         h6_dosdir_store(h6_store(store_raw, usb_h6_disk_flush, 0));
