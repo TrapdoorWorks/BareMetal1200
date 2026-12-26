@@ -18,7 +18,7 @@
  * the stick.
  */
 
-/* NAME.cfg, a line for every key: h6_config_parse() reads it back as the same configuration */
+/* NAME.cfg, a line for every key (cpuspeed only when not full): h6_config_parse() reads it back as the same configuration */
 int h6_config_format(const h6_config_t *config, char *text, uint32_t room);
 
 /*

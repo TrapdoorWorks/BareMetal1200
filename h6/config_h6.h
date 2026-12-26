@@ -19,6 +19,7 @@
 #define H6_CONFIG_ERR_MAX   160         /* room that holds any error message but the longest paths, which are cut */
 
 enum { H6_PORT_NONE, H6_PORT_MOUSE, H6_PORT_JOYSTICK };
+enum { H6_CPU_FULL, H6_CPU_A1200, H6_CPU_A500 };
 
 typedef struct {
     /* paths below baremetal/, UTF-8 as written; "" is none. Look them up with h6_config_file() */
@@ -38,6 +39,7 @@ typedef struct {
     uint8_t floppyclick, hardsound;     /* drive sounds, 0 (off) to 100: the floppy head's clicks, the disk's ticks */
     uint8_t stereo;                     /* separation, 0 (mono) to 100 (the default: as the Amiga has it) */
     uint8_t port0, port1;               /* H6_PORT_*: by default a mouse and a joystick */
+    uint8_t cpuspeed;                   /* H6_CPU_*: as fast as it goes (the default), or about a stock machine */
 } h6_config_t;
 
 /* the values of a file that says nothing */

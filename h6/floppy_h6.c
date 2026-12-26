@@ -117,17 +117,17 @@ static int naming;                      /* a name is being typed, one of NAME_*:
 enum { NAME_NEW = 1, NAME_COPY, NAME_RENAME };
 static char typed[TYPED_MOST + 1];
 static int typed_length;
-enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SETTINGS };
+enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SETTINGS };
 enum { TAB_SYSTEM, TAB_DRIVES, TAB_SOUND, TAB_NETWORK, DETAILS };
 static const char *const detail_names[DETAILS] = { "System", "Drives", "Sound", "Network" };
 enum { ACT_START, ACT_STOP, ACT_SETTINGS, ACT_DEFAULT, ACT_COPY, ACT_RENAME, ACT_DELETE, ACT_NEW, ACT_CLOSE, ACTIONS };
 static const uint8_t detail_rows[DETAILS][8] = {
-    { SET_KICKSTART, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_DRIVES, SET_PORT0, SET_PORT1 },
+    { SET_KICKSTART, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_DRIVES, SET_PORT0, SET_PORT1, SET_CPU },
     { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_BOOT, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
     { SET_STEREO, SET_CLICK, SET_HDSOUND },
     { 0 },
 };
-static const int detail_count[DETAILS] = { 7, 4, 3, 0 };      /* plus the floppy drives there are */
+static const int detail_count[DETAILS] = { 8, 4, 3, 0 };      /* plus the floppy drives there are */
 
 typedef struct {
     char path[CHOICES][H6_CONFIG_PATH_MAX + 1];         /* below baremetal/, UTF-8, as a configuration has it */
@@ -408,7 +408,7 @@ static int options(int setting)
         return view_count;
     if (from)
         return from->count + (setting != SET_KICKSTART);
-    return setting == SET_STEREO ? (int)sizeof stereo_steps : setting == SET_DRIVES ? 4 : is_port(setting) ? 3 : setting == SET_BOOT ? (int)sizeof boot_steps : 2;
+    return setting == SET_STEREO ? (int)sizeof stereo_steps : setting == SET_DRIVES ? 4 : is_port(setting) || setting == SET_CPU ? 3 : setting == SET_BOOT ? (int)sizeof boot_steps : 2;
 }
 
 static int drop_rows(void);
@@ -490,6 +490,8 @@ static void open_list(int setting)
         drop_at = edit.floppydrives - 1;
     } else if (setting == SET_VIDEO) {
         drop_at = edit.ntsc;
+    } else if (setting == SET_CPU) {
+        drop_at = edit.cpuspeed;
     } else {
         drop_at = !(setting == SET_GRAPHICS ? edit.graphicscard : edit.fastmem);
     }
@@ -542,6 +544,8 @@ static void choose(int i)
         edit.floppydrives = (uint8_t)(i + 1);
     } else if (drop == SET_VIDEO) {
         edit.ntsc = (uint8_t)i;
+    } else if (drop == SET_CPU) {
+        edit.cpuspeed = (uint8_t)i;
     } else if (drop == SET_GRAPHICS) {
         edit.graphicscard = !i;
     } else {
@@ -2052,6 +2056,8 @@ static void tab(volatile uint32_t *tv, int x, const char *label, int which)
     spot(x, BOX_Y + TITLE_H + 8, 120, 30, PAGE, which);
 }
 
+static const char *const cpu_names[] = { "full speed", "about an A1200 (14 MHz)", "about an A500 (7 MHz)" };
+
 /* a setting's value as the screen can show it */
 static const char *value_of(int setting)
 {
@@ -2067,6 +2073,8 @@ static const char *value_of(int setting)
         return port_names[setting == SET_PORT0 ? edit.port0 : edit.port1];
     if (setting == SET_DRIVES)
         return edit.floppydrives == 4 ? "4" : edit.floppydrives == 3 ? "3" : edit.floppydrives == 2 ? "2" : "1";
+    if (setting == SET_CPU)
+        return cpu_names[edit.cpuspeed];
     if (files_of(setting))
         value = path_of(setting);
 
@@ -2095,7 +2103,7 @@ static const char *value_of(int setting)
 /* the labels of the settings */
 static const char *const labels[SETTINGS] = {
     "Kickstart", "Device 0", "Device 1", "Shared folder", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
-    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Mouse port", "Joystick port", "Boot from Shared"
+    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Mouse port", "Joystick port", "Boot from Shared", "CPU speed"
 };
 
 /* a box that shows what will be settable one day */
@@ -2162,6 +2170,8 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
                 value = port_names[option];
             } else if (drop == SET_DRIVES) {
                 value = option == 3 ? "4" : option == 2 ? "3" : option == 1 ? "2" : "1";
+            } else if (drop == SET_CPU) {
+                value = cpu_names[option];
             } else if (drop == SET_VIDEO) {
                 value = option ? "NTSC, 60 Hz" : "PAL, 50 Hz";
             } else if (drop == SET_GRAPHICS) {
@@ -2204,7 +2214,7 @@ static void draw_settings(volatile uint32_t *tv)
              detail == i ? INK : FAINT, face);
         spot(right + i * 130, y, 130, 30, SECTION, i);
     }
-    box(tv, right, y + 30, right_w, 330, FIELD, 1);
+    box(tv, right, y + 30, right_w, 342, FIELD, 1);
     y += 48;
     for (int i = 0; i < rows; i++, y += 40) {
         int setting = detail_rows[detail][i];

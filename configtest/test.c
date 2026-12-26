@@ -253,6 +253,14 @@ static void parser(void)
     CHECK(!parse("", &c) && !c.kickstart[0] && !c.harddrive[0] && !c.df0[0] && !c.df1[0]);
     CHECK(c.graphicscard == 1 && c.fastmem == 8 && c.stereo == 100);
     CHECK(c.port0 == H6_PORT_MOUSE && c.port1 == H6_PORT_JOYSTICK);
+    CHECK(c.cpuspeed == H6_CPU_FULL);
+    CHECK(!parse("cpuspeed=a1200\n", &c) && c.cpuspeed == H6_CPU_A1200);
+    CHECK(!parse("cpuspeed=a500\n", &c) && c.cpuspeed == H6_CPU_A500);
+    CHECK(!parse("cpuspeed=full\n", &c) && c.cpuspeed == H6_CPU_FULL);
+    CHECK(!parse("cpuspeed=\n", &c) && c.cpuspeed == H6_CPU_FULL);
+    refused("cpuspeed=14\n", "full, a1200 or a500");
+    refused("cpuspeed=A1200\n", "full, a1200 or a500");
+    refused("cpuspeed=a500\ncpuspeed=a500\n", "given twice");
 
     CHECK(!parse("# demo\r\nkickstart=roms/Kick 3.1.rom\r\n\r\n  # more\r\nharddrive=a.vhd\r\ndf0=x.adf\r\ndf1=\r\n"
                  "graphicscard=off\r\nfastmem=0\r\nstereo=0\r\nport0=none\r\nport1=mouse\r\n", &c));

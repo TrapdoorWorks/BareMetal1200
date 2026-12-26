@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 3c103f4..a8b8e12 100644
+index 3c103f4..fa99ee8 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -61,7 +61,7 @@ set(M68K_SAVED_TEMPS
@@ -61,7 +61,7 @@ index 3c103f4..a8b8e12 100644
          list(APPEND TARGET_FILES
              src/virt/start_virt.c
 diff --git a/src/ExecutionLoop.c b/src/ExecutionLoop.c
-index 3a45087..f5144e0 100644
+index 3a45087..5fb2da4 100644
 --- a/src/ExecutionLoop.c
 +++ b/src/ExecutionLoop.c
 @@ -10,6 +10,7 @@
@@ -93,12 +93,103 @@ index 3a45087..f5144e0 100644
          /* On PiStorm32 IPL level is obtained by second CPU core from the GPIO directly */
          if (ctx->INTF.IPL > level)
          {
-@@ -734,9 +740,17 @@ void JITLoopWithCRC32()
+@@ -625,6 +631,39 @@ void TraceInterpreterLoop()
+     } while (likely(ARMCode != NULL) && (getSR() & (SR_T0 | SR_T1)) != 0);
+ }
+ 
++#ifdef THEA_H6
++/*
++ * A slower CPU, for old programs: h6/start_h6.c says how many instructions a second the configuration allows. At such a
++ * speed the 68000 runs in JITLoopWithCRC32 (translated code is checked against memory each time, as with the caches
++ * off), in short units without loops of their own (M68k_Translator.c), and waits there after each unit for the time its
++ * instructions should have taken. At full speed none of this is on the way.
++ */
++uint32_t h6_slow;                   /* timer ticks an instruction, times 256; 0: as fast as it goes */
++static uint64_t h6_due, h6_counted;
++
++static inline uint64_t h6_counter(void)
++{
++    uint64_t v;
++    __asm__ volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(v));
++    return v << 8;
++}
++
++static inline void h6_speed_wait(void)
++{
++    uint64_t count = vgetq_lane_u64(reserved_reg_q20, 0), now = h6_counter();
++
++    h6_due += (count - h6_counted) * h6_slow;
++    h6_counted = count;
++    /* time spent in STOP, or lost to something else, is made up for by no more than 64 instructions */
++    if ((int64_t)(now - h6_due) > (int64_t)(64 * h6_slow))
++        h6_due = now - 64 * h6_slow;
++    while ((int64_t)(h6_due - now) > 0) {
++        __asm__ volatile("yield");
++        now = h6_counter();
++    }
++}
++#endif
++
+ void JITLoop()
+ {
+     struct M68KState *ctx = getCTX();
+@@ -702,6 +741,15 @@ void JITLoopWithCRC32()
+         /* Save context, functions called below can */
+         M68K_SaveContext(ctx);
+ 
++#ifdef THEA_H6
++        /*
++         * At a slower CPU speed, check and translate what is in memory now: both read through the emulated instruction
++         * cache, which still has what was there before.
++         */
++        if (h6_slow)
++            cache_invalidate_all(ICACHE);
++#endif
++
+         /* If unit was found, verify CRC32 */
+         if (likely(node != NULL)) {
+             node = M68K_VerifyUnitCRC32(node);
+@@ -718,6 +766,10 @@ void JITLoopWithCRC32()
+ 
+         /* Call the code */
+         ARMCode();
++#ifdef THEA_H6
++        if (h6_slow)
++            h6_speed_wait();
++#endif
+ 
+         /* Check if any interrupts are pending, modify PC and stack if necessary */
+         if (unlikely(ctx->INT64 != 0))
+@@ -734,9 +786,42 @@ void JITLoopWithCRC32()
      }
  }
  
 +#ifdef THEA_H6
 +void h6_machine_reset(void);
++uint32_t h6_speed_rate(void);       /* h6/start_h6.c: instructions a second, or 0 */
++
++/* as the 68000 starts, and after each reset: the configuration's CPU speed */
++static void h6_speed_apply(struct M68KState *ctx)
++{
++    uint32_t rate = h6_speed_rate(), ticks = 0;
++    uint64_t hz;
++
++    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(hz));
++    if (rate)
++        ticks = (uint32_t)((hz << 8) / rate);
++    if (ticks != h6_slow) {
++        /* what was translated for the other speed goes (M68k_Translator.c) */
++        void h6_jit_flush(struct M68KState *ctx);
++        h6_jit_flush(ctx);
++        LRU_InvalidateAll();
++        h6_slow = ticks;
++    }
++    if (rate)       /* units of at most 16 instructions, so that the waits are short */
++        ctx->JIT_CONTROL = (ctx->JIT_CONTROL & ~(JCCB_INSN_DEPTH_MASK << JCCB_INSN_DEPTH)) | (16 << JCCB_INSN_DEPTH);
++    h6_counted = ctx->INSN_COUNT;
++    h6_due = h6_counter();
++    kprintf("[H6] CPU: %d instructions a second (0: no limit)\n", (int)rate);
++}
 +#endif
 +
  void MainLoop()
@@ -107,11 +198,12 @@ index 3a45087..f5144e0 100644
 +#ifdef THEA_H6
 +    static struct M68KState cold;       /* as the 68000 first started */
 +    cold = *ctx;
++    h6_speed_apply(ctx);
 +#endif
  
      LRU_InvalidateAll();
  
-@@ -745,6 +759,27 @@ void MainLoop()
+@@ -745,6 +830,28 @@ void MainLoop()
      /* The JIT loop is running forever */
      while(1)
      {
@@ -132,6 +224,7 @@ index 3a45087..f5144e0 100644
 +            cache_invalidate_all(ICACHE);
 +            LRU_InvalidateAll();
 +            EPOCH++;
++            h6_speed_apply(ctx);
 +            __asm__ volatile("mov "CTX_LAST_PC_ASM", %w0": :"r"(0xffffffff));
 +            M68K_LoadContext(ctx);
 +        }
@@ -139,6 +232,18 @@ index 3a45087..f5144e0 100644
  #ifndef PISTORM_ANY_MODEL
          if (unlikely(PC == 0)) {
              M68K_SaveContext(ctx);
+@@ -760,7 +867,11 @@ void MainLoop()
+             TraceInterpreterLoop();
+         }
+         /* If caches are enabled, go into JIT loop */
++#ifdef THEA_H6
++        else if (likely(getCACR() & CACR_IE) && !h6_slow)
++#else
+         else if (likely(getCACR() & CACR_IE))
++#endif
+         {
+             JITLoop();
+         }
 diff --git a/src/M68k_LINE4.c b/src/M68k_LINE4.c
 index 5981ec7..1d3e6f8 100644
 --- a/src/M68k_LINE4.c
@@ -152,6 +257,46 @@ index 5981ec7..1d3e6f8 100644
      /* Non pistorm machines wait for interrupt only */
      EMIT(ctx, wfi());
  #else
+diff --git a/src/M68k_Translator.c b/src/M68k_Translator.c
+index e484af4..f3116ba 100644
+--- a/src/M68k_Translator.c
++++ b/src/M68k_Translator.c
+@@ -544,6 +544,11 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
+     }
+ 
+     if (orig_m68kcodeptr != ctx.tc_M68kCodePtr) inner_loop = FALSE;
++#ifdef THEA_H6
++    /* at a slower CPU speed (ExecutionLoop.c) every pass of a loop goes back there, to be timed */
++    extern uint32_t h6_slow;
++    if (h6_slow) inner_loop = FALSE;
++#endif
+ 
+     uint32_t *out_code = ctx.tc_CodePtr;
+     uint32_t *tmpptr = ctx.tc_CodePtr;
+@@ -757,6 +762,23 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
+     return (uintptr_t)ctx.tc_CodePtr - (uintptr_t)ctx.tc_CodeStart;
+ }
+ 
++#ifdef THEA_H6
++/* every translation away: the CPU speed has changed (ExecutionLoop.c) */
++void h6_jit_flush(struct M68KState *ctx)
++{
++    struct Node *n;
++
++    while ((n = REMTAIL(&LRU))) {
++        struct M68KTranslationUnit *u =
++            (void *)((char *)n - __builtin_offsetof(struct M68KTranslationUnit, mt_LRUNode));
++        REMOVE(&u->mt_HashNode);
++        tlsf_free(jit_tlsf, u);
++        ctx->JIT_UNIT_COUNT--;
++    }
++    ctx->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
++}
++#endif
++
+ /*
+     Verify if the translated code has changed since the unit was created. In order
+     to do this fingerprint and crc32 of the block is compared with the previousy calculated one.
 diff --git a/src/aarch64/mmu.c b/src/aarch64/mmu.c
 index 704f194..a5421c3 100644
 --- a/src/aarch64/mmu.c

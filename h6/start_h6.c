@@ -569,6 +569,18 @@ static void setup_apply(void)
     }
 }
 
+/*
+ * The CPU speed of the configuration, in 68000 instructions a second, 0 for no limit; Emu68 asks at the start and after
+ * each reset (its ExecutionLoop.c, from h6/emu68.patch). The figures are roughly what SysInfo gives for an unexpanded
+ * A1200 and A500; instructions are counted, not cycles.
+ */
+uint32_t h6_speed_rate(void)
+{
+    static const uint32_t rates[] = { 0, 1300000, 600000 };
+
+    return rates[h6_setup()->cpuspeed];
+}
+
 /* the settings that are not files */
 static int store_raw(uint32_t lba, uint32_t count, void *data, int write)
 {
