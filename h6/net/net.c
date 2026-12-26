@@ -467,10 +467,13 @@ void ns_poll(uint32_t now)
     if (link && !netif_is_link_up(&eth)) {
         net_eth_mac(eth.hwaddr);
         netif_set_link_up(&eth);
-        /* whatever lease there was is for a link that just went away: nothing else asks for a new one */
+        /* a lease from before the link went away may be for a different network now: never just renew it */
         if (cfg.lan && cfg.dhcp)
             dhcp_start(&eth);
     } else if (!link && netif_is_link_up(&eth)) {
+        if (netif_dhcp_data(&eth))
+            dhcp_release_and_stop(&eth);
+        set_address(0, 0, 0);
         netif_set_link_down(&eth);
     }
 

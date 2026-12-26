@@ -739,7 +739,8 @@ int h6_rom_install(const void *image, uint32_t size)
 
     /* this runs after the USB has started */
     h6_setup_boot();
-    if (h6_setup_waiting() || (none && !h6_setup_active())) {
+    int stopping = h6_setup_waiting() || (none && !h6_setup_active());
+    if (stopping) {
         h6_machine_stop();          /* nothing to run yet: wait for a configuration to be chosen and started */
         h6_menu_open();              /* and show that, rather than making it be asked for */
     }
@@ -757,6 +758,8 @@ int h6_rom_install(const void *image, uint32_t size)
     /* a configuration says what the machine has, whatever the initial ROM held, or its absence */
     if (h6_setup_active()) {
         setup_apply();
+        if (!stopping)
+            h6_machine_start();
         return 1;
     }
     if (none)
@@ -770,5 +773,7 @@ int h6_rom_install(const void *image, uint32_t size)
         drive_from_stick();
     if (!adf)
         h6_floppy_boot();
+    if (!stopping)
+        h6_machine_start();
     return 1;
 }

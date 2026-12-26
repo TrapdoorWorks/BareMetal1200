@@ -437,7 +437,7 @@ static void machine(void)
     speed_report(counter(), counter_hz());
 }
 
-static volatile int stopped;
+static volatile int stopped = 1;        /* until something explicitly starts it, nothing is running */
 
 int h6_machine_stopped(void)
 {
