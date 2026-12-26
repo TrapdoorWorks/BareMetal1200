@@ -2480,7 +2480,9 @@ static void draw_configs(volatile uint32_t *tv)
             text(tv, left + left_w - 140, at, 60, "yes", 0, INK, face);
         spot(left + 4, at, left_w - 8, ROW_H, CONFIG, first + i);
     }
-    if (!config_count)
+    if (!usb_h6_disk_sectors())
+        text(tv, left + 36, top_y + 32, left_w - 60, "Plug in a USB drive to add or change these", 0, FAINT, FIELD);
+    else if (!config_count)
         text(tv, left + 36, top_y + 32, left_w - 60, "No configurations yet: New makes the first", 0, FAINT, FIELD);
 
     int below = top_y + 30 + TABLE_ROWS * ROW_H + 20;
@@ -2573,7 +2575,9 @@ static void draw_hardfiles(volatile uint32_t *tv)
         text(tv, left + 500, at, left_w - 520, h->used, 0, h->live ? INK : FAINT, face);
         spot(left + 4, at, left_w - 8, ROW_H, HF_PICK, first + i);
     }
-    if (!hf_count)
+    if (!usb_h6_disk_sectors())
+        text(tv, left + 36, top_y + 32, left_w - 60, "Plug in a USB drive to add or change these", 0, FAINT, FIELD);
+    else if (!hf_count)
         text(tv, left + 36, top_y + 32, left_w - 60, hf_adf ? "No floppy images yet: New makes one" : "No hard files yet: New makes one", 0, FAINT, FIELD);
     if (hf_count && hf[hf_chosen].live)
         text(tv, left, top_y + 30 + rows * ROW_H + 18, left_w,
