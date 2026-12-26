@@ -237,12 +237,12 @@ static void span(int *from, int *size, int least, int most)
 }
 
 /*
- * The part of the core's picture to show: what the Amiga's display window covers. It has to hold still for a few
- * pictures before the zoom follows it, so that a window moved during one effect does not make the screen jump.
+ * The part of the core's picture to show: what the Amiga's display window covers, same as a real TV would follow it,
+ * picture by picture, with no delay of our own.
  */
 static void view(int *x, int *y, int *w, int *h)
 {
-    static int now[4] = { 82, 18, VIEW_W, 256 }, next[4], held;
+    static int now[4] = { 82, 18, VIEW_W, 256 };
     int x0, x1, y0, y1;
     /* the core's own window tracking (pf_finish_line): hires pixels, already past the chipset's beam-position
        offset, which the raw diw_hstart/hstop registers are not */
@@ -253,16 +253,8 @@ static void view(int *x, int *y, int *w, int *h)
         span(&seen[0], &seen[2], VIEW_W, AGA_OUT_W);
         /* NTSC has fewer real lines than AGA_OUT_H, which is PAL-sized: below them the core leaves the picture black */
         span(&seen[1], &seen[3], VIEW_H, aga_active_lines(aga));
-        int same = 1, moved = 0;
-        for (int i = 0; i < 4; i++) {
-            same &= seen[i] == next[i];
-            moved |= seen[i] != now[i];
-            next[i] = seen[i];
-        }
-        held = same ? held + 1 : 0;
-        if (moved && held >= 8)
-            for (int i = 0; i < 4; i++)
-                now[i] = seen[i];
+        for (int i = 0; i < 4; i++)
+            now[i] = seen[i];
     }
     *x = now[0];
     *y = now[1];
