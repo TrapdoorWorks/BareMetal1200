@@ -102,6 +102,10 @@ static int mouse_buttons;
 
 void usb_h6_mouse(int buttons, int dx, int dy)
 {
+    if (h6_menu_mouse(buttons, dx, dy)) {
+        mouse_buttons = 0;
+        return;
+    }
     mouse_x += dx;
     mouse_y += dy;
     mouse_buttons = buttons;
@@ -600,6 +604,7 @@ void h6_machine_reset(void)
     aga_reset(aga);
     cia_reset();
     h6_keys_reset();
+    h6_menu_close();
     h6_ide_reset();
     h6_boards_reset();
     ipl = 0;

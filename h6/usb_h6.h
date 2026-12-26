@@ -21,6 +21,9 @@ uint32_t usb_h6_disk_sectors(void);
 /* read or write sectors; waits until it is done. 0, or -1 */
 int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write);
 
+/* have the stick store what it still holds in itself. 0, or -1 when it would not (many have nothing to store) */
+int usb_h6_disk_flush(void);
+
 /* handle what has arrived; returns at once */
 void usb_h6_poll(void);
 

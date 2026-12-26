@@ -103,23 +103,3 @@ void screen_putc(char chr)
     }
     col++;
 }
-
-void h6_screen_text(volatile uint32_t *tv, uint32_t at_col, uint32_t at_row, const char *text, int marked)
-{
-    uint32_t ink = le(marked ? 0x00000060 : 0x00ffffff), paper = le(marked ? 0x00ffffff : 0x00000060);
-
-    for (; *text && at_col < COLS; text++, at_col++)
-    {
-        uint8_t c = (uint8_t)*text;
-        if (c < 32 || c > 126)
-            c = '?';
-        const uint8_t *glyph = &topaz8_chardata[(topaz8_charloc[c - 32] >> 16) >> 3];
-        for (uint32_t y = 0; y < 16; y++)
-        {
-            uint8_t bits = glyph[(y / 2) * FONT_MODULO];
-            volatile uint32_t *p = &tv[(TOP + at_row * 16 + y) * 1280 + LEFT + at_col * 16];
-            for (uint32_t x = 0; x < 16; x++)
-                p[x] = (bits & (0x80 >> (x / 2))) ? ink : paper;
-        }
-    }
-}

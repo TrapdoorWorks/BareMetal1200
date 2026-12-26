@@ -37,6 +37,12 @@ uint32_t fb_height;
 #define PL_CFG          0x07022000UL
 #define PL_DATA         0x07022010UL    /* lights: PL6 hard drive, PL7 floppy */
 #define PL_BUTTON       (1u << 3)       /* the power button, pulling its bit low */
+#define PL_FLOPPY       (1u << 7)
+
+/* a note for the boot loader, in an RTC register that survives the reset: wait for the button, or go straight on */
+#define THEA_NOTE       0x0700011cUL
+#define NOTE_OFF        0x54484f46u
+#define NOTE_REBOOT     0x54484541u
 
 /* in src/aarch64/mmu.c; mmu.h does not declare it */
 void mmu_unmap(uintptr_t virt, uintptr_t length);
@@ -254,6 +260,26 @@ static int stick_raw(uint32_t lba, uint32_t count, void *data, int write)
     return usb_h6_disk(lba, count, data, write);
 }
 
+static uint64_t counter_now(uint64_t *hz)
+{
+    uint64_t now;
+    __asm__ volatile("mrs %0, CNTVCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(now), "=r"(*hz));
+    return now;
+}
+
+/* when AmigaDOS last wrote to the stick: the power button waits for this to be a while ago */
+static uint64_t wrote_at;
+
+static int drive_rw(uint32_t lba, uint32_t count, uint8_t *data, int write)
+{
+    int result = h6_stick_rw(lba, count, data, write);
+    uint64_t hz;
+
+    if (write)
+        wrote_at = counter_now(&hz);
+    return result;
+}
+
 /* without a drive in the ROM file, the one on the stick */
 static void drive_from_stick(void)
 {
@@ -265,7 +291,7 @@ static void drive_from_stick(void)
         kprintf("[H6] no baremetal/drive.hdf or fixed drive.vhd on the stick\n");
         return;
     }
-    h6_ide_attach_disk(sectors, h6_stick_rw);
+    h6_ide_attach_disk(sectors, drive_rw);
     kprintf("[H6] hard drive from the stick, %d MB\n", (int)(sectors / 2048));
 }
 
@@ -285,6 +311,7 @@ static void audio_start_h6(void)
 }
 
 static int has_button;
+static int light_taken;             /* the floppy light is showing what the power button will do */
 
 /*
  * The floppy light shows DF0's motor, as on an A1200: the drive takes over the motor line (bit 7, low is on) at the
@@ -296,7 +323,7 @@ void h6_drive_light(uint8_t prb)
     int selected = (last & 0x08) && !(prb & 0x08);
 
     last = prb;
-    if (!has_button || !selected)          /* has_button: this is the real machine, with its lights */
+    if (!has_button || light_taken || !selected)    /* has_button: this is the real machine, with its lights */
         return;
     if (prb & 0x80)
         wr32le(PL_DATA, rd32le(PL_DATA) & ~(1 << 7));
@@ -304,37 +331,72 @@ void h6_drive_light(uint8_t prb)
         wr32le(PL_DATA, rd32le(PL_DATA) | (1 << 7));
 }
 
+static void floppy_light(int on)
+{
+    uint32_t v = rd32le(PL_DATA);
+    wr32le(PL_DATA, on ? v | PL_FLOPPY : v & ~PL_FLOPPY);
+}
+
+/* to the boot loader. Writes to the stick are done when they return; what it still holds in itself it is asked to store */
+static void power_reset(int reboot)
+{
+    kprintf("[H6] power button: %s\n", reboot ? "restarting" : "shutting down");
+    if (usb_h6_disk_flush())
+        kprintf("[H6] the stick did not take the flush\n");
+    map_device(THEA_NOTE);              /* only now: until here the 68000 cannot reach the RTC */
+    wr32le(THEA_NOTE, reboot ? NOTE_REBOOT : NOTE_OFF);
+    __asm__ volatile("dsb sy");
+    register uint64_t x0 __asm__("x0") = 0x84000009;        /* PSCI SYSTEM_RESET */
+    __asm__ volatile("smc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
+}
+
 /*
- * The power button restarts the machine, into the boot loader, which then waits for the button as after a shutdown: one
- * press for Linux, two for the Amiga. It acts when the button is let go: the boot loader would take a button still held
- * for a press of its own.
+ * The power button, as under Linux: a tap shuts down (the boot loader then waits for the button), holding it 2 seconds
+ * restarts, and the floppy light comes on when it has been held long enough. It acts when the button is let go: the
+ * boot loader would take a button still held for a press of its own.
+ *
+ * AmigaDOS may be in the middle of writing, so the reset waits, with the floppy light blinking, until the stick has had
+ * no write for 2 seconds; a program that never stops writing is given 30. Called each turn of the machine, with the
+ * chips' lock held, so it never waits here.
  */
 void h6_power_poll(void)
 {
-    static uint64_t since;
-    static int up_seen, down;
+    static uint64_t since, pressed_at, asked_at;
+    static int up_seen, down, asked;        /* asked: 1 to shut down, 2 to restart */
     uint64_t now, hz;
 
     if (!has_button)
         return;
-    __asm__ volatile("mrs %0, CNTVCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(now), "=r"(hz));
+    now = counter_now(&hz);
+
+    if (asked) {
+        if ((!wrote_at || now - wrote_at >= 2 * hz) || now - asked_at >= 30 * hz)
+            power_reset(asked == 2);
+        else
+            floppy_light((now - asked_at) / (hz / 8) & 1);
+        return;
+    }
 
     int low = !(rd32le(PL_DATA) & PL_BUTTON);
     if (low == down) {
         since = now;
-        return;
+        if (!down)
+            up_seen = 1;                /* a button held since before the start counts for nothing */
+        if (down && up_seen && now - pressed_at >= 2 * hz) {
+            light_taken = 1;
+            floppy_light(1);
+        }
+    } else if (now - since >= hz / 33) {    /* 30 ms, for the contacts to settle */
+        down = low;
+        since = now;
+        if (down) {
+            pressed_at = now;
+        } else if (up_seen) {
+            asked = now - pressed_at >= 2 * hz ? 2 : 1;
+            asked_at = now;
+            light_taken = 1;
+        }
     }
-    if (now - since < hz / 33)          /* 30 ms, for the contacts to settle */
-        return;
-    down = low;
-    since = now;
-    if (!down && up_seen) {
-        kprintf("[H6] power button: restarting\n");
-        register uint64_t x0 __asm__("x0") = 0x84000009;     /* PSCI SYSTEM_RESET */
-        __asm__ volatile("smc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
-    }
-    if (!down)
-        up_seen = 1;                    /* a button held since before the start counts for nothing */
 }
 
 void platform_post_init()

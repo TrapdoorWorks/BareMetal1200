@@ -654,6 +654,16 @@ int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write)
     return 0;
 }
 
+int usb_h6_disk_flush(void)
+{
+    static const uint8_t cdb[10] = { 0x35 };        /* SYNCHRONIZE CACHE, all of it */
+
+    if (!stick.slot)
+        return 0;
+    /* a stick that does not know the command says so in its status, and stays in use */
+    return scsi(cdb, 10, 0, 0) ? -1 : 0;
+}
+
 static void enumerate(int root_port, int speed, uint32_t route, int depth, int tt_slot, int tt_port)
 {
     int slot = 0;

@@ -75,10 +75,11 @@ held in memory, and changes to it are lost.
 
 ## Floppy disks and restarting
 
-Put `.adf` files in `baremetal/floppies` on the stick. The side button (or F12) lists them over the picture: up and down
-choose a disk, left and right the drive (DF0 or DF1), Return puts it in, Shift+Return also restarts the Amiga (to boot
-a game), Esc goes back. `baremetal/df0.adf` and `baremetal/df1.adf` are in their drives from power-on. Disks are write
-protected.
+Put `.adf` files in `baremetal/floppies` on the stick. The side button (or F12) opens a dialog over the dimmed picture,
+made to look like no Amiga window. Use the mouse, or the keys: up and down choose a disk, left and right the drive (DF0
+or DF1), Return puts it in, Shift+Return also restarts the Amiga (to boot a game), Esc closes. Putting a disk in leaves
+the dialog open. `baremetal/df0.adf` and `baremetal/df1.adf` are in their drives from power-on. Disks are write
+protected. The lettering is DejaVu Sans (its licence is in `h6/gui_font.h`).
 
 Ctrl and both Amiga keys restart the Amiga. Memory, the hard drive and the disks stay.
 
@@ -121,7 +122,8 @@ Kickstart ROMs, AmigaOS, games, stock firmware and NAND dumps. You supply your o
 
 ## Licence
 
-Not chosen yet. Emu68 is MPL-2.0. The chip core in `aga/` is GPL-2.0-only (AGA-Storm by Astair86, with code from UAE and
-WinUAE), and it is now linked into the build, so anything released has to be GPL-2.0 and come with its source.
+GNU General Public License, version 2 (`LICENSE`), so anything released has to come with its source. The chip core in
+`aga/` is GPL-2.0-only (AGA-Storm by Astair86, with code from UAE and WinUAE) and is linked into the build. Emu68 is
+MPL-2.0, which allows that. A file's own notice says which terms apply to it.
 
 This is an independent project, not connected with Retro Games, Commodore or the projects named above.
