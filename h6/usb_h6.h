@@ -35,6 +35,9 @@ void usb_h6_service_ports(void);
 /* on the H6 only, before usb_h6_init(): power, clocks and PHY. The registers it uses must be mapped. */
 void usb_h6_power_on(void);
 
+/* a short line of controller state, for the on-screen debug readout while hotplug is being tracked down */
+void usb_h6_debug_line(char *buf, uint32_t len);
+
 /* provided by the user of the driver, called from usb_h6_poll() */
 void usb_h6_mouse(int buttons, int dx, int dy);
 void usb_h6_keyboard(const uint8_t report[8]);

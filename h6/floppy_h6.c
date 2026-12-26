@@ -2696,6 +2696,13 @@ static void draw(volatile uint32_t *tv)
         fresh = 0;
         fill(tv, 0, 0, TV_W, TV_H, 0);
     }
+    {
+        /* tracking down hotplug on real hardware, with no serial cable to read: remove once that is found */
+        char dbg[96];
+        fill(tv, 0, TV_H - 24, TV_W, 24, 0);
+        usb_h6_debug_line(dbg, sizeof dbg);
+        text(tv, 10, TV_H - 20, TV_W - 20, dbg, 0, FAINT, 0);
+    }
     spot_count = 0;
     if (fresh) {
         fresh = 0;

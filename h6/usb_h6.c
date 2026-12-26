@@ -344,6 +344,7 @@ static int net_event(int type, int code, int slot, int dci, uint64_t param, uint
 
 static void port_changed(int p);
 static volatile uint32_t port_pending;          /* one bit per root port: noticed by usb_h6_poll(), not yet serviced */
+static volatile uint32_t port_change_events;    /* how many EV_PORT_CHANGE events have ever come in, for the debug line */
 
 void usb_h6_poll(void)
 {
@@ -378,6 +379,7 @@ void usb_h6_poll(void)
             /* not serviced here: bringing a new device up waits on usb_h6_poll() in turn, which would deadlock
                if called while already inside it */
             int p = (int)((param >> 24) & 0xff);
+            port_change_events++;
             if (p >= 1 && p <= 32)
                 port_pending |= 1u << (p - 1);
             continue;
@@ -424,6 +426,8 @@ void usb_h6_poll(void)
         }
     }
     ecm_h6_service();
+    wr32le(rt + 0x20, 2 | 1);                       /* IE stays on; IP (write-1-to-clear) so the interrupter does
+                                                        not think one is still waiting to be answered */
     busy = 0;
 }
 
@@ -1259,8 +1263,11 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
     wr32le(rt + 0x28, 1);                           /* one event ring segment */
     wr64(rt + 0x38, events.base);
     wr64(rt + 0x30, table);
+    wr32le(rt + 0x20, 2);                           /* interrupter 0: IE, so a real controller keeps putting events
+                                                        on the ring after the one it raises for the boot-time scan,
+                                                        even though nothing here answers the interrupt itself */
     barrier();
-    wr32le(op + USBCMD, 1);                         /* run */
+    wr32le(op + USBCMD, 1 | 4);                     /* run, and INTE to match */
 
     for (int p = 1; p <= max_ports; p++)
         wr32le(op + PORTSC(p), PORT_PP);
@@ -1313,4 +1320,31 @@ void usb_h6_power_on(void)
     set_bits(H6_DWC3 + 0xc110, 1u << 11, 0);
     set_bits(H6_DWC3 + 0xc110, 3u << 12, 1u << 12);
     delay_ms(100);
+}
+
+struct dbgbuf { char *at; uint32_t left; };
+
+static void dbg_putc(void *d, char c)
+{
+    struct dbgbuf *b = d;
+
+    if (b->left > 1) {
+        *b->at++ = c;
+        b->left--;
+        *b->at = 0;
+    }
+}
+
+void usb_h6_debug_line(char *buf, uint32_t len)
+{
+    struct dbgbuf b = { buf, len };
+
+    if (len)
+        *buf = 0;
+    kprintf_pc(dbg_putc, &b, "USBSTS=%08x P1=%08x P2=%08x P3=%08x EV=%u PEND=%08x STICK=%u",
+               op ? rd32le(op + USBSTS) : 0,
+               op ? rd32le(op + PORTSC(1)) : 0,
+               op ? rd32le(op + PORTSC(2)) : 0,
+               op ? rd32le(op + PORTSC(3)) : 0,
+               port_change_events, port_pending, stick.slot);
 }
