@@ -28,6 +28,7 @@
 #include "ide_h6.h"
 #include "dosdir_h6.h"
 #include "rtg_h6.h"
+#include "bsd_h6.h"
 #include "floppy_h6.h"
 #include "M68k.h"
 #include "support.h"
@@ -163,6 +164,8 @@ static void interrupts(void)
     if (irq & CIA_IRQ_PORTS)
         aga_custom_wput(aga, 0x09c, 0x8008);
     if (h6_ide_irq())                       /* Gayle shares that line */
+        aga_custom_wput(aga, 0x09c, 0x8008);
+    if (h6_bsd_irq())                       /* bsdsocket.library's board too */
         aga_custom_wput(aga, 0x09c, 0x8008);
     if (irq & CIA_IRQ_EXTER)
         aga_custom_wput(aga, 0x09c, 0xa000);
@@ -359,6 +362,7 @@ static void machine(void)
     usb_h6_poll();
     catch_up();
     h6_audio_poll(aga);
+    h6_bsd_poll();
     h6_keys_tick();
     int menu = h6_menu_poll(tv);
     interrupts();
@@ -484,6 +488,13 @@ static int nothing_there(uint64_t far)
 
 int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
+    /* a socket call: the network stack's other user is the machine's loop */
+    if (aga && h6_bsd_address(far)) {
+        enter();
+        h6_bsd_write(far, value, size);
+        leave();
+        return 1;
+    }
     /* the directory drive reads the stick: keep the other users of the stick out */
     if (aga && h6_dosdir_address(far)) {
         enter();
@@ -545,6 +556,12 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
 
 int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far)
 {
+    if (aga && h6_bsd_address(far)) {
+        enter();
+        *value = h6_bsd_read(far, size);
+        leave();
+        return 1;
+    }
     if (aga && h6_ide_address(far)) {
         enter();
         if (size == 16) {

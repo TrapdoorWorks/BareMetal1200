@@ -26,6 +26,7 @@
 #include "setup_h6.h"
 #include "share_h6.h"
 #include "dosdir_h6.h"
+#include "bsd_h6.h"
 
 /* The screen: set up by the boot loader, and passed by Emu68 to the program it runs. Zero without a picture. */
 uint16_t *framebuffer;
@@ -120,8 +121,8 @@ static const uint8_t board_nibbles[0x30] = {
     /* 28 */ 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf,
 };
 /* the boards there are, in the order Kickstart is shown them, and how many it has placed */
-enum { BOARD_FAST, BOARD_RTG, BOARD_DIR };
-static uint8_t boards[3];
+enum { BOARD_FAST, BOARD_RTG, BOARD_DIR, BOARD_NET };
+static uint8_t boards[4];
 static int board_count, board_done;
 
 /* which there are follows the configuration */
@@ -136,6 +137,10 @@ static void boards_list(void)
         boards[board_count++] = BOARD_RTG;
     if (h6_dosdir_present())
         boards[board_count++] = BOARD_DIR;
+    if (h6_bsd_present())
+        boards[board_count++] = BOARD_NET;
+    h6_bsd_memory(0, config->fastmem ? FAST_ADDR + FAST_SIZE : H6_CHIP_SIZE,
+                  config->graphicscard ? H6_VRAM_ADDR : 0, config->graphicscard ? H6_VRAM_SIZE : 0);
     /* the memory the directory drive may be asked to read and write */
     h6_dosdir_memory(0, config->fastmem ? FAST_ADDR + FAST_SIZE : H6_CHIP_SIZE);
 }
@@ -149,6 +154,7 @@ void h6_boards_reset(void)
     board_done = 0;
     h6_rtg_reset();
     h6_dosdir_reset();
+    h6_bsd_reset();
     boards_list();
 }
 
@@ -167,7 +173,8 @@ int h6_board_read(uint64_t *value, int size, uint64_t far)
         return 0;
 
     const uint8_t *nibbles = boards[board_done] == BOARD_FAST ? board_nibbles :
-                             boards[board_done] == BOARD_RTG ? h6_rtg_nibbles : h6_dosdir_nibbles;
+                             boards[board_done] == BOARD_RTG ? h6_rtg_nibbles :
+                             boards[board_done] == BOARD_DIR ? h6_dosdir_nibbles : h6_bsd_nibbles;
     uint64_t v = 0;
     for (int i = 0; i < size && i < 8; i++) {
         uint32_t at = (far + i) & 0xffff;
@@ -200,8 +207,10 @@ int h6_board_write(uint64_t value, int size, uint64_t far)
                     MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
             h6_rtg_memory((const void *)(0xffffff9000000000UL + vram_phys));
             h6_rtg_placed(placed);
-        } else {
+        } else if (boards[board_done] == BOARD_DIR) {
             h6_dosdir_placed(placed);
+        } else {
+            h6_bsd_placed(placed);
         }
         board_done++;
     } else if (far == 0xe8004c) {
@@ -631,6 +640,7 @@ int h6_rom_install(const void *image, uint32_t size)
     setup_devices();
     if (usb_h6_disk_sectors())
         h6_dosdir_init(h6_setup_raw);
+    h6_bsd_reset();                 /* and whether there is a network */
     boards_list();
 
     mmu_map(rom_phys, ROM_ADDR, ROM_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
