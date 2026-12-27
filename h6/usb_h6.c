@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "perf_h6.h"
 #include "support.h"
 #include "usb_h6.h"
 #include "ecm_h6.h"
@@ -972,6 +973,13 @@ static void stick_start(struct device *d, int in_address, int in_packet, int out
     stick_ready();
 }
 
+static uint64_t ticks(void)
+{
+    uint64_t v;
+    __asm__ volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(v));
+    return v;
+}
+
 uint32_t usb_h6_disk_sectors(void)
 {
     return stick.slot ? stick.sectors : 0;
@@ -992,7 +1000,10 @@ int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write)
         if (write)
             for (uint32_t i = 0; i < n * 512; i++)
                 b[i] = p[i];
-        if (scsi(cdb, 10, n * 512, !write) || stick.missing) {
+        uint64_t at = ticks();
+        int failed = scsi(cdb, 10, n * 512, !write);
+        h6_perf_add(write ? H6_PERF_STICK_WRITE : H6_PERF_STICK_READ, ticks() - at);
+        if (failed || stick.missing) {
             if (write)
                 kept_note(lba, count, 0, 0);    /* what the stick has now is not known */
             return -1;
@@ -1016,7 +1027,10 @@ int usb_h6_disk_flush(void)
     if (!stick.slot)
         return 0;
     /* a stick that does not know the command says so in its status, and stays in use */
-    return scsi(cdb, 10, 0, 0) ? -1 : 0;
+    uint64_t at = ticks();
+    int failed = scsi(cdb, 10, 0, 0);
+    h6_perf_add(H6_PERF_STICK_FLUSH, ticks() - at);
+    return failed ? -1 : 0;
 }
 
 /* ---- the Ethernet adapter: what ecm_h6.c needs of the controller --------------------------------------------------- */

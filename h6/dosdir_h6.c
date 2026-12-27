@@ -1156,7 +1156,8 @@ static uint32_t set_object(uint32_t type, uint32_t lock_b, uint32_t name_b, uint
     if (!(value & 0x10))
         attr |= H6_ATTR_ARCHIVE;
     m.protect = (value & 0xfa) | (attr & H6_ATTR_READ_ONLY ? 0x05u : 0);
-    error = change(DO_ATTR, path, attr);
+    /* a copy sets the protection of every file it made: usually what it already has */
+    error = attr == (e.attr & (H6_ATTR_READ_ONLY | H6_ATTR_ARCHIVE)) ? 0 : change(DO_ATTR, path, attr);
     if (!error)
         error = meta_write(path, &m);
     return flushed(error);

@@ -10,10 +10,12 @@
 
 enum {
     H6_PERF_USB, H6_PERF_CHIPS, H6_PERF_DISKS, H6_PERF_SOUND, H6_PERF_NETWORK, H6_PERF_API, H6_PERF_MENU,
-    H6_PERF_SCREEN, H6_PERF_JOBS
+    H6_PERF_SCREEN,
+    H6_PERF_STICK_READ, H6_PERF_STICK_WRITE, H6_PERF_STICK_FLUSH,   /* one command to the stick each */
+    H6_PERF_JOBS
 };
 
-/* one run of a job, in timer ticks. From the machine's loop only */
+/* one run of a job, in timer ticks. With the chips held */
 void h6_perf_add(int job, uint64_t ticks);
 /* the job's name, and since the last reset: how often, the average and the worst in microseconds */
 const char *h6_perf_get(int job, uint32_t ticks_per_second, uint32_t *runs, uint32_t *average, uint32_t *worst);

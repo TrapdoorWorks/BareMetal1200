@@ -11,7 +11,8 @@ static struct {
 } jobs[H6_PERF_JOBS];
 
 static const char *const names[H6_PERF_JOBS] = {
-    "usb", "chips", "disks", "sound", "network", "api", "menu", "screen"
+    "usb", "chips", "disks", "sound", "network", "api", "menu", "screen",
+    "stick-read", "stick-write", "stick-save"
 };
 
 void h6_perf_add(int job, uint64_t ticks)
