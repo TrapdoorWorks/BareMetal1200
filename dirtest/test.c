@@ -212,6 +212,8 @@ static void scripted(int exfat)
     uint32_t inner = locate(sub, "inner");
     CHECK(inner);
     CHECK(locate(sub, "") && locate(sub, "/sub/inner") && locate(sub, "/Sub/") && locate(sub, ":sub"));
+    /* an assign (C:, LIBS:) comes as its lock and the whole name; ":" alone is from the root */
+    CHECK(locate(sub, "C:inner") && locate(sub, "C:") && !locate(sub, "C:sub") && res2 == 205 && locate(0, "SH0:sub/inner"));
     CHECK(locate(sub, "//") == 0 && res2 == 205);
     CHECK(locate(sub, "nothing") == 0 && res2 == 205);
     CHECK(locate(sub, "..") == 0 && res2 == 205);

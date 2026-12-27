@@ -310,16 +310,18 @@ static int up(char *path)
 
 /*
  * Follow an AmigaDOS name from the directory in path and entry, which end up as what it names: 0, or an error.
- * "device:" starts at the root; a '/' with no name before it goes up.
+ * A name with "device:" or an assign's "C:" comes with the lock it stands for, so it is followed from there; a name
+ * that begins with ':' is from the volume's root. A '/' with no name before it goes up.
  */
 static uint32_t follow(const char *name, char *path, share_entry_t *entry)
 {
+    if (*name == ':') {
+        path[0] = 0;
+        copy(entry, &folder, sizeof *entry);
+    }
     for (const char *p = name; *p; p++)
-        if (*p == ':') {
-            path[0] = 0;
-            copy(entry, &folder, sizeof *entry);
+        if (*p == ':')
             name = p + 1;
-        }
 
     while (*name) {
         if (*name == '/') {
