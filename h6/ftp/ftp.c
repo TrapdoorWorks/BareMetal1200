@@ -556,6 +556,8 @@ static void command(ftp_t *f, char *line)
     } else if (same_word(line, "PASS")) {
         if (!f->tried) {
             say(f, 503, "USER first");
+        } else if (!f->password.rounds) {
+            say(f, 530, "No password set: set one on the Machine tab");
         } else if (password_right(f, arg)) {
             f->logged = 1;
             f->fails = 0;
@@ -926,7 +928,7 @@ int ftp_uploading(const ftp_t *f)
 void ftp_poll(ftp_t *f, uint32_t now_ms)
 {
     f->now = now_ms;
-    if (!f->net || !f->password.rounds)
+    if (!f->net)
         return;
     if (f->listener < 0 || f->data_listener < 0) {
         if (f->retry && now_ms - f->retry < 1000)

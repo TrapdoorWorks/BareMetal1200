@@ -29,7 +29,7 @@ typedef struct {
 } h6_access_t;
 
 /*
- * The text of api.txt. salt: for a password found in the clear; 0 is all zeros. Lines: api=on|off (on without one),
+ * The text of api.txt. salt: for a password found in the clear; 0 is all zeros. Lines: api=on|off (without one: on if there is a password),
  * ftp=on, developer=on, memory-write=on, port=, password-hash=sha256$rounds$salt$hash, password=in the clear
  */
 void h6_access_parse(h6_access_t *a, const void *text, uint32_t size, const uint8_t salt[H6_SALT]);

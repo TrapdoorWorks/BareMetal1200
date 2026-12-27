@@ -223,7 +223,7 @@ function act(promise, done) {
         return refresh().then(draw);
     }).catch(function (error) {
         say(error.message);
-        if (error.status === 403)
+        if (error.status === 403 || error.status === 401)
             return login();
         return refresh().then(draw, function () {});
     });
@@ -371,7 +371,7 @@ function reboot() {
                 say("Rebooted.");
                 draw();
             }).catch(function (error) {
-                if (error.status === 403) {
+                if (error.status === 403 || error.status === 401) {
                     say(error.message);
                     login();
                 } else if (++tries < 60) {

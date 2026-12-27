@@ -240,7 +240,7 @@ int api_settings_parse(api_settings_t *s, const void *text, uint32_t size)
     s->port = a.port;
     s->developer = a.developer;
     s->memory_write = a.developer || a.memory_write;
-    return a.api && a.password.rounds;
+    return a.api;
 }
 
 /* ---- names ---- */
@@ -829,6 +829,10 @@ static void dispatch(api_t *a, uint32_t now_ms)
     }
     if (get && (equal(path, "/") || equal(path, "/index.html"))) {
         answer(a, 200, "text/html; charset=utf-8", PAGE_EXTRA, api_page, sizeof api_page, sizeof api_page);
+        return;
+    }
+    if (!a->settings.password.rounds) {
+        reply(a, 401, "no password set: set one on the settings screen's Machine tab");
         return;
     }
     known = http_password(&a->gate, a->http.password, &a->settings.password, now_ms);

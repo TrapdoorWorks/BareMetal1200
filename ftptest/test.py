@@ -593,7 +593,9 @@ def lockout(img):
     server.stop()
     for bad in ['short', '']:
         server = Server(img, password=bad)
-        check(server.state == 'OFF', 'password %r must not turn it on' % bad)
+        f = connect(user=False)
+        refused('password %r: nobody gets in' % bad, lambda: f.login('owner', bad or 'x'), 530)
+        f.close()
         server.stop()
     server = Server(img)
 

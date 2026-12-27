@@ -758,8 +758,12 @@ static int access_write(void)
 {
     static char text[H6_ACCESS_FILE];
 
-    if (machine_write("baremetal/api.txt", text, h6_access_write(&access_now, text)))
+    if (machine_write("baremetal/api.txt", text, h6_access_write(&access_now, text))) {
+        /* the screen is to show what is on the stick, not what was wanted; the reason stays on the bottom line */
+        if (!share_open(raw_read))
+            access_load(0);
         return -1;
+    }
     h6_access_changed();
     return 0;
 }
@@ -833,8 +837,8 @@ static void machine_accept(void)
         naming = 0;
         new_salt(salt);
         access_load(0);
-        /* the first password turns the web page and API on */
-        if (!access_now.password.rounds)
+        /* the first password turns the web page and API on, if neither switch has been touched */
+        if (!access_now.password.rounds && !access_now.api && !access_now.ftp)
             access_now.api = 1;
         h6_password_set(&access_now.password, typed, salt);
         access_write();
@@ -936,10 +940,6 @@ static void access_switch(int which)
     if (!usb_h6_disk_sectors() || share_open(raw_read))
         return;
     access_load(0);
-    if (!access_now.password.rounds) {
-        ask_machine(NAME_ACCESS);
-        return;
-    }
     if (which == AT_API)
         access_now.api = !access_now.api;
     else
@@ -3555,9 +3555,9 @@ static void draw(volatile uint32_t *tv)
         {
             int here = usb_h6_disk_sectors() != 0, set = access_now.password.rounds != 0;
             text(tv, BOX_X + 24, BOX_Y + 364, 140, "Remote access", 0, here ? INK : FAINT, PANEL);
-            button(tv, BOX_X + 162, BOX_Y + 359, 128, set && access_now.api ? "Web/API: on" : "Web/API: off",
+            button(tv, BOX_X + 162, BOX_Y + 359, 128, access_now.api ? "Web/API: on" : "Web/API: off",
                    machine_cursor == AT_API, MACHINE, AT_API);
-            button(tv, BOX_X + 296, BOX_Y + 359, 90, set && access_now.ftp ? "FTP: on" : "FTP: off",
+            button(tv, BOX_X + 296, BOX_Y + 359, 90, access_now.ftp ? "FTP: on" : "FTP: off",
                    machine_cursor == AT_FTP, MACHINE, AT_FTP);
             button(tv, BOX_X + 392, BOX_Y + 359, 192, set ? "Change password" : "Set password",
                    machine_cursor == AT_ACCESS, MACHINE, AT_ACCESS);

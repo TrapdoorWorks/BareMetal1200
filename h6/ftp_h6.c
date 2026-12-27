@@ -873,7 +873,7 @@ int h6_ftp_start(write_raw_t raw, const char *t, uint32_t length)
         ftp_stop(&ftp);
     on = 0;
     h6_access_parse(&access, t, length, 0);
-    if (!access.ftp || !access.password.rounds)
+    if (!access.ftp)
         return 0;
     stick = raw;
     store = h6_store(raw, usb_h6_disk_flush, 0);

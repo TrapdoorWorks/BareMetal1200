@@ -323,10 +323,21 @@ int main(int argc, char **argv)
     machine_page();
     for (int i = 0; i < 5; i++)
         key(DOWN, 0);                           /* Web/API */
-    key(RETURN, 0);
+    key(RETURN, 0);                             /* on without a password */
+    {
+        struct file *a = find("baremetal/api.txt", 0);
+        h6_access_t got;
+        CHECK(a != 0);
+        h6_access_parse(&got, a->data, a->size, 0);
+        CHECK(got.api && !got.password.rounds && access_changes == 1);
+        key(RETURN, 0);                         /* off again */
+        h6_access_parse(&got, a->data, a->size, 0);
+        CHECK(!got.api && access_changes == 2);
+    }
+    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0);  /* Set password */
     type_text("short");
     key(RETURN, 0);
-    CHECK(!find("baremetal/api.txt", 0));
+    CHECK(access_changes == 2);
     key(DEL, 0);
     type_text("open sesame 1");
     picture("password-typing");
@@ -335,19 +346,19 @@ int main(int argc, char **argv)
         struct file *a = find("baremetal/api.txt", 0);
         static char text[H6_ACCESS_FILE + 1];
         h6_access_t got;
-        CHECK(a && a->size < H6_ACCESS_FILE && access_changes == 1);
+        CHECK(a && a->size < H6_ACCESS_FILE && access_changes == 3);
         memcpy(text, a->data, a->size);
         text[a->size] = 0;
         CHECK(strstr(text, "password-hash=sha256$") && !strstr(text, "open sesame"));
         h6_access_parse(&got, a->data, a->size, 0);
         CHECK(got.api && !got.ftp && h6_password_right(&got.password, "open sesame 1"));
         CHECK(!h6_password_right(&got.password, "open sesame 2"));
-        key(RETURN, 0);                         /* Web/API off */
+        key(UP, 0), key(UP, 0), key(RETURN, 0);  /* Web/API off */
         h6_access_parse(&got, a->data, a->size, 0);
-        CHECK(!got.api && h6_password_right(&got.password, "open sesame 1") && access_changes == 2);
+        CHECK(!got.api && h6_password_right(&got.password, "open sesame 1") && access_changes == 4);
         key(DOWN, 0), key(RETURN, 0);           /* FTP on */
         h6_access_parse(&got, a->data, a->size, 0);
-        CHECK(!got.api && got.ftp && access_changes == 3);
+        CHECK(!got.api && got.ftp && access_changes == 5);
         picture("access");
 
         /* a password written in the file from a PC is hashed at the next start */

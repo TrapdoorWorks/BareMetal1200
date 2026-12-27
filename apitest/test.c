@@ -528,6 +528,8 @@ static void test_settings(void)
     CHECK(h6_password_right(&s.password, "at least eight") && s.port == 8080 && s.memory_write && !s.developer);
     CHECK(PARSE("developer=on\npassword=abcdefgh") == 1 && s.developer && s.memory_write);
     CHECK(PARSE("password=1234567\n") == 0 && !s.password.rounds);
+    CHECK(PARSE("api=on\n") == 1 && !s.password.rounds);
+    CHECK(PARSE("api=off\npassword=12345678\n") == 0);
     CHECK(PARSE("") == 0);
     CHECK(PARSE("#password=abcdefghij") == 0);
     CHECK(PARSE("password=abcdefgh\nport=0\n") == 1 && s.port == 80);

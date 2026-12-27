@@ -144,8 +144,8 @@ void h6_access_parse(h6_access_t *a, const void *text, uint32_t size, const uint
 
     for (uint32_t i = 0; i < sizeof *a; i++)
         ((uint8_t *)a)[i] = 0;
-    a->api = 1;
     a->port = 80;
+    int said = 0;                       /* an api= line */
     if (size >= 3 && (uint8_t)p[0] == 0xef && (uint8_t)p[1] == 0xbb && (uint8_t)p[2] == 0xbf)
         at = 3;                         /* Notepad's mark */
 
@@ -192,6 +192,7 @@ void h6_access_parse(h6_access_t *a, const void *text, uint32_t size, const uint
                 a->password.rounds = 0;
         } else if (is(k, kn, "api")) {
             a->api = !is(v, vn, "off");
+            said = 1;
         } else if (is(k, kn, "ftp")) {
             a->ftp = is(v, vn, "on");
         } else if (is(k, kn, "port")) {
@@ -203,6 +204,9 @@ void h6_access_parse(h6_access_t *a, const void *text, uint32_t size, const uint
             a->memory_write = is(v, vn, "on");
         }
     }
+    /* a file with a password and no api= line means the web page and API, as it always did */
+    if (!said)
+        a->api = a->password.rounds != 0;
 }
 
 static char *put(char *out, const char *s)
