@@ -28,6 +28,7 @@ tr.on td { background: #137c86; }
 .row > label { flex: 0 0 10rem; color: #9aa0aa; }
 .row > select, .row > input { flex: 1 1 12rem; min-width: 0; }
 .row > .name { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.machine .row > button { flex: 0 0 12rem; }
 .drives .row > label { flex-basis: 3rem; }
 .drives .row > select { flex-basis: 10rem; }
 .drives .row > button, .drives .gap { flex: 0 0 7rem; }
@@ -89,6 +90,7 @@ var hardDrives = [];
 var hardTimer = 0;
 var cpSize = "256";
 var files = { roms: [], hardfiles: [], shared: [], floppies: [] };
+var settings = null;
 var chosen = "";            /* the marked configuration */
 var chosenConfig = null;    /* its settings as the stick has them */
 var edit = null;            /* the settings window: a copy, or null when it is shut */
@@ -182,7 +184,7 @@ function refresh() {
         var names = configs.map(function (c) { return c.name; });
         if (names.indexOf(chosen) < 0)
             chosen = names.indexOf(info.config) >= 0 ? info.config : names[0] || "";
-        return loadChosen();
+        return api("GET", "/v1/settings").then(function (data) { settings = data; }).then(loadChosen);
     });
 }
 
@@ -503,25 +505,6 @@ function drawDrives() {
         })));
 }
 
-/* a configuration's settings in a few lines */
-function drawSummary() {
-    if (!chosenConfig)
-        return null;
-    var rows = [["Kickstart", chosenConfig.kickstart], ["Device 0", chosenConfig.harddrive], ["Device 1", chosenConfig.harddrive1],
-                ["Shared folder", chosenConfig.shared], ["Video", chosenConfig.video === "ntsc" ? "NTSC, 60 Hz" : "PAL, 50 Hz"]];
-    var disks = [];
-    for (var d = 0; d < Number(chosenConfig.floppydrives || 2); d++)
-        disks.push(["DF" + d, diskName(chosenConfig["df" + d] || "") || "(empty)"]);
-    var line = function (row) {
-        return make("div", { className: "row" }, [make("label", { textContent: row[0] }),
-                                                  make("span", { className: "name", textContent: row[1] || "none" })]);
-    };
-    return make("div", {}, [
-        make("div", { className: "box" }, [make("b", { textContent: chosen })].concat(rows.map(line))),
-        make("div", { className: "box drives" }, [make("div", { className: "faint", textContent: "Floppy drives" })].concat(disks.map(line)))
-    ]);
-}
-
 function drawConfigs() {
     if (edit)
         return drawSettings();
@@ -589,7 +572,7 @@ function drawConfigs() {
         table,
         configs.length ? null : make("div", { className: "faint", textContent: "No configurations yet: New makes the first" }),
         actions,
-        running(chosen) ? drawDrives() : drawSummary()
+        running(chosen) ? drawDrives() : null
     ]);
 }
 
@@ -730,6 +713,78 @@ function go(name) {
     pollLog();
 }
 
+/* what restarts the Amiga or the whole A1200, each with what it does beside it */
+function drawMachine() {
+    var line = function (label, press, what) {
+        return make("div", { className: "row" }, [button(label, press), make("span", { className: "name", textContent: what })]);
+    };
+    var amiga = info.state === "stopped"
+        ? line("Power on", function () { act(api("PUT", "/v1/machine:poweron"), "Started."); }, "Starts the Amiga.")
+        : line("Reset Amiga", function () { act(api("PUT", "/v1/machine:reset"), "Reset."); },
+               "Restarts the Amiga only, like Ctrl-Amiga-Amiga. This page stays connected.");
+    var box = make("div", { className: "box machine" }, [amiga,
+        line("Restart A1200", reboot, "Restarts the whole machine, BareMetal1200 too. This page waits for it."),
+        line("Restart into Linux", function () {
+            if (window.confirm("Restart into Linux?\nThis page stops working until BareMetal1200 is started again."))
+                act(api("PUT", "/v1/machine:linux"), "Restarting into Linux.");
+        }, "The web page, API and FTP are BareMetal1200's: they are gone in Linux.")]);
+    return make("section", {}, [box, settings ? drawMachineSettings() : null]);
+}
+
+function setting(name, value) {
+    return api("PUT", "/v1/settings/" + name, value).then(function () { return "Saved."; });
+}
+
+/* the time zones the screen steps through, half an hour at a time */
+function zones() {
+    var all = [];
+    var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+    for (var m = -720; m <= 840; m += 30) {
+        var a = Math.abs(m);
+        all.push([String(m), "UTC" + (m < 0 ? "-" : "+") + pad(Math.floor(a / 60)) + ":" + pad(a % 60)]);
+    }
+    return all;
+}
+
+/* a line of a name, what it is now, and Save */
+function field(label, name, value, type, hint, then) {
+    var input = make("input", { type: type, placeholder: hint || "", maxLength: 63, autocomplete: "off" });
+    input.value = value;
+    return make("div", { className: "row" }, [make("label", { textContent: label }), input,
+        button("Save", function () {
+            var typed = input.value;
+            act(setting(name, typed).then(function (said) {
+                if (then)
+                    then(typed);
+                return said;
+            }));
+        })]);
+}
+
+function drawMachineSettings() {
+    var toggle = function (label, name, on, question) {
+        return make("div", { className: "row" }, [make("label", { textContent: label }),
+            button(on ? "on" : "off", function () {
+                if (!on || window.confirm(question))
+                    act(setting(name, on ? "off" : "on"));
+            }, false, on)]);
+    };
+    var zone = select(zones(), String(settings.timezone), function (value) { act(setting("timezone", value)); });
+    return make("div", { className: "box" }, [
+        make("div", { className: "row" }, [make("label", { textContent: "Time zone" }), zone]),
+        field("Name on the network", "hostname", settings.hostname, "text"),
+        field("Wi-Fi network", "ssid", settings.ssid, "text"),
+        field("Wi-Fi passphrase", "passphrase", "", "password", settings.passphraseSet ? "set: type to change" : "not set"),
+        toggle("Web page and API", "api", settings.api,
+               "Turn the web page and API off?\nThis page stops working. Only the A1200's screen can turn it on again."),
+        toggle("FTP", "ftp", settings.ftp, "Turn FTP off?"),
+        field("Password", "password", "", "password", "new password, 8 to 63 characters", function (typed) {
+            password = typed;
+            try { window.sessionStorage.setItem("password", typed); } catch (e) { /* kept in memory only */ }
+        })
+    ]);
+}
+
 function draw() {
     var view = document.getElementById("view");
     var state = document.getElementById("state");
@@ -737,21 +792,14 @@ function draw() {
     state.textContent = "";
     if (!info)
         return;
-    state.appendChild(document.createTextNode((info.state === "stopped" ? "stopped" : "running " + info.config) + " "));
-    if (info.state === "stopped")
-        state.appendChild(button("Power on", function () { act(api("PUT", "/v1/machine:poweron"), "Started."); }));
-    else
-        state.appendChild(button("Reset Amiga", function () { act(api("PUT", "/v1/machine:reset"), "Reset."); }));
-    state.appendChild(button("Restart A1200", reboot));
-    state.appendChild(document.createTextNode(
-        " Reset Amiga is like Ctrl-Amiga-Amiga. Restart A1200 starts the whole machine again, BareMetal1200 too."));
+    state.appendChild(document.createTextNode(info.state === "stopped" ? "stopped" : "running " + info.config));
 
-    var names = ["Configs", "Hard files", "Floppies"];
+    var names = ["Configs", "Hard files", "Floppies", "Machine"];
     if (info.capabilities.indexOf("log") >= 0)
         names.push("Log");
     view.appendChild(tabBar(names, page, go));
     view.appendChild(page === "Floppies" ? drawFloppies() : page === "Log" ? drawLog()
-                     : page === "Hard files" ? drawHardFiles() : drawConfigs());
+                     : page === "Hard files" ? drawHardFiles() : page === "Machine" ? drawMachine() : drawConfigs());
     watchHard();
 }
 

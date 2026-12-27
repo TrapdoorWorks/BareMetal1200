@@ -482,7 +482,40 @@ static int m_mem_read(void *ctx, uint32_t address, void *to, uint32_t length)
     return 0;
 }
 
+static void m_settings_get(void *ctx, api_settings_info_t *out)
+{
+    h6_settings_t s;
+
+    h6_settings_get(&s);
+    out->zone = s.zone;
+    for (int i = 0; i < 64; i++) {
+        out->host[i] = s.host[i];
+        out->ssid[i] = s.ssid[i];
+    }
+    out->passphrase_set = s.passphrase_set;
+    out->api = s.api;
+    out->ftp = s.ftp;
+    out->password_set = s.password_set;
+    out->key_set = s.key_set;
+}
+
+static int m_settings_set(void *ctx, const char *name, const char *value, char *err)
+{
+    int r = h6_settings_set(name, value, err, API_ERR_MAX);
+
+    return !r ? API_OK : r == -1 ? API_BAD : API_CONFLICT;
+}
+
+static int m_linux(void *ctx, char *err)
+{
+    h6_linux_request();
+    return API_OK;
+}
+
 static const api_machine_t machine = {
+    .settings_get = m_settings_get,
+    .settings_set = m_settings_set,
+    .linux_restart = m_linux,
     .info = m_info,
     .busy = m_busy,
     .reset = m_reset,
@@ -723,11 +756,20 @@ static void next_client(uint32_t now)
     }
 }
 
+/* no connection being answered */
+int h6_api_idle(void)
+{
+    return !api || client < 0;
+}
+
 void h6_api_poll(void)
 {
-    if (!api)
-        return;
     uint32_t now = net_time_ms();
+
+    if (!api) {
+        let_go(now);                    /* the answer that turned the API off */
+        return;
+    }
 
     if (listener < 0) {
         listen_now(now);

@@ -56,6 +56,12 @@ installed rather than updated). With an older one it starts Linux.
 The Machine tab takes an SSID and passphrase and keeps them encrypted in `baremetal/wifi.txt`. There is no Wi-Fi driver
 yet: nothing connects.
 
+## The machine's settings
+
+`GET /v1/settings` answers with the time zone, name, Wi-Fi network and the Web/API and FTP switches; a passphrase or
+password is never given out. `PUT /v1/settings/NAME` sets `timezone` (minutes from UTC), `hostname`, `ssid`,
+`passphrase`, `api`, `ftp` or `password`, with the value as the body. `PUT /v1/machine:linux` restarts into Linux.
+
 ## A key for a program on your PC
 
 A `key-hash=sha256$1$salt$hash` line in `baremetal/api.txt` lets a long random key in as well as the password, for the web

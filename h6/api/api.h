@@ -84,6 +84,13 @@ enum {
     API_LIST_SHARED                     /* likewise folders: "shared", "shared/games" */
 };
 
+/* what the settings screen's Machine tab has. The passphrase, password and key are never given out */
+typedef struct {
+    int zone;                           /* minutes east of UTC */
+    char host[64], ssid[64];
+    int passphrase_set, api, ftp, password_set, key_set;
+} api_settings_info_t;
+
 /*
  * The machine. ctx is the pointer given to api_init(). All names, paths and messages are Latin-1, 0 ended; the text of
  * a .cfg file is as on the stick (UTF-8). Every function is called from api_step() only, and must not block for longer
@@ -154,6 +161,12 @@ typedef struct {
     int (*mem_check)(void *ctx, uint32_t address, uint32_t length);
     /* copy a piece of a range that passed: 0, or -1 */
     int (*mem_read)(void *ctx, uint32_t address, void *to, uint32_t length);
+
+    void (*settings_get)(void *ctx, api_settings_info_t *out);
+    /* name: timezone, hostname, ssid, passphrase, api, ftp or password; value is printable ASCII, maybe empty */
+    int (*settings_set)(void *ctx, const char *name, const char *value, char *err);
+    /* restart the A1200 into Linux, as carefully as reboot */
+    int (*linux_restart)(void *ctx, char *err);
 } api_machine_t;
 
 /* baremetal/api.txt */

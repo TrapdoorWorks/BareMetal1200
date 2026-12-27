@@ -432,10 +432,21 @@ static void ftp_start_h6(void)
 }
 
 /* floppy_h6.c: api.txt was changed on the screen */
+static int access_due;              /* not at once: the change may have come over the API, which is still answering */
+
 void h6_access_changed(void)
 {
-    h6_api_start();
-    ftp_start_h6();
+    access_due = 1;
+}
+
+/* each turn of the machine, after the API's */
+void h6_access_poll(void)
+{
+    if (access_due && h6_api_idle()) {
+        access_due = 0;
+        h6_api_start();
+        ftp_start_h6();
+    }
 }
 
 /* for the checkpoints' looking and file system writes, which are not the Amiga's drive at work */

@@ -310,8 +310,28 @@ static int f_checkpoint(void *ctx, int unit, int action, uint32_t mb, char *err)
     return API_OK;
 }
 
+static char set_name[32], set_value[80];
+static int linux_asked;
+static void f_settings_get(void *ctx, api_settings_info_t *out)
+{
+    (void)ctx;
+    out->zone = -300;
+    strcpy(out->host, "a1200");
+    strcpy(out->ssid, "home");
+    out->passphrase_set = out->password_set = out->api = 1;
+}
+static int f_settings_set(void *ctx, const char *name, const char *value, char *err)
+{
+    (void)ctx; (void)err;
+    snprintf(set_name, sizeof set_name, "%s", name);
+    snprintf(set_value, sizeof set_value, "%s", value);
+    return API_OK;
+}
+static int f_linux(void *ctx, char *err) { (void)ctx; (void)err; linux_asked++; return API_OK; }
+
 static const api_machine_t machine = {
     .hd_info = f_hd_info, .checkpoint = f_checkpoint,
+    .settings_get = f_settings_get, .settings_set = f_settings_set, .linux_restart = f_linux,
     .info = f_info, .busy = f_busy, .reset = f_reset, .reboot = f_reboot, .power = f_power,
     .drive_count = f_drive_count, .drive_info = f_drive_info, .drive_ready = f_drive_ready, .image_open = f_image_open,
     .image_read = f_image_read, .drive_insert = f_drive_insert, .drive_eject = f_drive_eject, .list = f_list,
@@ -389,6 +409,8 @@ static const char *json_value(const char *p, int depth)
         return p + 4;
     if (!strncmp(p, "false", 5))
         return p + 5;
+    if (*p == '-' && p[1] >= '0' && p[1] <= '9')
+        p++;
     if (*p >= '0' && *p <= '9') {
         while (*p >= '0' && *p <= '9')
             p++;
@@ -652,6 +674,19 @@ static void test_calls(void)
 
     CHECK(call("PUT", "/v1/machine:reset") == 200 && fake.resets == 1);
     CHECK(call("GET", "/v1/machine:reset") == 404);
+    CHECK(call("GET", "/v1/settings") == 200 && HAS("\"timezone\":-300,\"hostname\":\"a1200\",\"ssid\":\"home\""));
+    CHECK(HAS("\"passphraseSet\":true") && HAS("\"ftp\":false") && !HAS("password\":\""));
+    send_with("PUT", "/v1/settings/passphrase", PASS, "open sesame");
+    CHECK(got.status == 200 && !strcmp(set_name, "passphrase") && !strcmp(set_value, "open sesame"));
+    send_with("PUT", "/v1/settings/hostname", PASS, "");
+    CHECK(got.status == 200 && !set_value[0]);
+    send_with("PUT", "/v1/settings/ssid", PASS, "two\nlines");
+    CHECK(got.status == 400);
+    send_with("PUT", "/v1/settings/ssid", PASS, "0123456789012345678901234567890123456789012345678901234567890123456789");
+    CHECK(got.status == 400);
+    send_with("PUT", "/v1/settings/ftp", "wrong password", "on");
+    CHECK(got.status == 403 && strcmp(set_name, "ftp"));
+    CHECK(call("PUT", "/v1/machine:linux") == 200 && linux_asked == 1);
     CHECK(call("PUT", "/v1/machine:poweroff") == 200 && fake.stopped);
     CHECK(call("GET", "/v1/info") == 200 && HAS("\"state\":\"stopped\""));
     CHECK(call("PUT", "/v1/machine:poweron") == 200 && !fake.stopped);
@@ -728,7 +763,7 @@ static void test_calls(void)
         { "PUT", "/v1/drives/df0:remove" }, { "PUT", "/v1/drives/df0:remove?discard=1" },
         { "DELETE", "/v1/configs/A1200-Fast" }, { "PUT", "/v1/configs/A1200-Fast:start" },
         { "PUT", "/v1/configs/A1200-Fast:default" }, { "PUT", "/v1/configs/A1200-Fast:default?clear=1" },
-        { "PUT", "/v1/configs/A1200-Fast:rename?to=b" },
+        { "PUT", "/v1/configs/A1200-Fast:rename?to=b" }, { "PUT", "/v1/settings/ftp" }, { "PUT", "/v1/machine:linux" },
     };
     static fake_t before;
     memcpy(&before, &fake, sizeof fake);

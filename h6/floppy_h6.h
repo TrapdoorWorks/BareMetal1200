@@ -24,6 +24,15 @@ const char *h6_menu_hostname(void);
 void h6_network_renamed(void);
 /* the API or FTP was switched, or their password changed: api.txt is saved (the start gives its own) */
 void h6_access_changed(void);
+/* the Machine page's settings for the web page; the same checks and files as the screen's own */
+typedef struct {
+    int zone;
+    char host[64], ssid[64];
+    int passphrase_set, api, ftp, password_set, key_set;
+} h6_settings_t;
+void h6_settings_get(h6_settings_t *out);
+/* 0, -1 the value will not do, -2 not possible now; why in err */
+int h6_settings_set(const char *name, const char *value, char *err, uint32_t room);
 /* at power on: a password in the clear in api.txt is replaced by its hash */
 void h6_menu_access_convert(void);
 

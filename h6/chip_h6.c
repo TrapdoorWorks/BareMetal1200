@@ -450,6 +450,7 @@ static void machine(void)
     h6_bsd_poll();
     timed(H6_PERF_NETWORK, &at);
     h6_api_poll();
+    h6_access_poll();
     timed(H6_PERF_API, &at);
     h6_clock_poll();
     h6_keys_tick();

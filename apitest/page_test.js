@@ -53,6 +53,9 @@ async function fetch(url, options) {
         return answer(403, { errors: ["wrong or missing password"] });
     if (url === "/v1/info")
         return answer(200, { config: "A1200 <b>", state: machine.state || "running", capabilities: ["info"], errors: [] });
+    if (url === "/v1/settings")
+        return answer(200, { timezone: -300, hostname: "a1200", ssid: "home", passphraseSet: true, api: true, ftp: false,
+                             passwordSet: true, keySet: false, errors: [] });
     if (url === "/v1/configs")
         return answer(200, { configs: machine.configs, errors: [] });
     if (url === "/v1/drives")
@@ -134,13 +137,34 @@ async function press(label, which = 0, root = ids.view) {
     assert(page.nextDisk("floppies/other.adf") === "");
 
     /* reboot asks first */
+    assert(ids.state.all((e) => e.tag === "button").length === 0);
+    await press("Machine");
     calls.length = 0;
     window.confirm = () => false;
-    await press("Restart A1200", 0, ids.state);
+    await press("Restart A1200");
     assert(calls.length === 0);
     window.confirm = () => true;
-    await press("Restart A1200", 0, ids.state);
+    await press("Restart A1200");
     assert(calls[0].method === "PUT" && calls[0].url === "/v1/machine:reboot");
+
+    /* the machine's settings: values go in the body, and a new password is used from then on */
+    const save = async (label, value) => {
+        const row = ids.view.all((e) => e.tag === "div" && e.children[0] && e.children[0].textContent === label)[0];
+        row.all((e) => e.tag === "input")[0].value = value;
+        calls.length = 0;
+        row.all((e) => e.tag === "button")[0].onclick();
+        await settle();
+    };
+    await save("Name on the network", "amiga");
+    assert(calls[0].url === "/v1/settings/hostname" && calls[0].body === "amiga");
+    calls.length = 0;
+    await press("off");
+    assert(calls[0].url === "/v1/settings/ftp" && calls[0].body === "on");
+    calls.length = 0;
+    await press("Restart into Linux");
+    assert(calls[0].url === "/v1/machine:linux");
+    await save("Password", "right");
+    assert(calls[0].url === "/v1/settings/password" && calls[0].body === "right");
 
     /* a list and an Eject to a drive; choosing a disk puts it in */
     await press("Floppies");

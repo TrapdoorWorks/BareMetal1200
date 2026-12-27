@@ -842,7 +842,7 @@ static void machine_accept(void)
             access_now.api = 1;
         h6_password_set(&access_now.password, typed, salt);
         access_write();
-        for (int i = 0; i < TYPED_MOST; i++)
+        for (int i = 0; i < (int)sizeof typed; i++)
             typed[i] = 0;
     } else if (what == NAME_SSID || what == NAME_PASS) {
         static uint8_t file[H6_WIFI_FILE];
@@ -884,6 +884,108 @@ static char character(uint8_t k, int shift)
     if (k >= 0x2d && k <= 0x38)
         return shift ? marks_shifted[k - 0x2d] : marks[k - 0x2d];
     return k == 0x2c ? ' ' : 0;
+}
+
+/* the zone is in force at once; this keeps it */
+static int zone_save(void)
+{
+    char line[H6_CLOCK_FILE];
+
+    return machine_write("baremetal/time.txt", line, (uint32_t)h6_clock_file(line));
+}
+
+void h6_settings_get(h6_settings_t *out)
+{
+    machine_load(1);
+    out->zone = h6_clock_zone();
+    int i = 0;
+    for (; host[i] && i < (int)sizeof out->host - 1; i++)
+        out->host[i] = host[i];
+    out->host[i] = 0;
+    for (i = 0; ssid[i] && i < (int)sizeof out->ssid - 1; i++)
+        out->ssid[i] = ssid[i];
+    out->ssid[i] = 0;
+    out->passphrase_set = passphrase[0] != 0;
+    out->api = access_now.api;
+    out->ftp = access_now.ftp;
+    out->password_set = access_now.password.rounds != 0;
+    out->key_set = access_now.password.key_rounds != 0;
+}
+
+static int settings_no(char *err, uint32_t room, const char *why, int r)
+{
+    uint32_t i = 0;
+
+    for (; why[i] && i + 1 < room; i++)
+        err[i] = why[i];
+    if (room)
+        err[i] = 0;
+    return r;
+}
+
+int h6_settings_set(const char *name, const char *value, char *err, uint32_t room)
+{
+    int n = 0, what = 0, most = 0;
+
+    while (value[n])
+        n++;
+    if (!usb_h6_disk_sectors())
+        return settings_no(err, room, "there is no stick", -2);
+    if (naming)
+        return settings_no(err, room, "something is being typed on the A1200's screen", -2);
+    machine_load(0);
+
+    if (same_text(name, "api") || same_text(name, "ftp")) {
+        if (!same_text(value, "on") && !same_text(value, "off"))
+            return settings_no(err, room, "on or off", -1);
+        if (name[0] == 'a')
+            access_now.api = value[1] == 'n';
+        else
+            access_now.ftp = value[1] == 'n';
+        return access_write() ? settings_no(err, room, machine_note, -2) : 0;
+    }
+    if (same_text(name, "timezone")) {
+        int minus = value[0] == '-', minutes = 0, i = minus;
+        for (; value[i] >= '0' && value[i] <= '9' && minutes < 10000; i++)
+            minutes = minutes * 10 + value[i] - '0';
+        if (minus)
+            minutes = -minutes;
+        if (value[i] || i == minus || minutes < -720 || minutes > 840 || minutes % 30)
+            return settings_no(err, room, "minutes from UTC, -720 to 840 in steps of 30", -1);
+        h6_clock_zone_set(minutes);
+        want_draw = 1;
+        return zone_save() ? settings_no(err, room, machine_note, -2) : 0;
+    }
+
+    if (same_text(name, "hostname"))
+        what = NAME_HOST, most = HOST_MOST;
+    else if (same_text(name, "ssid"))
+        what = NAME_SSID, most = H6_WIFI_SSID_MOST;
+    else if (same_text(name, "passphrase"))
+        what = NAME_PASS, most = H6_WIFI_PASS_MOST;
+    else if (same_text(name, "password"))
+        what = NAME_ACCESS, most = H6_WIFI_PASS_MOST;
+    else
+        return settings_no(err, room, "no such setting", -1);
+    if (n > most)
+        return settings_no(err, room, "that is too long", -1);
+
+    /* as if typed on the screen and Return pressed */
+    naming = what;
+    typed_why = 0;
+    machine_note[0] = 0;
+    for (typed_length = 0; typed_length < n; typed_length++)
+        typed[typed_length] = value[typed_length];
+    typed[n] = 0;
+    machine_accept();
+    for (int i = 0; i < n; i++)
+        typed[i] = 0;
+    typed_length = 0;
+    if (typed_why) {
+        naming = 0;
+        return settings_no(err, room, typed_why, -1);
+    }
+    return same_text(machine_note, "Saved.") ? 0 : settings_no(err, room, machine_note, -2);
 }
 
 /* a key while one of the machine's fields is being typed */
@@ -3878,14 +3980,10 @@ static int menu_poll(volatile uint32_t *tv)
         want_draw = 1;
     }
     if (want_zone) {
-        char line[H6_CLOCK_FILE];
         h6_clock_zone_set(h6_clock_zone() + 30 * want_zone);
         want_zone = 0;
         want_draw = 1;
-        if (usb_h6_disk_sectors() && !share_open(raw_read) &&
-            !h6_write_file(stick_rw, "baremetal/time.txt", line, (uint32_t)h6_clock_file(line), machine_note,
-                           sizeof machine_note))
-            usb_h6_disk_flush();
+        zone_save();
     }
     if (page == 1) {                        /* its clock moves */
         static int shown;

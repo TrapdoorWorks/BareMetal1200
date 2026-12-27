@@ -369,6 +369,20 @@ try:
     f = wait_ftp()
     check('FTP after restart', get(f, '/shared/after.bin') == small)
     f.quit()
+
+    # the machine's settings, saved by the firmware itself
+    a = api('GET', '/v1/settings')
+    check('settings read', a[0] == 200 and b'"api":true' in a[1], a)
+    a = api('PUT', '/v1/settings/hostname', b'amiga')
+    check('name saved', a[0] == 200 and b'"hostname":"amiga"' in api('GET', '/v1/settings')[1], a)
+    a = api('PUT', '/v1/settings/timezone', b'-300')
+    check('time zone saved', a[0] == 200 and b'"timezone":-300' in api('GET', '/v1/settings')[1], a)
+    check('odd time zone refused', api('PUT', '/v1/settings/timezone', b'17')[0] == 400)
+    a = api('PUT', '/v1/settings/password', b'another one 2')
+    time.sleep(1)
+    old = api('GET', '/v1/info')
+    PW = 'another one 2'
+    check('new password in force', a[0] == 200 and old[0] == 403 and api('GET', '/v1/info')[0] == 200, (a, old))
 except Exception as e:
     import traceback
     traceback.print_exc()

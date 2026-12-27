@@ -7,6 +7,9 @@
  *
  *   GET  /                            the web page (no password)
  *   GET  /v1/info
+ *   GET  /v1/settings                 what the screen's Machine tab has
+ *   PUT  /v1/settings/NAME            timezone, hostname, ssid, passphrase, api, ftp, password; the body is the value
+ *   PUT  /v1/machine:linux            restart into Linux
  *   PUT  /v1/machine:reset, :reboot, :poweroff, :poweron
  *   GET  /v1/drives                   the floppy drives, and under "hardDrives" hd0 and hd1 with their checkpoints
  *   PUT  /v1/drives/dfN:mount?image=NAME, :remove[?discard=1]
@@ -734,6 +737,13 @@ static void call_machine(api_t *a, const char *verb)
         reply(a, 501, "not in this version");
         return;
     }
+    if (a->http.method == HTTP_PUT && equal(verb, "linux")) {
+        if (!screen_busy(a)) {
+            err[0] = 0;
+            result(a, a->machine->linux_restart(a->ctx, err), err);
+        }
+        return;
+    }
     if (a->http.method != HTTP_PUT || (power < 0 && !equal(verb, "reset") && !equal(verb, "reboot"))) {
         reply(a, 404, "no such call");
         return;
@@ -748,6 +758,58 @@ static void call_machine(api_t *a, const char *verb)
     }
     err[0] = 0;
     result(a, power < 0 ? a->machine->reset(a->ctx, err) : a->machine->power(a->ctx, power, err), err);
+}
+
+static void call_settings(api_t *a)
+{
+    api_settings_info_t s;
+    json_t j = json(a);
+
+    s.zone = 0;
+    s.host[0] = s.ssid[0] = 0;
+    s.passphrase_set = s.api = s.ftp = s.password_set = s.key_set = 0;
+    a->machine->settings_get(a->ctx, &s);
+    raw(&j, "{\"timezone\":");
+    if (s.zone < 0)
+        raw(&j, "-");
+    number(&j, (uint32_t)(s.zone < 0 ? -s.zone : s.zone));
+    raw(&j, ",\"hostname\":");
+    string(&j, s.host);
+    raw(&j, ",\"ssid\":");
+    string(&j, s.ssid);
+    raw(&j, s.passphrase_set ? ",\"passphraseSet\":true" : ",\"passphraseSet\":false");
+    raw(&j, s.api ? ",\"api\":true" : ",\"api\":false");
+    raw(&j, s.ftp ? ",\"ftp\":true" : ",\"ftp\":false");
+    raw(&j, s.password_set ? ",\"passwordSet\":true" : ",\"passwordSet\":false");
+    raw(&j, s.key_set ? ",\"keySet\":true" : ",\"keySet\":false");
+    send_json(a, &j);
+}
+
+/* PUT /v1/settings/NAME, the value in the body: a password is not to be in an address */
+static void call_setting(api_t *a, const char *name)
+{
+    char value[65], err[API_ERR_MAX];
+    uint32_t n = a->http.body_length;
+
+    if (a->http.method != HTTP_PUT) {
+        reply(a, 404, "no such call");
+        return;
+    }
+    if (n >= sizeof value) {
+        reply(a, 400, "that is too long");
+        return;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        value[i] = (char)a->http.body[i];
+        if (value[i] < 32 || value[i] > 126) {
+            reply(a, 400, "only plain characters can be set from here");
+            return;
+        }
+    }
+    value[n] = 0;
+    err[0] = 0;
+    if (!screen_busy(a))
+        result(a, a->machine->settings_set(a->ctx, name, value, err), err);
 }
 
 static void call_log(api_t *a)
@@ -855,6 +917,10 @@ static void dispatch(api_t *a, uint32_t now_ms)
         call_list(a, API_LIST_SHARED, "shared");
     else if (get && equal(path, "/v1/configs"))
         call_list(a, API_LIST_CONFIGS, "configs");
+    else if (get && equal(path, "/v1/settings"))
+        call_settings(a);
+    else if ((rest = after(path, "/v1/settings/")) != 0)
+        call_setting(a, rest);
     else if ((rest = after(path, "/v1/configs/")) != 0)
         call_config(a, rest);
     else if ((rest = after(path, "/v1/drives/")) != 0)
