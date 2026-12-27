@@ -7,12 +7,40 @@
  */
 
 #define main sharetest_main
+#define raw image_raw          /* reads here are given what waits in queue_h6.c, as the stick driver does */
 #include "../sharetest/test.c"
 #undef main
 
 #include "dosdir_h6.h"
 #include "../h6/dosdir_rom.h"
 #include "teststore.h"
+#include "queue_h6.h"
+#undef raw
+
+static int raw(uint32_t lba, uint32_t count, void *data)
+{
+    int r = image_raw(lba, count, data);
+    if (!r)
+        h6_queue_over(lba, count, data);
+    return r;
+}
+
+static uint32_t queued_writes, most_writes;
+static int failing;                     /* the stick takes no more */
+
+static int queued_write(uint32_t lba, uint32_t count, void *data)
+{
+    if (failing)
+        return -1;
+    queued_writes++;
+    memcpy(image + (size_t)lba * 512, data, (size_t)count * 512);
+    return 0;
+}
+
+static int queued_flush(void)
+{
+    return 0;
+}
 
 #define RAM_TOP     0xa00000u
 #define BOARD       0x00ea0000u
@@ -71,7 +99,10 @@ static uint32_t send(uint32_t type, uint32_t a1, uint32_t a2, uint32_t a3)
     freed = 0;
     for (;;) {
         poke(RQ + 4, spare);
+        uint32_t before = queued_writes;
         h6_dosdir_write(REG, RQ, 4);
+        if (queued_writes - before > most_writes)
+            most_writes = queued_writes - before;
         uint32_t flags = peek(RQ + 16);
         pieces++;
         if (flags & 1)
@@ -321,6 +352,14 @@ static int rw(uint32_t lba, uint32_t count, void *data, int write)
         return raw(lba, count, data);
     if ((uint64_t)lba + count > SECTORS)
         return -1;
+    if (h6_queue_held()) {
+        if (!h6_queue_add(lba, count, data))
+            return 0;
+        CHECK(!h6_queue_drain());
+        if (!h6_queue_add(lba, count, data))
+            return 0;
+    }
+    CHECK(!h6_queue_drain());
     memcpy(image + (size_t)lba * 512, data, (size_t)count * 512);
     return 0;
 }
@@ -373,6 +412,14 @@ static void writing(void)
     h6_dosdir_poll(1100);
     CHECK(flushes == 1);
     h6_dosdir_poll(5000);
+    /* writes are done one for each time the handler asks, and a stick that fails one is the packet's error */
+    uint32_t done = queued_writes;
+    CHECK(send(22, 0, bstr_at("Queued"), 0) && pieces > 2 && queued_writes > done && most_writes == 1);
+    CHECK(!h6_queue_pending());
+    failing = 1;
+    CHECK(send(22, 0, bstr_at("Lost"), 0) == 0 && res2 == 213);
+    failing = 0;
+    CHECK(!h6_queue_pending());
     CHECK(flushes == 1);
     send(15, made_lock, 0, 0);
     /* and in the middle of a long copy, every five seconds */
@@ -395,7 +442,7 @@ static void writing(void)
     CHECK(!wr_open(1005, "new file.txt") && res2 == 202);      /* exclusive */
     CHECK(!send(16, 0, bstr_at("new file.txt"), 0) && res2 == 202);
     fill(70000, 9);
-    CHECK(send('W', f, BUFFER, 70000) == 70000 && pieces == (70000 + CHUNK - 1) / CHUNK);
+    CHECK(send('W', f, BUFFER, 70000) == 70000 && pieces >= (70000 + CHUNK - 1) / CHUNK);
     CHECK(send(1008, f, 100, (uint32_t)-1) == 70000);
     CHECK(send('W', f, BUFFER + 100, 50) == 50);
     CHECK(send('W', f, RAM_TOP - 4, 50) == 0xffffffffu && res2);
@@ -707,6 +754,7 @@ static void random_packets(int exfat, int rounds, int writable)
 
 int main(int argc, char **argv)
 {
+    h6_queue_init(queued_write, queued_flush);
     int rounds = argc > 1 ? atoi(argv[1]) : 200000;
 
     image = calloc(SECTORS, 512);

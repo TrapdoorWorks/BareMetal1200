@@ -24,6 +24,10 @@ int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write);
 
 /* have the stick store what it still holds in itself. 0, or -1 when it would not (many have nothing to store) */
 int usb_h6_disk_flush(void);
+/* how many writes have been asked for, done or waiting */
+uint32_t usb_h6_writes(void);
+/* call often */
+void usb_h6_queue_idle(void);
 
 /* handle what has arrived; returns at once */
 void usb_h6_poll(void);

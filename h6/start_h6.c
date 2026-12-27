@@ -10,7 +10,6 @@
 /* What Emu68 has to map for the Allwinner H6 (THE A1200). Modelled on src/pine64/start_pbpro.c. */
 
 #include <stdint.h>
-#include "perf_h6.h"
 #include "chip_h6.h"
 #include "clock_h6.h"
 #include "net_host.h"
@@ -860,11 +859,6 @@ uint32_t h6_speed_rate(void)
 }
 
 /* the settings that are not files */
-static uint32_t stick_writes(void)
-{
-    return h6_perf_runs(H6_PERF_STICK_WRITE);
-}
-
 static int store_raw(uint32_t lba, uint32_t count, void *data, int write)
 {
     return usb_h6_disk(lba, count, data, write);
@@ -1046,7 +1040,7 @@ int h6_rom_install(const void *image, uint32_t size)
     setup_devices();
     if (usb_h6_disk_sectors()) {
         h6_dosdir_store(h6_store(store_raw, usb_h6_disk_flush, 0));
-        h6_store_writes(stick_writes);
+        h6_store_writes(usb_h6_writes);
         h6_dosdir_init(h6_setup_raw);
     }
     h6_bsd_reset();                 /* and whether there is a network */

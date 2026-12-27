@@ -18,6 +18,7 @@
 
 #include "dosdir_h6.h"
 #include "dosdir_rom.h"
+#include "queue_h6.h"
 
 #ifdef THEA_H6
 #include "support.h"
@@ -125,6 +126,9 @@ typedef struct {
     char name[LABEL_MOST + 1];
     int present_, started_;
     uint32_t pending_, pending_done_;         /* a read in pieces: its packet, and how far it is */
+    uint32_t queued_;                         /* this packet's answer has writes waiting in queue_h6.c */
+    int queued_more_;                         /* and more to do after them */
+    uint32_t losses_;                         /* h6_queue_losses() before them */
     uint32_t port_, volume_;
     uint32_t request;                       /* where its handler's request block is */
     int boot_priority;                      /* -128: not booted from */
@@ -1583,8 +1587,44 @@ static void request_at(uint32_t address)
         if (volumes[i].request == address)
             found = &volumes[i];
     V = found ? found : &volumes[0];
+    if (V->queued_ && V->queued_ != packet)
+        V->queued_ = 0;                        /* the handler has moved on: the Amiga was reset, or scribbles */
     last_kind = get32(p + 8);
-    answer(request, packet, p);
+    /*
+     * The writes an answer makes are queued, and done one for each time the handler asks again: the Amiga runs in
+     * between. It hears the answer when the last is done
+     */
+    if (V->queued_ == packet) {
+        (void)h6_queue_step();
+    } else {
+        V->losses_ = h6_queue_losses();
+        h6_queue_hold(1);
+        answer(request, packet, p);
+        h6_queue_hold(0);
+        V->queued_more_ = (get32(request + RQ_FLAGS) & MORE) != 0;
+        if (!h6_queue_pending() && V->losses_ == h6_queue_losses())
+            return;
+        V->queued_ = packet;
+        put32(request + RQ_FLAGS, get32(request + RQ_FLAGS) | MORE);
+        return;
+    }
+    if (V->losses_ != h6_queue_losses()) {      /* the stick did not take them: what it has now is not known */
+        uint32_t action = get32(p + 8);
+        put32(p + 12, action == ACTION_READ || action == ACTION_WRITE ? DOSTRUE : 0);
+        put32(p + 16, NOT_VALIDATED);
+        pending = 0;
+        V->queued_ = 0;
+        if (store)
+            h6_store_changed();
+        return;
+    }
+    if (h6_queue_pending()) {
+        put32(request + RQ_FLAGS, MORE);
+        return;
+    }
+    V->queued_ = 0;
+    if (V->queued_more_)
+        put32(request + RQ_FLAGS, MORE);
 }
 
 int h6_dosdir_kind(uint32_t *kind)
@@ -1724,6 +1764,9 @@ int h6_dosdir_init(share_raw_t raw)
 void h6_dosdir_reset(void)
 {
     (void)commit();
+    (void)h6_queue_drain();
+    for (int i = 0; i < VOLUMES; i++)
+        volumes[i].queued_ = 0;
     base = 0;
     look();
 }

@@ -18,6 +18,7 @@
 
 #include "kept_h6.h"
 #include "perf_h6.h"
+#include "queue_h6.h"
 #include "support.h"
 #include "usb_h6.h"
 #include "ecm_h6.h"
@@ -901,10 +902,15 @@ static void stick_ready(void)
     kprintf("[USB] stick ready, %d MB\n", (int)(stick.sectors / 2048));
 }
 
+static int write_now(uint32_t lba, uint32_t count, void *data);
+static int flush_now(void);
+
 static void stick_start(struct device *d, int in_address, int in_packet, int out_address, int out_packet)
 {
     int in = 2 * (in_address & 15) + 1, out = 2 * (out_address & 15);
 
+    h6_queue_discard();                         /* what waited was for the stick before */
+    h6_queue_init(write_now, flush_now);
     stick.wrapper = alloc(128, 128);
     stick.buffer = alloc(BULK_MOST, BULK_MOST);
     if (!stick.wrapper || !stick.buffer || !ring_new(&stick.in_ring) || !ring_new(&stick.out_ring))
@@ -941,7 +947,7 @@ uint32_t usb_h6_disk_sectors(void)
     return stick.slot ? stick.sectors : 0;
 }
 
-int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write)
+static int transfer(uint32_t lba, uint32_t count, void *data, int write)
 {
     uint8_t *p = data;
     int short_read = !write && count <= H6_KEPT_MOST;
@@ -978,7 +984,7 @@ int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write)
     return 0;
 }
 
-int usb_h6_disk_flush(void)
+static int flush_now(void)
 {
     static const uint8_t cdb[10] = { 0x35 };        /* SYNCHRONIZE CACHE, all of it */
 
@@ -989,6 +995,69 @@ int usb_h6_disk_flush(void)
     int failed = scsi(cdb, 10, 0, 0);
     h6_perf_add(H6_PERF_STICK_FLUSH, ticks() - at);
     return failed ? -1 : 0;
+}
+
+static int write_now(uint32_t lba, uint32_t count, void *data)
+{
+    return transfer(lba, count, data, 1);
+}
+
+static uint32_t write_calls;
+
+uint32_t usb_h6_writes(void)
+{
+    return write_calls;
+}
+
+int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write)
+{
+    if (!write) {
+        int r = transfer(lba, count, data, 0);
+        if (!r && h6_queue_pending())
+            h6_queue_over(lba, count, data);
+        return r;
+    }
+    write_calls++;
+    if (h6_queue_held() && stick.slot && !stick.missing) {
+        if (!h6_queue_add(lba, count, data))
+            return 0;
+        /* no room: all that waits goes now */
+        if (h6_queue_drain())
+            return -1;
+        if (!h6_queue_add(lba, count, data))
+            return 0;
+    }
+    if (h6_queue_drain())           /* what waits was made first, and goes first */
+        return -1;
+    return transfer(lba, count, data, 1);
+}
+
+int usb_h6_disk_flush(void)
+{
+    if (h6_queue_held() && !h6_queue_add_flush())
+        return 0;
+    if (h6_queue_drain())
+        return -1;
+    return flush_now();
+}
+
+/* nobody has come for the queued writes for a second (the Amiga has stopped): do them */
+void usb_h6_queue_idle(void)
+{
+    static uint32_t moves;
+    static uint64_t since;
+
+    if (!h6_queue_pending() || moves != h6_queue_moves() || !since) {
+        moves = h6_queue_moves();
+        since = h6_queue_pending() ? ticks() : 0;
+    } else {
+        uint64_t hz;
+        asm volatile("mrs %0, CNTFRQ_EL0" : "=r"(hz));
+        if (ticks() - since <= hz)
+            return;
+        (void)h6_queue_drain();
+        since = 0;
+    }
 }
 
 /* ---- the Ethernet adapter: what ecm_h6.c needs of the controller --------------------------------------------------- */
