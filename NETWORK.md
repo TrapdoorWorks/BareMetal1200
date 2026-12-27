@@ -55,3 +55,10 @@ installed rather than updated). With an older one it starts Linux.
 
 The Machine tab takes an SSID and passphrase and keeps them encrypted in `baremetal/wifi.txt`. There is no Wi-Fi driver
 yet: nothing connects.
+
+## A key for a program on your PC
+
+A `key-hash=sha256$1$salt$hash` line in `baremetal/api.txt` lets a long random key in as well as the password, for the web
+page, the API and FTP: a script can upload a new build without knowing your password. `salt` is 16 bytes in hex and
+`hash` is SHA-256 of the salt's bytes followed by the key. The drive holds only the hash. Delete the line to revoke it.
+

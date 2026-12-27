@@ -15,7 +15,7 @@
  * Call api_step() each turn also with no connection: a reboot is done from there, once its answer is away.
  *
  * api_step() makes at most one slow call into the machine: a folder listing, a save, a 32 KB piece of a disk image.
- * A second client can be told API_BUSY_ANSWER and closed.
+ * Other clients wait their turn; one too many is told API_BUSY_ANSWER and closed.
  */
 #ifndef API_H
 #define API_H

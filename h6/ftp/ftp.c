@@ -556,7 +556,7 @@ static void command(ftp_t *f, char *line)
     } else if (same_word(line, "PASS")) {
         if (!f->tried) {
             say(f, 503, "USER first");
-        } else if (!f->password.rounds) {
+        } else if (!f->password.rounds && !f->password.key_rounds) {
             say(f, 530, "No password set: set one on the Machine tab");
         } else if (password_right(f, arg)) {
             f->logged = 1;

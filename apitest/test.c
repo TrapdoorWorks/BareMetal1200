@@ -530,6 +530,18 @@ static void test_settings(void)
     CHECK(PARSE("password=1234567\n") == 0 && !s.password.rounds);
     CHECK(PARSE("api=on\n") == 1 && !s.password.rounds);
     CHECK(PARSE("api=off\npassword=12345678\n") == 0);
+    /* a deploy key works with or without a password, and is kept when the file is written again */
+    {
+        static const char keyed[] = "api=on\nkey-hash=sha256$1$000102030405060708090a0b0c0d0e0f$867ae3a2952d99b544e7afdeb718ee5a3ff9cfd07f0325dd8af29eab5d762d5c\n";
+        h6_access_t k, again;
+        char out[H6_ACCESS_FILE];
+        h6_access_parse(&k, keyed, sizeof keyed - 1, 0);
+        CHECK(k.password.key_rounds == 1 && !k.password.rounds);
+        CHECK(h6_password_right(&k.password, "0123456789abcdef0123456789abcdef0123456789abcdef") && !h6_password_right(&k.password, "wrong one"));
+        CHECK(!h6_password_set(&k.password, "open sesame 1", 0));
+        h6_access_parse(&again, out, h6_access_write(&k, out), 0);
+        CHECK(h6_password_right(&again.password, "0123456789abcdef0123456789abcdef0123456789abcdef") && h6_password_right(&again.password, "open sesame 1"));
+    }
     CHECK(PARSE("") == 0);
     CHECK(PARSE("#password=abcdefghij") == 0);
     CHECK(PARSE("password=abcdefgh\nport=0\n") == 1 && s.port == 80);

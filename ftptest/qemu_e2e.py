@@ -277,6 +277,13 @@ try:
     got = {}
 
     def during():
+        # connections that say nothing, as a browser opens ahead of need, are not to hold up a request
+        idle = [socket.create_connection(('127.0.0.1', HTTPP)) for _ in range(3)]
+        time.sleep(.5)
+        status = api('GET', '/v1/info', tries=1)
+        check('answered past idle connections', status is not None and status[0] == 200, status)
+        for c in idle:
+            c.close()
         got['info'] = api('GET', '/v1/info')
         got['cfg'] = api('PUT', '/v1/configs/Other', b'kickstart=roms/kick.rom\n')
         got['mount'] = api('PUT', '/v1/drives/df0:mount?image=Beta.adf')

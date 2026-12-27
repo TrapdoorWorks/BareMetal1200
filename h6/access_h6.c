@@ -67,7 +67,14 @@ int h6_password_right(h6_password_t *p, const char *given)
     uint8_t quick[32], slow[32];
     uint32_t n = length_of(given);
 
-    if (!p->rounds || n > H6_PASSWORD_MOST)
+    if (n > H6_PASSWORD_MOST)
+        return 0;
+    if (p->key_rounds) {
+        work(p->key_salt, p->key_rounds, given, n, slow);
+        if (same32(slow, p->key_hash))
+            return 1;
+    }
+    if (!p->rounds)
         return 0;
     once(0, p->salt, given, n, quick);
     if (p->have_seen && same32(quick, p->seen))
@@ -190,6 +197,16 @@ void h6_access_parse(h6_access_t *a, const void *text, uint32_t size, const uint
         } else if (is(k, kn, "password-hash")) {
             if (hashed(&a->password, v, vn))
                 a->password.rounds = 0;
+        } else if (is(k, kn, "key-hash")) {
+            h6_password_t key;
+            a->password.key_rounds = 0;
+            if (!hashed(&key, v, vn)) {
+                for (int i = 0; i < H6_SALT; i++)
+                    a->password.key_salt[i] = key.salt[i];
+                for (int i = 0; i < 32; i++)
+                    a->password.key_hash[i] = key.hash[i];
+                a->password.key_rounds = key.rounds;
+            }
         } else if (is(k, kn, "api")) {
             a->api = !is(v, vn, "off");
             said = 1;
@@ -258,6 +275,14 @@ uint32_t h6_access_write(const h6_access_t *a, char *out)
         p = put_hex(p, a->password.salt, H6_SALT);
         *p++ = '$';
         p = put_hex(p, a->password.hash, 32);
+        *p++ = '\n';
+    }
+    if (a->password.key_rounds) {
+        p = put_number(put(p, "key-hash=sha256$"), a->password.key_rounds);
+        *p++ = '$';
+        p = put_hex(p, a->password.key_salt, H6_SALT);
+        *p++ = '$';
+        p = put_hex(p, a->password.key_hash, 32);
         *p++ = '\n';
     }
     return (uint32_t)(p - out);

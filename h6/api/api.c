@@ -831,7 +831,7 @@ static void dispatch(api_t *a, uint32_t now_ms)
         answer(a, 200, "text/html; charset=utf-8", PAGE_EXTRA, api_page, sizeof api_page, sizeof api_page);
         return;
     }
-    if (!a->settings.password.rounds) {
+    if (!a->settings.password.rounds && !a->settings.password.key_rounds) {
         reply(a, 401, "no password set: set one on the settings screen's Machine tab");
         return;
     }

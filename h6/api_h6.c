@@ -40,6 +40,8 @@ extern void *calloc(size_t n, size_t size);
 #define LEAVING     2                   /* connections answered and waiting for the other end to close */
 #define LEAVE_MS    2000u
 #define RETRY_MS    1000u               /* to listen again */
+#define WAITING     6                   /* connections that have not had their turn */
+#define WAIT_MS     20000u              /* one that has said nothing by then is closed */
 #define CONFIGS     256
 
 static api_t *api;
@@ -49,7 +51,7 @@ static uint32_t tried;
 static struct {
     int s;                              /* a socket + 1, so that 0 is none */
     uint32_t since;
-} leaving[LEAVING];
+} leaving[LEAVING], waiting[WAITING];  /* waiting: in the order they came */
 
 /* ---- text ---- */
 
@@ -523,6 +525,11 @@ void h6_api_start(void)
     if (api) {
         if (client >= 0)
             drop_client();
+        for (int i = 0; i < WAITING; i++) {
+            if (waiting[i].s)
+                ns_close(waiting[i].s - 1);
+            waiting[i].s = 0;
+        }
         if (listener >= 0)
             ns_close(listener);
         listener = -1;
@@ -664,6 +671,58 @@ static void send_out(uint32_t now)
     }
 }
 
+static void stop_waiting(int i)
+{
+    for (; i < WAITING - 1; i++)
+        waiting[i] = waiting[i + 1];
+    waiting[WAITING - 1].s = 0;
+}
+
+/* a new connection waits; with no place left, the one that has waited longest is told to go */
+static void wait_turn(int s, uint32_t now)
+{
+    if (waiting[WAITING - 1].s) {
+        int oldest = waiting[0].s - 1;
+        stop_waiting(0);
+        ns_send(oldest, API_BUSY_ANSWER, sizeof API_BUSY_ANSWER - 1);
+        leave(oldest, now);
+    }
+    for (int i = 0; i < WAITING; i++) {
+        if (!waiting[i].s) {
+            waiting[i].s = s + 1;
+            waiting[i].since = now;
+            return;
+        }
+    }
+}
+
+/*
+ * The turn goes to the first that has sent something. A browser opens connections ahead of need: one with nothing to
+ * say must not hold up the one with a request
+ */
+static void next_client(uint32_t now)
+{
+    static uint8_t in[1460];
+
+    for (int i = 0; i < WAITING && waiting[i].s;) {
+        int s = waiting[i].s - 1;
+        int n = ns_recv(s, in, sizeof in, 0);
+        if (n > 0) {
+            stop_waiting(i);
+            client = s;
+            api_open(api, now);
+            api_receive(api, in, (uint32_t)n);
+            return;
+        }
+        if (n == -NS_EWOULDBLOCK && now - waiting[i].since < WAIT_MS) {
+            i++;
+            continue;
+        }
+        ns_close(s);
+        stop_waiting(i);
+    }
+}
+
 void h6_api_poll(void)
 {
     if (!api)
@@ -687,13 +746,8 @@ void h6_api_poll(void)
     if (listener < 0)
         return;
     int other = accept_one();
-    if (other < 0)
-        return;
-    if (client < 0) {
-        client = other;
-        api_open(api, now);
-    } else {
-        ns_send(other, API_BUSY_ANSWER, sizeof API_BUSY_ANSWER - 1);
-        leave(other, now);
-    }
+    if (other >= 0)
+        wait_turn(other, now);
+    if (client < 0)
+        next_client(now);
 }
