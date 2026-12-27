@@ -674,7 +674,9 @@ function drawFiles() {
         return hardDrives.filter(function (d) { return d.image === "harddrives/" + name; })
             .map(function (d) { return d.name; }).join(" ");
     };
-    var names = files.hardfiles.map(function (path) { return path.slice(path.indexOf("/") + 1); });
+    /* folders, which can be drives too, are not files to manage here */
+    var names = files.hardfiles.filter(function (path) { return /\.(vhd|hdf)$/i.test(path); })
+        .map(function (path) { return path.slice(path.indexOf("/") + 1); });
     var list = fileList("hardfiles", names, used);
     var file = marked.hardfiles;
     /* the running Amiga's own are left alone, and those in folders are not managed from here */

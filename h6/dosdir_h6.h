@@ -11,6 +11,8 @@
 #include "share_h6.h"
 #include "store_h6.h"
 
+#define H6_DOSDIR_VOLUMES 3     /* Shared: (SH0:), and Device 0 and 1 where they are folders (DH0:, DH1:) */
+
 extern const uint8_t h6_dosdir_nibbles[0x30];   /* what the board says at autoconfig */
 
 /*
@@ -20,6 +22,11 @@ extern const uint8_t h6_dosdir_nibbles[0x30];   /* what the board says at autoco
 int h6_dosdir_init(share_raw_t raw);
 /* another folder than baremetal/shared (a path from the stick's root, "" for none), from the next init or reset */
 void h6_dosdir_folder(const char *path);
+/*
+ * The folder that is Device 0 or 1 (a path from the stick's root, "" for none), from the next init or reset. The volume
+ * is named after it, and is booted from if it has s/startup-sequence
+ */
+void h6_dosdir_drive(int device, const char *path);
 /*
  * What writes the stick (kept, not copied; 0: none, and the volume is read-only, as at the start). Call before the
  * Amiga runs, or with whatever h6_dosdir_write() needs held

@@ -27,7 +27,9 @@
 #endif
 
 #define FOLDER          "baremetal/shared"
-#define VOLUME          "Shared"
+#define SHARED_NAME     "Shared"
+#define VOLUMES         H6_DOSDIR_VOLUMES       /* Shared:, then the folders that are Device 0 and 1 */
+#define LABEL_MOST      30      /* of a volume's name */
 
 #define DIAG_AT         0x0100          /* the diagnostic area in the board: er_InitDiagVec below */
 #define REG_REQUEST     0x4000          /* as in dosdir.s */
@@ -59,7 +61,8 @@
 #define PATH_MOST       512             /* below the folder */
 #define OBJECTS         384             /* locks and open files at once; the first stands for lock 0, the root */
 #define KEPT            8               /* files that h6_dosdir_keep() holds */
-#define REG_BOOT        0x4004          /* a byte, read: the boot priority, -128 for none (as in dosdir.s) */
+#define REG_BOOT        0x4004          /* a byte a volume, read: the boot priority, -128 for none (as in dosdir.s) */
+#define REG_HERE        0x4008          /* a byte a volume, read: 1 if it is there */
 
 /* packets */
 enum {
@@ -103,6 +106,7 @@ enum { FREE, LOCK, OPEN };
 
 typedef struct {
     uint8_t kind, listing, exclusive, written;
+    uint8_t metas;                  /* listing: the folder has side files */
     uint16_t generation;
     uint32_t seen;                  /* the volume's epoch the entry was read in */
     uint32_t lock;                  /* a lock: the Amiga address of its FileLock */
@@ -113,17 +117,36 @@ typedef struct {
     uint32_t dir_index;             /* the folder's entry it has got to */
 } object_t;
 
-static object_t object[OBJECTS];
+/* what is the volume's own: each has its handler, and V is the one whose packet is being answered */
+typedef struct {
+    object_t object_[OBJECTS];
+    share_entry_t folder_;
+    char folder_path_[PATH_MOST];
+    char name[LABEL_MOST + 1];
+    int present_, started_;
+    uint32_t pending_, pending_done_;         /* a read in pieces: its packet, and how far it is */
+    uint32_t port_, volume_;
+    uint32_t request;                       /* where its handler's request block is */
+    int boot_priority;                      /* -128: not booted from */
+} volume_t;
+
+static volume_t volumes[VOLUMES] = { { .folder_path_ = FOLDER, .name = SHARED_NAME, .boot_priority = -128 } };
+static volume_t *V = &volumes[0];
+
+#define object          (V->object_)
+#define folder          (V->folder_)
+#define folder_path     (V->folder_path_)
+#define present         (V->present_)
+#define started         (V->started_)
+#define pending         (V->pending_)
+#define pending_done    (V->pending_done_)
+#define port            (V->port_)
+#define volume          (V->volume_)
+
 static share_raw_t stick;
-static share_entry_t folder;
-static char folder_path[PATH_MOST] = FOLDER;
-static int present, started;
 static uint32_t base;
-static uint32_t pending, pending_done;      /* a read in pieces: its packet, and how far it is */
-static uint32_t port, volume;
 static uint32_t epoch;                      /* goes up with every change to the stick */
 static const h6_store_t *store;
-static int boot_priority = -128;
 static char kept[KEPT][PATH_MOST];
 static int keeping, keep_all;
 
@@ -210,9 +233,33 @@ static void put_bstr(uint8_t *to, const char *s)
 
 /* ---- the folder ------------------------------------------------------------------------------------------------ */
 
+/*
+ * The stick keeps only read-only and archive of what AmigaDOS keeps for a file. The other flags and the comment are in a
+ * small file beside it, NAME.uaem, as FS-UAE writes them; there is none where the stick's own attributes say it all. The
+ * Amiga does not see those files
+ */
+static uint32_t fold(uint8_t c);
+
+#define META            ".uaem"
+#define META_MOST       128
+#define COMMENT_MOST    79
+#define COMMENT_TOO_BIG 220
+
+static int is_meta(const char *name)
+{
+    uint32_t n = length_of(name);
+    if (n <= sizeof META - 1)
+        return 0;
+    name += n - (sizeof META - 1);
+    for (int i = 0; META[i]; i++)
+        if (fold((uint8_t)name[i]) != fold((uint8_t)META[i]))
+            return 0;
+    return 1;
+}
+
 static int shown(const share_entry_t *e)
 {
-    return !e->hidden && length_of(e->name) <= NAME_MOST && e->size <= 0x7fffffff;
+    return !e->hidden && !is_meta(e->name) && length_of(e->name) <= NAME_MOST && e->size <= 0x7fffffff;
 }
 
 static uint32_t fold(uint8_t c)
@@ -421,9 +468,56 @@ static uint32_t make_lock(uint8_t *request, const char *path, const share_entry_
 
 /* ---- what the packets ask -------------------------------------------------------------------------------------- */
 
-/* fill a FileInfoBlock: 0, or an error */
-static uint32_t examine(uint32_t b, const share_entry_t *e, int root, uint32_t key)
+/* the path of path's side file: 1, or 0 where there can be none */
+static int meta_path(char *out /* PATH_MOST */, const char *path)
 {
+    uint32_t n = length_of(path);
+    if (!n || n + sizeof META > PATH_MOST)
+        return 0;
+    copy(out, path, n);
+    copy(out + n, META, sizeof META);
+    return 1;
+}
+
+typedef struct {
+    uint32_t protect;
+    char comment[COMMENT_MOST + 1];
+} meta_t;
+
+static const char flag_letters[] = "hsparwed";          /* bit 7 to bit 0; of rwed a set bit says "not allowed" */
+
+/* what path's side file says: 1, or 0 if there is none to read */
+static int meta_read(const char *path, meta_t *m)
+{
+    static uint8_t text[META_MOST] __attribute__((aligned(64)));
+    char side[PATH_MOST];
+    share_entry_t e;
+
+    if (!meta_path(side, path) || share_lookup(&folder, side, &e) != 1 || e.directory || e.size < 8)
+        return 0;
+    uint32_t n = e.size < META_MOST ? (uint32_t)e.size : META_MOST;
+    if (share_read(&e, 0, text, n) != (int32_t)n)
+        return 0;
+    m->protect = 0;
+    for (int i = 0; i < 8; i++) {
+        int on = text[i] == (uint8_t)flag_letters[i];
+        if (on != (i >= 4))
+            m->protect |= 0x80u >> i;
+    }
+    /* after the flags, a date and a time, each with a space before it */
+    uint32_t at = 8, spaces = 0, k = 0;
+    while (at < n && spaces < 3 && text[at] != '\n')
+        spaces += text[at++] == ' ';
+    while (spaces == 3 && at < n && text[at] != '\n' && text[at] != '\r' && k < COMMENT_MOST)
+        m->comment[k++] = (char)text[at++];
+    m->comment[k] = 0;
+    return 1;
+}
+
+/* fill a FileInfoBlock: 0, or an error */
+static uint32_t examine(uint32_t b, const share_entry_t *e, int root, uint32_t key, const char *path)
+{
+    /* path: its place below the folder where it may have a side file, else 0 */
     uint8_t *f = guest(baddr(b), FIB_SIZE);
     if (!f)
         return OBJECT_WRONG_TYPE;
@@ -433,7 +527,7 @@ static uint32_t examine(uint32_t b, const share_entry_t *e, int root, uint32_t k
     zero(f, FIB_SIZE);
     put32(f + 0, key);                      /* fib_DiskKey */
     put32(f + 4, type);                     /* fib_DirEntryType */
-    put_bstr(f + 8, root ? VOLUME : e->name);
+    put_bstr(f + 8, root ? V->name : e->name);
     put32(f + 120, type);                   /* fib_EntryType */
     put32(f + 124, size);
     put32(f + 128, (size + 511) / 512);     /* fib_NumBlocks */
@@ -443,6 +537,11 @@ static uint32_t examine(uint32_t b, const share_entry_t *e, int root, uint32_t k
         protect |= 0x05;                    /* FIBF_WRITE | FIBF_DELETE, set for "not allowed" */
     if (!e->directory && !(e->attr & H6_ATTR_ARCHIVE))
         protect |= 0x10;                    /* FIBF_ARCHIVE */
+    meta_t m;
+    if (path && !root && meta_read(path, &m)) {
+        protect = m.protect;
+        put_bstr(f + 144, m.comment);       /* fib_Comment */
+    }
     put32(f + 116, protect);
     put32(f + 132, e->days);
     put32(f + 136, e->mins);
@@ -466,6 +565,11 @@ static uint32_t examine_next(object_t *o, const share_entry_t *dir, uint32_t b)
         o->listing = 0;
         if (share_dir_open(dir, &o->dir))
             return NOT_VALIDATED;
+        o->metas = 0;
+        while (!o->metas && share_dir_next(&o->dir, &e) == 1)
+            o->metas = is_meta(e.name);
+        if (share_dir_open(dir, &o->dir))
+            return NOT_VALIDATED;
         o->listing = 1;
     }
     do
@@ -476,7 +580,16 @@ static uint32_t examine_next(object_t *o, const share_entry_t *dir, uint32_t b)
         return r ? NOT_VALIDATED : NO_MORE_ENTRIES;
     }
     o->dir_index = o->dir.seen;
-    return examine(b, &e, 0, o->dir.seen);
+    char child[PATH_MOST];
+    uint32_t n = length_of(o->path), m = length_of(e.name);
+    int here = o->metas && n + m + 2 <= PATH_MOST;
+    if (here) {
+        copy(child, o->path, n);
+        if (n)
+            child[n++] = '/';
+        copy(child + n, e.name, m + 1);
+    }
+    return examine(b, &e, 0, o->dir.seen, here ? child : 0);
 }
 
 static uint32_t disk_info(uint32_t b)
@@ -524,24 +637,37 @@ static uint32_t startup(uint8_t *request, uint32_t node_b)
     put32(entry + 8, port);                 /* dol_Task */
     put32(entry + 32, ID_DOS_DISK);         /* dol_DiskType */
     put32(entry + 40, (volume + 44) >> 2);  /* dol_Name */
-    put_bstr(entry + 44, VOLUME);
+    put_bstr(entry + 44, V->name);
     put32(node + 8, port);                  /* dn_Task: packets for SH0: come to the handler */
     started = 1;
-    say("[H6] the stick's %s is the volume " VOLUME ":\n", folder_path);
+    say("[H6] the stick's %s is the volume %s:\n", folder_path, V->name);
     return 0;
 }
 
 /* ---- changes --------------------------------------------------------------------------------------------------- */
 
 /* the stick has been written: whatever was read from it is out of date */
-static void changed(void)
+static void look_again(void)
 {
-    epoch++;
     present = stick && !share_open(stick) && share_lookup(0, folder_path, &folder) == 1 && folder.directory;
     if (!present)
         zero(&folder, sizeof folder);           /* every look in it now fails */
     copy(&object[0].entry, &folder, sizeof folder);
     object[0].seen = epoch;
+}
+
+/* every volume: the change may be in any of their folders */
+static void changed(void)
+{
+    volume_t *was = V;
+
+    epoch++;
+    for (int i = 0; i < VOLUMES; i++) {
+        V = &volumes[i];
+        if (folder_path[0])
+            look_again();
+    }
+    V = was;
 }
 
 /* the path from the stick's root */
@@ -579,7 +705,7 @@ static uint32_t may(const char *path)
 static int good_name(const char *name)
 {
     uint32_t n = length_of(name);
-    if (!n || n > NAME_MOST || name[n - 1] == '.' || name[n - 1] == ' ')
+    if (!n || n > NAME_MOST || name[n - 1] == '.' || name[n - 1] == ' ' || is_meta(name))
         return 0;
     for (const char *p = name; *p; p++) {
         uint8_t c = (uint8_t)*p;
@@ -705,6 +831,81 @@ void h6_dosdir_poll(uint32_t now_ms)
         (void)commit();
 }
 
+static int meta_there(const char *side)
+{
+    share_entry_t e;
+    return share_lookup(&folder, side, &e) == 1 && !e.directory;
+}
+
+static void meta_remove(const char *path)
+{
+    char side[PATH_MOST];
+    if (meta_path(side, path) && meta_there(side))
+        (void)change(DO_REMOVE, side, 0);
+}
+
+static char *digits(char *to, uint32_t value, int n)
+{
+    for (int i = n - 1; i >= 0; i--, value /= 10)
+        to[i] = (char)('0' + value % 10);
+    return to + n;
+}
+
+/* keep m for path, dated as path is; nothing where the stick's attributes say it all: 0, or an error */
+static uint32_t meta_write(const char *path, const meta_t *m)
+{
+    static uint8_t text[META_MOST] __attribute__((aligned(64)));
+    char side[PATH_MOST], full[2 * PATH_MOST];
+    share_entry_t e;
+
+    /* h s p set, or r or e taken away: the rest the stick has */
+    if (!(m->protect & 0xea) && !m->comment[0]) {
+        meta_remove(path);
+        return 0;
+    }
+    if (!meta_path(side, path))
+        return INVALID_COMPONENT_NAME;
+    uint32_t error = find(path, &e);
+    if (error)
+        return error;
+
+    char *t = (char *)text;
+    for (int i = 0; i < 8; i++)
+        *t++ = !!(m->protect & (0x80u >> i)) != (i >= 4) ? flag_letters[i] : '-';
+    *t++ = ' ';
+    /* the stick's days count from 1978-01-01 */
+    uint32_t days = e.days, year = 1978, month = 0;
+    static const uint8_t length[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    while (days >= (!(year % 4) && year != 2100 ? 366u : 365u))
+        days -= !(year++ % 4) && year != 2101 ? 366 : 365;
+    while (days >= (uint32_t)(length[month] + (month == 1 && !(year % 4) && year != 2100)))
+        days -= length[month] + (month == 1 && !(year % 4) && year != 2100), month++;
+    t = digits(t, year, 4), *t++ = '-', t = digits(t, month + 1, 2), *t++ = '-', t = digits(t, days + 1, 2), *t++ = ' ';
+    t = digits(t, e.mins / 60, 2), *t++ = ':', t = digits(t, e.mins % 60, 2), *t++ = ':';
+    t = digits(t, e.ticks / 50, 2), *t++ = '.', t = digits(t, e.ticks % 50 * 2, 2), *t++ = ' ';
+    for (const char *c = m->comment; *c; c++)
+        *t++ = *c;
+    *t++ = '\n';
+    uint32_t n = (uint32_t)(t - (char *)text);
+
+    error = meta_there(side) ? change(DO_RESIZE, side, 0) : change(DO_CREATE, side, 0);
+    if (error)
+        return error;
+    full_path(full, side);
+    error = (uint32_t)store->write(full, 0, text, n);
+    changed();
+    return error;
+}
+
+/* path's flags and comment, from its side file or else from the stick's attributes */
+static void meta_now(const char *path, const share_entry_t *e, meta_t *m)
+{
+    if (meta_read(path, m))
+        return;
+    m->comment[0] = 0;
+    m->protect = (e->attr & H6_ATTR_READ_ONLY ? 0x05u : 0) | (!e->directory && !(e->attr & H6_ATTR_ARCHIVE) ? 0x10u : 0);
+}
+
 static uint32_t open_file(uint32_t type, uint32_t handle_b, uint32_t lock_b, uint32_t name_b)
 {
     uint8_t *handle = guest(baddr(handle_b), HANDLE_SIZE);
@@ -737,6 +938,8 @@ static uint32_t open_file(uint32_t type, uint32_t handle_b, uint32_t lock_b, uin
             error = change(DO_CREATE, path, 0);
         else if (!error && e.size)
             error = change(DO_RESIZE, path, 0);
+        if (!error && type == ACTION_FINDOUTPUT)
+            meta_remove(path);
         if (!error && !(error = find(path, &o->entry))) {
             o->seen = epoch;
             o->written = 1;
@@ -767,7 +970,10 @@ static uint32_t delete_object(uint32_t lock_b, uint32_t name_b)
         return error;
     if (e.attr & H6_ATTR_READ_ONLY)
         return DELETE_PROTECTED;
-    return flushed(change(DO_REMOVE, path, 0));
+    error = change(DO_REMOVE, path, 0);
+    if (!error)
+        meta_remove(path);
+    return flushed(error);
 }
 
 static uint32_t create_dir(uint8_t *request, uint32_t lock_b, uint32_t name_b, uint32_t *res1)
@@ -846,6 +1052,18 @@ static uint32_t rename_object(uint32_t lock_b, uint32_t name_b, uint32_t to_lock
     full_path(full_to, to);
     error = (uint32_t)store->rename(full, full_to);
     changed();
+    char side[PATH_MOST], side_to[PATH_MOST];
+    if (!error && meta_path(side, from) && meta_path(side_to, to)) {
+        int moves = meta_there(side);
+        if (!same_name(from, to))
+            meta_remove(to);                /* one left over from another file of that name */
+        if (moves) {
+            full_path(full, side);
+            full_path(full_to, side_to);
+            (void)store->rename(full, full_to);
+            changed();
+        }
+    }
     if (!error)
         for (int i = 1; i < OBJECTS; i++) {
             object_t *o = &object[i];
@@ -906,28 +1124,42 @@ static uint32_t set_object(uint32_t type, uint32_t lock_b, uint32_t name_b, uint
         return OBJECT_NOT_FOUND;
     if ((error = may(path)))
         return error;
+    meta_t m;
+    if (!path[0])
+        return type == ACTION_SET_COMMENT ? 0 : OBJECT_IN_USE;
     if (type == ACTION_SET_COMMENT) {
         if (!bstr(value, comment))
             return OBJECT_WRONG_TYPE;
-        return comment[0] ? ACTION_NOT_KNOWN : 0;       /* the stick has nowhere to keep one */
+        uint32_t n = length_of(comment);
+        if (n > COMMENT_MOST)
+            return COMMENT_TOO_BIG;
+        meta_now(path, &e, &m);
+        copy(m.comment, comment, n + 1);
+        return flushed(meta_write(path, &m));
     }
-    if (!path[0])
-        return OBJECT_IN_USE;
     if (type == ACTION_SET_DATE) {
         const uint8_t *d = guest(value, 12);
         if (!d)
             return OBJECT_WRONG_TYPE;
-        return flushed(change(DO_DATE, path, stick_date(get32(d), get32(d + 4), get32(d + 8))));
+        error = change(DO_DATE, path, stick_date(get32(d), get32(d + 4), get32(d + 8)));
+        if (!error && meta_read(path, &m))
+            error = meta_write(path, &m);
+        return flushed(error);
     }
     /*
-     * Only "read-only" (no w and no d, always both) and the archive bit can be kept. So: taking either w or d away sets
-     * it, and giving either back clears it, or "protect file d add" would leave the file as it was
+     * The stick has "read-only" (no w and no d, always both) and the archive bit: taking either w or d away sets it,
+     * and giving either back clears it, or "protect file d add" would leave the file as it was. The side file has all
      */
+    meta_now(path, &e, &m);
     uint32_t denied = value & 0x05;
     uint32_t attr = ((e.attr & H6_ATTR_READ_ONLY) ? denied == 0x05 : denied != 0) ? H6_ATTR_READ_ONLY : 0;
     if (!(value & 0x10))
         attr |= H6_ATTR_ARCHIVE;
-    return flushed(change(DO_ATTR, path, attr));
+    m.protect = (value & 0xfa) | (attr & H6_ATTR_READ_ONLY ? 0x05u : 0);
+    error = change(DO_ATTR, path, attr);
+    if (!error)
+        error = meta_write(path, &m);
+    return flushed(error);
 }
 
 /* one piece of a write. MORE in the request if there is another to come */
@@ -1162,7 +1394,7 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         if (!o)
             error = INVALID_LOCK;
         else if (!(error = refresh(o)))
-            error = examine(arg[1], &o->entry, !o->path[0], 0);
+            error = examine(arg[1], &o->entry, !o->path[0], 0, o->path);
         break;
 
     case ACTION_EXAMINE_FH:
@@ -1170,7 +1402,7 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         if (!o)
             error = INVALID_LOCK;
         else if (!(error = refresh(o)))
-            error = examine(arg[1], &o->entry, 0, 0);
+            error = examine(arg[1], &o->entry, 0, 0, o->path);
         break;
 
     case ACTION_EXAMINE_NEXT:
@@ -1319,19 +1551,31 @@ static void request_at(uint32_t address)
     put32(request + RQ_FREE, 0);
     uint32_t packet = get32(request + RQ_PACKET);
     uint8_t *p = guest(packet, PACKET_SIZE);
-    if (p)
-        answer(request, packet, p);
+    if (!p)
+        return;
+    /* whose it is: a handler says in its first packet (dn_Startup), and after that its request block does */
+    volume_t *found = 0;
+    uint32_t unit = get32(p + 24);
+    if (get32(p + 8) == ACTION_STARTUP && unit < VOLUMES && volumes[unit].present_ && !volumes[unit].started_) {
+        found = &volumes[unit];
+        found->request = address;
+    }
+    for (int i = VOLUMES - 1; i >= 0 && !found; i--)
+        if (volumes[i].request == address)
+            found = &volumes[i];
+    V = found ? found : &volumes[0];
+    answer(request, packet, p);
 }
 
 /* ---- the board ------------------------------------------------------------------------------------------------- */
 
-static void look(void)
+static void look_at_volume(void)
 {
     for (int i = 0; i < OBJECTS; i++)
         release(&object[i]);
     started = 0;
     pending = port = volume = 0;
-    epoch++;
+    V->request = 0;
     present = stick && folder_path[0] && !share_open(stick) && share_lookup(0, folder_path, &folder) == 1 &&
               folder.directory;
 
@@ -1343,13 +1587,48 @@ static void look(void)
     }
 }
 
-void h6_dosdir_folder(const char *path)
+static void look(void)
+{
+    epoch++;
+    for (int i = VOLUMES - 1; i >= 0; i--) {
+        V = &volumes[i];
+        look_at_volume();
+        /* a folder that is a drive is booted from if it has what booting needs, device 0 before device 1 */
+        share_entry_t e;
+        if (i)
+            V->boot_priority = present && share_lookup(&folder, "s/startup-sequence", &e) == 1 && !e.directory
+                                   ? 1 - i : -128;
+    }
+}
+
+static void set_folder(volume_t *v, const char *path)
 {
     uint32_t n = length_of(path);
     if (n >= PATH_MOST)
         n = 0;
-    copy(folder_path, path, n);
-    folder_path[n] = 0;
+    copy(v->folder_path_, path, n);
+    v->folder_path_[n] = 0;
+}
+
+void h6_dosdir_folder(const char *path)
+{
+    set_folder(&volumes[0], path);
+}
+
+void h6_dosdir_drive(int device, const char *path)
+{
+    if (device < 0 || device >= VOLUMES - 1)
+        return;
+    volume_t *v = &volumes[1 + device];
+    set_folder(v, path);
+
+    /* the volume is called as the folder is */
+    uint32_t n = length_of(v->folder_path_), at = n;
+    while (at && v->folder_path_[at - 1] != '/')
+        at--;
+    uint32_t m = n - at < LABEL_MOST ? n - at : LABEL_MOST;
+    copy(v->name, v->folder_path_ + at, m);
+    v->name[m] = 0;
 }
 
 void h6_dosdir_store(const h6_store_t *s)
@@ -1360,7 +1639,7 @@ void h6_dosdir_store(const h6_store_t *s)
 
 void h6_dosdir_boot(int bootable, int priority)
 {
-    boot_priority = !bootable ? -128 : priority < -127 ? -127 : priority > 127 ? 127 : priority;
+    volumes[0].boot_priority = !bootable ? -128 : priority < -127 ? -127 : priority > 127 ? 127 : priority;
 }
 
 int h6_dosdir_keep(const char *path)
@@ -1383,15 +1662,20 @@ int h6_dosdir_keep(const char *path)
 int h6_dosdir_busy(const char *path)
 {
     char full[2 * PATH_MOST];
+    volume_t *was = V;
+    int busy = 0;
 
-    for (int i = 1; i < OBJECTS; i++) {
-        if (object[i].kind == FREE)
-            continue;
-        full_path(full, object[i].path);
-        if (holds(path, full))
-            return 1;
+    for (int k = 0; k < VOLUMES && !busy; k++) {
+        V = &volumes[k];
+        for (int i = 1; i < OBJECTS && !busy; i++) {
+            if (object[i].kind == FREE)
+                continue;
+            full_path(full, object[i].path);
+            busy = holds(path, full);
+        }
     }
-    return 0;
+    V = was;
+    return busy;
 }
 
 void h6_dosdir_changed(void)
@@ -1405,7 +1689,7 @@ int h6_dosdir_init(share_raw_t raw)
     stick = raw;
     base = 0;
     look();
-    return present;
+    return h6_dosdir_present();
 }
 
 void h6_dosdir_reset(void)
@@ -1417,7 +1701,10 @@ void h6_dosdir_reset(void)
 
 int h6_dosdir_present(void)
 {
-    return present;
+    for (int i = 0; i < VOLUMES; i++)
+        if (volumes[i].present_)
+            return 1;
+    return 0;
 }
 
 void h6_dosdir_placed(uint32_t address)
@@ -1437,7 +1724,12 @@ uint64_t h6_dosdir_read(uint64_t far, int size)
 
     for (int i = 0; i < size && i < 8; i++) {
         uint32_t reg = (uint32_t)(far + i) - base, at = reg - DIAG_AT;
-        v = v << 8 | (reg == REG_BOOT ? (uint8_t)boot_priority : at < sizeof dosdir_rom ? dosdir_rom[at] : 0);
+        uint8_t byte = at < sizeof dosdir_rom ? dosdir_rom[at] : 0;
+        if (reg - REG_BOOT < VOLUMES)
+            byte = (uint8_t)volumes[reg - REG_BOOT].boot_priority;
+        else if (reg - REG_HERE < VOLUMES)
+            byte = (uint8_t)volumes[reg - REG_HERE].present_;
+        v = v << 8 | byte;
     }
     return v;
 }

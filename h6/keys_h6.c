@@ -43,6 +43,13 @@ static unsigned head, tail;
 static uint8_t last[8];
 static uint64_t sent;       /* when the last code went, in counter ticks */
 static int waiting, caps;
+/*
+ * Ctrl-Amiga-Amiga resets a moment after the three are let go, not as they go down: the Amiga is faster than a real one,
+ * and there must be time to get both mouse buttons down for the early startup screen
+ */
+#define RESET_PAUSE_MS  1500u
+static int reset_held, reset_wanted;
+static uint64_t reset_let_go;
 
 static void push(uint8_t code)
 {
@@ -104,13 +111,14 @@ static void amiga_keys(const uint8_t report[8])
 void usb_h6_keyboard(const uint8_t report[8])
 {
     static const uint8_t none[8];
-    static int held;
 
-    /* Ctrl and both Amiga keys */
+    /* Ctrl and both Amiga keys: h6_keys_tick() does the reset */
     int reset = (report[0] & 0x11) && (report[0] & 0x08) && (report[0] & 0x80);
-    if (reset && !held)
-        h6_reset_request();
-    held = reset;
+    if (reset)
+        reset_wanted = 1;
+    else if (reset_held)
+        __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(reset_let_go));
+    reset_held = reset;
 
     /* while the disk list is up the Amiga sees no keys */
     amiga_keys(h6_menu_keyboard(report) ? none : report);
@@ -129,6 +137,11 @@ void h6_keys_tick(void)
     uint64_t now, hz;
     __asm__ volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(now));
     __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(hz));
+
+    if (reset_wanted && !reset_held && now - reset_let_go >= hz / 1000 * RESET_PAUSE_MS) {
+        reset_wanted = 0;
+        h6_reset_request();
+    }
 
     if (waiting && !cia_key_taken() && now - sent < hz / 7)
         return;

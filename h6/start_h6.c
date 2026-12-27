@@ -802,8 +802,11 @@ static void drives_apply(void)
         uint32_t sectors = 0;
         if (!path[0])
             continue;
-        if (h6_config_file(path, &file) == 1)
+        if (h6_config_file(path, &file) == 1) {
+            if (file.directory)
+                continue;               /* a folder: the directory drive's (setup_devices) */
             sectors = h6_cp_attach(unit, path, &file);
+        }
         if (sectors) {
             h6_ide_attach_disk(unit, sectors, drive_rw);
             attached_as(unit, path);
@@ -883,6 +886,24 @@ static void keep_file(const char *path)
     h6_dosdir_keep(full);
 }
 
+/* a configuration's path, below baremetal/ and in UTF-8, as the stick has it (Latin-1), from the stick's root */
+static void stick_path(char *full /* H6_CONFIG_PATH_MAX + 16 */, const char *path)
+{
+    int n = 0;
+
+    for (const char *p = "baremetal/"; *p; p++)
+        full[n++] = *p;
+    for (const uint8_t *p = (const uint8_t *)path; *p; p++) {
+        if (*p < 0x80)
+            full[n++] = (char)*p;
+        else {
+            full[n++] = (char)((p[0] & 3) << 6 | (p[1] & 0x3f));
+            p++;
+        }
+    }
+    full[n] = 0;
+}
+
 static void setup_devices(void)
 {
     const h6_config_t *config = h6_setup();
@@ -911,12 +932,28 @@ static void setup_devices(void)
     }
     h6_dosdir_folder(folder);
     h6_dosdir_boot(folder[0] && config->sharedboot != -128, config->sharedboot);
+    /* Device 0 and 1 where they are folders: DH0: and DH1: */
+    for (int unit = 0; unit < H6_IDE_DRIVES; unit++) {
+        static char drive[H6_CONFIG_PATH_MAX + 16];
+        const char *path = unit ? config->harddrive1 : config->harddrive;
+        share_entry_t file;
+        drive[0] = 0;
+        if (h6_setup_active() && path[0] && !share_open(h6_setup_raw) && h6_config_file(path, &file) == 1 &&
+            file.directory)
+            stick_path(drive, path);
+        h6_dosdir_drive(unit, drive);
+    }
     /* the images the Amiga has as drives are not to be changed through the folder */
     h6_dosdir_keep(0);
     if (h6_setup_active()) {
         static char side[H6_CONFIG_PATH_MAX + 2];
-        keep_file(config->harddrive);
-        keep_file(config->harddrive1);
+        /* (a folder that is a drive is the Amiga's to change) */
+        share_entry_t file;
+        for (int unit = 0; unit < H6_IDE_DRIVES; unit++) {
+            const char *path = unit ? config->harddrive1 : config->harddrive;
+            if (!share_open(h6_setup_raw) && !(h6_config_file(path, &file) == 1 && file.directory))
+                keep_file(path);
+        }
         if (h6_cp_side_path(config->harddrive, side, sizeof side))
             keep_file(side);
         if (h6_cp_side_path(config->harddrive1, side, sizeof side))

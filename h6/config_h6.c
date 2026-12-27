@@ -535,6 +535,9 @@ static int check_drive(const char *key, const char *path, char *err, uint32_t er
     static uint8_t block[64 * SECTOR];
     share_entry_t file;
 
+    /* a folder is a drive too: the Amiga gets it as files (dosdir_h6.c) */
+    if (h6_config_file(path, &file) == 1 && file.directory)
+        return 0;
     if (want_file(key, path, &file, err, errlen))
         return -1;
     if (file.size < 2 * SECTOR || file.size >= 0xffffffffu || file.size % SECTOR)

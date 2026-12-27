@@ -1,6 +1,7 @@
 ; SPDX-License-Identifier: GPL-2.0-only
 ;
-; The diagnostic area of the directory drive's board (h6/dosdir_h6.c): the DOS device SH0: and its handler. Kickstart
+; The diagnostic area of the directory drive's board (h6/dosdir_h6.c): the DOS devices SH0: (the shared folder), DH0:
+; and DH1: (drives that are folders), and their one handler. Kickstart
 ; copies the area to memory while it sets the boards up and calls the DiagPoint there, which makes the device node and
 ; adds it as a boot node that has its handler started and can be booted from if the board says so. So all of this runs from a copy,
 ; wherever that lands: everything is relative to the PC.
@@ -9,7 +10,9 @@
 ; the board; the host answers the packet, and says with flags what the handler has to do about memory.
 
 REG_REQUEST     equ     $4000
-REG_BOOT        equ     $4004           ; a byte: the boot priority, -128 for none
+REG_BOOT        equ     $4004           ; a byte a volume: the boot priority, -128 for none
+REG_HERE        equ     $4008           ; a byte a volume: 1 if it is there
+VOLUMES         equ     3
 
 ; the request block, as in h6/dosdir_h6.c
 RQ_PACKET       equ     0
@@ -58,28 +61,40 @@ diag:
 diagpoint:
         movem.l d2-d7/a2-a6,-(sp)
         cmp.w   #36,lib_Version(a5)     ; AddBootNode is new in Kickstart 2.0
-        blo.s   .no
+        blo     .no
         lea     board(pc),a1
         move.l  a0,(a1)
-        move.b  REG_BOOT(a0),d2         ; d2: the boot priority
+        move.l  a0,a2                   ; a2: the board
+        moveq   #0,d3                   ; d3: the volume
+        moveq   #0,d4                   ; d4: how many boot nodes were added
+.volume:
+        lea     REG_HERE(a2),a0
+        tst.b   (a0,d3.w)
+        beq     .next
+        lea     REG_BOOT(a2),a0
+        move.b  (a0,d3.w),d2            ; d2: the boot priority
         ext.w   d2
         ext.l   d2
         lea     bootpri(pc),a1
         move.l  d2,(a1)
         lea     parameters(pc),a0
-        lea     devicename(pc),a1
+        move.w  d3,d0
+        lsl.w   #2,d0
+        lea     devicenames(pc),a1
+        adda.w  d0,a1                   ; four bytes a name
         move.l  a1,(a0)
         lea     execname(pc),a1
         move.l  a1,4(a0)
+        move.l  d3,8(a0)                ; the unit
         move.l  a5,a6
         jsr     MakeDosNode(a6)
         tst.l   d0
-        beq.s   .no
+        beq.s   .next
         move.l  d0,a0                   ; the DeviceNode
         move.l  #8192,20(a0)            ; dn_StackSize
         moveq   #5,d1
         move.l  d1,24(a0)               ; dn_Priority
-        clr.l   28(a0)                  ; dn_Startup: there is no disk below this
+        move.l  d3,28(a0)               ; dn_Startup: the volume, which the handler's first packet brings
         lea     segment(pc),a1
         move.l  a1,d1
         lsr.l   #2,d1
@@ -91,6 +106,13 @@ diagpoint:
         move.l  a3,a1
         jsr     AddBootNode(a6)
         tst.l   d0
+        beq.s   .next
+        addq.w  #1,d4
+.next:
+        addq.w  #1,d3
+        cmp.w   #VOLUMES,d3
+        blo     .volume
+        tst.w   d4
         beq.s   .no
         moveq   #1,d0
         bra.s   .out
@@ -237,8 +259,8 @@ segend:
 
 name:
         dc.b    "BareMetal1200 directory drive",0
-devicename:
-        dc.b    "SH0",0
+devicenames:
+        dc.b    "SH0",0,"DH0",0,"DH1",0
 execname:
         dc.b    "share.device",0
 dosname:

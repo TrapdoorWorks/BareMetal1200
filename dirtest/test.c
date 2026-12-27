@@ -468,6 +468,36 @@ static void writing(void)
     l = locate(0, "new file.txt");
     CHECK(send(23, l, FIB >> 2, 0) && peek(FIB + 116) == 0x10 && send(15, l, 0, 0));
 
+    /* the other flags and a comment: kept beside the file, where the Amiga does not see it */
+    {
+        static const char words[] = "my comment";
+        int before_listing = count_listing(0);
+        ram[NAME + 0x400] = sizeof words - 1;
+        memcpy(ram + NAME + 0x401, words, sizeof words - 1);
+        f = wr_open(1006, "kept");
+        CHECK(f && send(1007, f, 0, 0));
+        CHECK(set_on(21, "kept", 0x40));                       /* s */
+        CHECK(set_on(28, "kept", (NAME + 0x400) >> 2));
+        CHECK(!locate(0, "kept.uaem") && res2 == 205);
+        CHECK(count_listing(0) == before_listing + 1);
+        l = locate(0, "kept");
+        CHECK(send(23, l, FIB >> 2, 0) && peek(FIB + 116) == 0x40 && ram[FIB + 144] == sizeof words - 1 &&
+              !memcmp(ram + FIB + 145, words, sizeof words - 1));
+        CHECK(send(15, l, 0, 0));
+        CHECK(rename_to("kept", "moved"));
+        l = locate(0, "moved");
+        CHECK(send(23, l, FIB >> 2, 0) && peek(FIB + 116) == 0x40 && ram[FIB + 144] == sizeof words - 1);
+        CHECK(send(15, l, 0, 0));
+        /* a file made anew over it has neither */
+        f = wr_open(1006, "moved");
+        CHECK(f && send(1007, f, 0, 0));
+        l = locate(0, "moved");
+        CHECK(send(23, l, FIB >> 2, 0) && !peek(FIB + 116) && !ram[FIB + 144] && send(15, l, 0, 0));
+        CHECK(set_on(21, "moved", 0x20));
+        CHECK(send(16, 0, bstr_at("moved"), 0) && count_listing(0) == before_listing);
+        CHECK(!wr_open(1006, "a.uaem") && res2 == 210);
+    }
+
     /* date */
     poke(BUFFER, 46 * 365 + 11 + 60);
     poke(BUFFER + 4, 13 * 60 + 45);

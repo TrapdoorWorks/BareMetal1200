@@ -2570,6 +2570,25 @@ static void offer_folders(choices_t *to, const share_entry_t *folder, const char
     }
 }
 
+/* the folders directly in harddrives/ that are not there to hold images: each can be a drive */
+static void offer_drives(choices_t *to, const share_entry_t *folder)
+{
+    share_entry_t entry, inside;
+    share_dir_t at, in;
+
+    if (share_dir_open(folder, &at))
+        return;
+    while (to->count < CHOICES && share_dir_next(&at, &entry) == 1) {
+        if (!entry.directory || entry.hidden || entry.name[0] == '.' || share_dir_open(&entry, &in))
+            continue;
+        int images = 0;
+        while (!images && share_dir_next(&in, &inside) == 1)
+            images = !inside.directory && (ends(inside.name, ".vhd") || ends(inside.name, ".hdf"));
+        if (!images)
+            utf8_path(to->path[to->count++], "harddrives/", entry.name);
+    }
+}
+
 static void scan_choices(void)
 {
     share_entry_t folder;
@@ -2579,8 +2598,10 @@ static void scan_choices(void)
         return;
     offer(&roms, "roms/", 1);
     offer(&roms, "", 1);
-    if (share_lookup(0, "baremetal/harddrives", &folder) == 1 && folder.directory)
+    if (share_lookup(0, "baremetal/harddrives", &folder) == 1 && folder.directory) {
         offer_tree(&drives, &folder, "harddrives/", 0, 3);
+        offer_drives(&drives, &folder);
+    }
     offer(&drives, "", 0);
     if (share_lookup(0, "baremetal/floppies", &folder) == 1 && folder.directory)
         offer_tree(&floppies, &folder, "floppies/", 1, 3);

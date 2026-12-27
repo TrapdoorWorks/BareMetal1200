@@ -36,6 +36,13 @@ user name, the password from `api.txt`. Windows' own `ftp.exe` does not work (it
 
     curl -H "X-Password: your-password" http://a1200.local/v1/screen -o screen.bmp
 
+## A folder as a drive
+
+A configuration's Device 0 or Device 1 can be a folder directly in `baremetal/harddrives` (one with no `.vhd` or `.hdf`
+in it). The Amiga sees it as `DH0:` or `DH1:`, named after the folder, and boots from it if it has `S/Startup-Sequence`.
+The protection flags and comments the stick cannot hold are kept in `NAME.uaem` files beside the files, as FS-UAE writes
+them. A folder has no checkpoints.
+
 ## Hard drive checkpoints (VHD only)
 
 With the Amiga off, the settings screen's Hard files tab, the web page or the API can take a checkpoint of a drive,
