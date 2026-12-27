@@ -900,9 +900,6 @@ static void setup_devices(void)
             keep_file(side);
         if (h6_cp_side_path(config->harddrive1, side, sizeof side))
             keep_file(side);
-        /* a shared folder with another drive's checkpoint in it: the Amiga is to change nothing there */
-        if (folder[0] && usb_h6_disk_sectors() && h6_cp_protected(config->shared))
-            h6_dosdir_keep_all();
     }
 }
 
