@@ -2098,7 +2098,15 @@ static void one_vhd(int ex, uint32_t per, uint32_t size, int piece)
     uint8_t *now = file_bytes(vhd, &m);
     CHECK(now && m == size + 512 && !memcmp(now, was, size) && !memcmp(now + size, "conectix", 8));
     fsck();
-    CHECK(h6_make_vhd(raw, vhd, "twice.vhd", err, sizeof err) == -1 && strstr(err, "VHD already"));
+    /* as a power cut before the rename leaves it: converting again only gives it the name */
+    CHECK(!h6_rename_file(raw, vhd, "drive.hdf", err, sizeof err));
+    CHECK(!h6_make_vhd(raw, hdf, "drive.vhd", err, sizeof err));
+    uint32_t k = 0;
+    uint8_t *again = file_bytes(vhd, &k);
+    CHECK(again && k == m && !memcmp(again, now, m));
+    free(again);
+    check(&after);
+    expect_clean(&after);
     free(was);
     free(now);
 }
@@ -2125,7 +2133,7 @@ static void vhd_cut(int ex, uint32_t per, int piece)
     written = 0;
     limit = ~0u;
     CHECK(!h6_make_vhd(raw, hdf, "drive.vhd", err, sizeof err));
-    uint32_t total = written;
+    uint32_t total = written, refusals = 0;
     for (uint32_t at = 0; at < total; at++) {
         memcpy(disk, start, bytes);
         written = 0;
@@ -2134,11 +2142,29 @@ static void vhd_cut(int ex, uint32_t per, int piece)
         limit = ~0u;
         uint32_t m = 0;
         uint8_t *now = file_bytes(hdf, &m);
-        if (!now)
+        if (now) {
+            /* converting again finishes it, unless the cut left marks for a PC to put right */
+            err[0] = 0;
+            int r = h6_make_vhd(raw, hdf, "drive.vhd", err, sizeof err);
+            if (r && m == size + 512) {
+                printf("  [%s] cut at %u, piece %d, footer there: %s\n", label, at, piece, err);
+                CHECK(!r);
+            }
+            if (r) {
+                refusals++;
+                CHECK(strstr(err, "PC"));
+            } else {
+                free(now);
+                now = file_bytes(vhd, &m);
+                CHECK(m == size + 512);
+            }
+        } else {
             now = file_bytes(vhd, &m);
+        }
         CHECK(now && (m == size || m == size + 512) && !memcmp(now, was, size));
         free(now);
     }
+    printf("  [%s] piece %d: %u cuts, %u of them need a PC before converting\n", label, piece, total, refusals);
     free(start);
     free(was);
 }
@@ -2160,6 +2186,12 @@ static void vhds(int ex)
     CHECK(save("even.hdf", 1024) == 0 && save("even.vhd", 10) == 0);
     CHECK(h6_make_vhd(raw, "even.hdf", "even.vhd", err, sizeof err) == -1 && strstr(err, "taken"));
     CHECK(h6_make_vhd(raw, "none.hdf", "none.vhd", err, sizeof err) == -1 && strstr(err, "no such file"));
+    /* a footer that is not of what is before it: left alone */
+    CHECK(save("odd2.hdf", 1024) == 0);
+    fill(1024, 1);
+    memcpy(content + 512, "conectix", 8);
+    CHECK(!h6_write_file(raw, "odd2.hdf", content, 1024, err, sizeof err));
+    CHECK(h6_make_vhd(raw, "odd2.hdf", "odd2.vhd", err, sizeof err) == -1 && strstr(err, "VHD already"));
     printf("  VHDs done\n");
 }
 

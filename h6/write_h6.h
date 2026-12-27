@@ -38,8 +38,8 @@ int h6_rename_file(write_raw_t raw, const char *path, const char *new_name, char
 /*
  * Make a fixed VHD of the file at path, which holds the drive's sectors and nothing else (an .hdf): the 512 byte footer
  * goes on its end and it gets new_name. Nothing of what it holds is moved or changed. Refused if it is not whole sectors,
- * has a footer already, is read-only, or the name is taken. A power cut leaves the file as it was, or with its footer
- * and the old name, with at worst lost clusters
+ * is read-only, has a footer of some other shape, or the name is taken. A file that already ends in the right footer is
+ * only renamed: that is what a power cut can leave, with at worst lost clusters, so converting again finishes it
  */
 int h6_make_vhd(write_raw_t raw, const char *path, const char *new_name, char *err, uint32_t errlen);
 

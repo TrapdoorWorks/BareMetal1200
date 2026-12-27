@@ -2247,8 +2247,15 @@ static int add_footer(const char *path, const char *new_name)
     const uint8_t *end = peek(sector_of(last) + ((sectors - 1) & (per - 1)), 1);
     if (!end)
         return -1;
-    if (same(end, "conectix"))
+    if (same(end, "conectix")) {
+        /* the footer of a fixed VHD of just what is before it: an earlier go that lost power before the rename */
+        uint64_t holds = 0;
+        for (int i = 48; i < 56; i++)
+            holds = holds << 8 | end[i];
+        if (holds == size - SECTOR && end[63] == 2)
+            return 0;
         return fail("it is a VHD already");
+    }
 
     int more = !(sectors & (per - 1));          /* the last cluster is full */
     uint32_t free = NONE, next = NONE, to = last;
