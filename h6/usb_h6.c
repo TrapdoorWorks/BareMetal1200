@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kept_h6.h"
 #include "perf_h6.h"
 #include "support.h"
 #include "usb_h6.h"
@@ -900,51 +901,6 @@ static void stick_ready(void)
     kprintf("[USB] stick ready, %d MB\n", (int)(stick.sectors / 2048));
 }
 
-/*
- * A folder's file takes dozens of reads of the same few sectors (boot sector, tables, folders) each time it changes.
- * Short reads are kept here; every write to the stick goes through usb_h6_disk() and updates them, so they stay right
- */
-#define KEPT_SECTORS    4096    /* 2 MB: with 512, copying many files kept pushing out what the next one needed */
-#define KEPT_MOST       32      /* longer reads are file data: not kept */
-static uint8_t kept_data[KEPT_SECTORS][512];
-static uint32_t kept_lba[KEPT_SECTORS];         /* the sector's number + 1, 0 for none */
-
-static void kept_forget(void)
-{
-    for (int i = 0; i < KEPT_SECTORS; i++)
-        kept_lba[i] = 0;
-}
-
-static int kept_read(uint32_t lba, uint32_t count, uint8_t *to)
-{
-    if (!stick.slot || count > KEPT_MOST)
-        return 0;
-    for (uint32_t i = 0; i < count; i++)
-        if (kept_lba[(lba + i) % KEPT_SECTORS] != lba + i + 1)
-            return 0;
-    for (uint32_t i = 0; i < count; i++)
-        for (int k = 0; k < 512; k++)
-            to[i * 512 + k] = kept_data[(lba + i) % KEPT_SECTORS][k];
-    return 1;
-}
-
-/* count sectors from lba are now data on the stick, or unknown where data is 0 */
-static void kept_note(uint32_t lba, uint32_t count, const uint8_t *data, int fill)
-{
-    for (uint32_t i = 0; i < count; i++) {
-        uint32_t at = (lba + i) % KEPT_SECTORS;
-        if (data && fill)
-            kept_lba[at] = lba + i + 1;
-        if (kept_lba[at] != lba + i + 1)
-            continue;
-        if (!data)
-            kept_lba[at] = 0;
-        else
-            for (int k = 0; k < 512; k++)
-                kept_data[at][k] = data[i * 512 + k];
-    }
-}
-
 static void stick_start(struct device *d, int in_address, int in_packet, int out_address, int out_packet)
 {
     int in = 2 * (in_address & 15) + 1, out = 2 * (out_address & 15);
@@ -966,7 +922,7 @@ static void stick_start(struct device *d, int in_address, int in_packet, int out
         kprintf("[USB] the controller did not accept the stick\n");
         return;
     }
-    kept_forget();                              /* it may be another stick */
+    h6_kept_forget();                           /* it may be another stick */
     stick.slot = d->slot;
     stick.in = in;
     stick.out = out;
@@ -988,9 +944,9 @@ uint32_t usb_h6_disk_sectors(void)
 int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write)
 {
     uint8_t *p = data;
-    int short_read = !write && count <= KEPT_MOST;
+    int short_read = !write && count <= H6_KEPT_MOST;
 
-    if (!write && kept_read(lba, count, p))
+    if (!write && stick.slot && h6_kept_read(lba, count, p))
         return 0;
     while (count) {
         uint32_t n = count < BULK_MOST / 512 ? count : BULK_MOST / 512;
@@ -1005,14 +961,16 @@ int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write)
         h6_perf_add(write ? H6_PERF_STICK_WRITE : H6_PERF_STICK_READ, ticks() - at);
         if (failed || stick.missing) {
             if (write)
-                kept_note(lba, count, 0, 0);    /* what the stick has now is not known */
+                h6_kept_drop(lba, count);       /* what the stick has now is not known */
             return -1;
         }
         if (!write)
             for (uint32_t i = 0; i < n * 512; i++)
                 p[i] = b[i];
-        if (write || short_read)
-            kept_note(lba, n, p, !write);
+        if (write)
+            h6_kept_written(lba, n, p);
+        else if (short_read)
+            h6_kept_fill(lba, n, p);
         p += n * 512;
         lba += n;
         count -= n;
