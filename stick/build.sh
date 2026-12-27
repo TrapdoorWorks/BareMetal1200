@@ -55,11 +55,13 @@ boot = ('thea_screen; setexpr.l axi *0x03001500; setexpr xtal ${axi} "&" 0xfcfff
 stick = ('if thea_nand wait; then setenv thea_dev; if test "${thea_taps}" = 2; then ' + have +
          'if test -n "${thea_dev}"; then thea_screen on; '
          + kickstart + 'if test -n "${thea_size}"; then ' + boot +
-         'else echo No Kickstart on the stick.; fi; thea_nand load 64; fi; usb stop; fi; ')
+         'else echo No Kickstart on the stick.; fi; thea_nand load 64; fi; usb stop; fi; fi; ')
 assert start.count('if thea_nand load 64; ') == 1
 start = start.replace('if thea_nand load 64; ', power + 'if thea_nand load 64; ')
 new = start + 'then ' + stick + 'setenv bootargs' + linux
 assert "'" not in new
+# U-Boot's shell takes the same if/for syntax: a command it cannot read stops the machine at its prompt
+import subprocess; subprocess.run(['bash', '-n', '-c', new], check=True)
 # the build writes this with sed, where an & stands for what was matched unless escaped
 lines[at[0]] = "BOOTCMD='" + new.replace('&', '\\&') + "'"
 s = '\n'.join(lines)
