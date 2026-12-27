@@ -666,11 +666,43 @@ static uint32_t change(int what, const char *path, uint32_t x)
     return (uint32_t)r;
 }
 
+#define QUIET_MS        1000u       /* with nothing changed for this long, the stick is asked to store */
+#define UNSTORED_MS     5000u       /* and no later than this after a change, however busy the Amiga is */
+
+static int unstored, touched, timing;
+static uint32_t unstored_since, touched_at;
+
+/* a change is done: the stick stores it in a while (h6_dosdir_poll) */
 static uint32_t flushed(uint32_t error)
 {
-    if (store && store->flush() && !error)
-        error = NOT_VALIDATED;
+    if (store)
+        unstored = touched = 1;
     return error;
+}
+
+/* store now: 0, or an error */
+static uint32_t commit(void)
+{
+    int failed = unstored && store && store->flush();
+
+    unstored = touched = timing = 0;
+    return failed ? NOT_VALIDATED : 0;
+}
+
+void h6_dosdir_poll(uint32_t now_ms)
+{
+    if (!unstored)
+        return;
+    if (!timing) {
+        timing = 1;
+        unstored_since = touched_at = now_ms;
+    }
+    if (touched) {
+        touched = 0;
+        touched_at = now_ms;
+    }
+    if (now_ms - touched_at >= QUIET_MS || now_ms - unstored_since >= UNSTORED_MS)
+        (void)commit();
 }
 
 static uint32_t open_file(uint32_t type, uint32_t handle_b, uint32_t lock_b, uint32_t name_b)
@@ -1028,7 +1060,7 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         break;
 
     case ACTION_FLUSH:
-        error = flushed(0);
+        error = commit();
         break;
 
     case ACTION_IS_FILESYSTEM:
@@ -1322,6 +1354,7 @@ void h6_dosdir_folder(const char *path)
 
 void h6_dosdir_store(const h6_store_t *s)
 {
+    (void)commit();          /* by the one that was */
     store = s;
 }
 
@@ -1377,6 +1410,7 @@ int h6_dosdir_init(share_raw_t raw)
 
 void h6_dosdir_reset(void)
 {
+    (void)commit();
     base = 0;
     look();
 }

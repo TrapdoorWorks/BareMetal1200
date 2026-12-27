@@ -353,11 +353,40 @@ static int holds_pattern(const char *name, int k, uint32_t n)
     return send(1007, f, 0, 0) && ok;
 }
 
+static int flushes;
+static int count_flush(void) { flushes++; return 0; }
+
 static void writing(void)
 {
     start(0);
-    h6_dosdir_store(teststore(rw));
+    static h6_store_t counted;
+    counted = *teststore(rw);
+    counted.flush = count_flush;
+    h6_dosdir_store(&counted);
     startup_ok();
+    /* a change is stored after a quiet second, not at once */
+    uint32_t made_lock = send(22, 0, bstr_at("Later"), 0);
+    CHECK(made_lock && !flushes);
+    h6_dosdir_poll(100);
+    h6_dosdir_poll(1099);
+    CHECK(!flushes);
+    h6_dosdir_poll(1100);
+    CHECK(flushes == 1);
+    h6_dosdir_poll(5000);
+    CHECK(flushes == 1);
+    send(15, made_lock, 0, 0);
+    /* and in the middle of a long copy, every five seconds */
+    for (uint32_t t = 10000; t <= 15000; t += 500) {
+        CHECK(send(16, 0, bstr_at("Later"), 0));
+        uint32_t again = send(22, 0, bstr_at("Later"), 0);
+        CHECK(again);
+        send(15, again, 0, 0);
+        h6_dosdir_poll(t);
+    }
+    CHECK(flushes == 2);
+    CHECK(send(27, 0, 0, 0) && flushes == 2);                  /* AmigaDOS's flush: nothing new to store */
+    CHECK(send(16, 0, bstr_at("Later"), 0));
+    CHECK(send(27, 0, 0, 0) && flushes == 3);                  /* and at once when there is */
     CHECK(send(25, INFO >> 2, 0, 0) && peek(INFO + 8) == 82 && peek(INFO + 16) < peek(INFO + 12));
 
     /* a new file, written in pieces, and read back */

@@ -26,6 +26,12 @@ void h6_dosdir_folder(const char *path);
  */
 void h6_dosdir_store(const h6_store_t *store);
 /*
+ * Call often, with what h6_dosdir_write() needs held, and the time in milliseconds. The stick is not asked to store what
+ * it was sent after every change, which made copies crawl, but once the Amiga has changed nothing for a second, or five
+ * seconds after the first change not yet stored. AmigaDOS's own flush and a reset ask at once
+ */
+void h6_dosdir_poll(uint32_t now_ms);
+/*
  * Can the Amiga boot from the volume, and with what priority (-127..127; DF0 has 5, a hard drive partition usually 0).
  * Read when the Amiga sets the boards up: call before that, at the start and after a reset. Not bootable at the start
  */

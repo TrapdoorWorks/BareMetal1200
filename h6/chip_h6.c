@@ -449,6 +449,8 @@ static void machine(void)
     timed(H6_PERF_SOUND, &at);
     h6_bsd_poll();
     timed(H6_PERF_NETWORK, &at);
+    h6_dosdir_poll((uint32_t)(counter() / (counter_hz() / 1000)));
+    timed(H6_PERF_DISKS, &at);
     h6_api_poll();
     h6_access_poll();
     timed(H6_PERF_API, &at);
