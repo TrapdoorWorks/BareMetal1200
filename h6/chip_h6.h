@@ -36,6 +36,8 @@ void h6_disk_insert(const void *adf, uint32_t size);
  */
 int h6_floppy_ready(int drive);
 int h6_floppy_release(int drive);
+/* its motor turns, or what was written is not on the stick yet */
+int h6_floppy_drive_busy(int drive);
 int h6_disk_eject(int drive);
 /* a file that has just been read into a ready drive, as adf. While the Amiga runs the drive is empty for a moment first,
  * so that it sees the change; at_once, for a restart, has no such moment: Kickstart would look in the drive and find
@@ -59,6 +61,8 @@ int h6_rom_install(const void *image, uint32_t size);
 
 /* start_h6.c: watch the power button (from the loop around the machine) */
 void h6_power_poll(void);
+/* start_h6.c: restart the A1200, once the stick is at rest (into BareMetal1200 again, if the boot loader can) */
+void h6_reboot_request(void);
 
 /* start_h6.c: the floppy light, from what CIA-B tells the drives */
 void h6_drive_light(uint8_t prb);

@@ -20,6 +20,9 @@
 #include "aga/chipset.h"
 #include "../aga/src/internal.h"      /* the display window the Amiga has set */
 #include "chip_h6.h"
+#include "perf_h6.h"
+#include "ftp_h6.h"
+#include "api_h6.h"
 #include "cia_h6.h"
 #include "usb_h6.h"
 #include "joy_h6.h"
@@ -410,21 +413,52 @@ int h6_floppy_busy(int motors)
     return aga && h6_disk_busy(aga, motors);
 }
 
+/* the time since *at goes to a job, and *at moves on (perf_h6.c) */
+static void timed(int job, uint64_t *at)
+{
+    uint64_t now = counter();
+    h6_perf_add(job, now - *at);
+    *at = now;
+}
+
+int h6_floppy_drive_busy(int drive)
+{
+    int dirty = 0;
+
+    if (!aga)
+        return 0;
+    aga_disk_image(aga, drive, 0, &dirty);
+    return aga_disk_motor(aga, drive) || (h6_adf_writable(drive) && dirty);
+}
+
 /* one turn of the machine around the 68000 */
 static void machine(void)
 {
     lock();
     h6_power_poll();
+    uint64_t at = counter();
     usb_h6_poll();
     usb_h6_service_ports();
     usb_h6_service_hubs();
+    timed(H6_PERF_USB, &at);
     catch_up();
+    timed(H6_PERF_CHIPS, &at);
     floppy_save();
+    timed(H6_PERF_DISKS, &at);
     h6_audio_poll(aga);
+    timed(H6_PERF_SOUND, &at);
     h6_bsd_poll();
+    timed(H6_PERF_NETWORK, &at);
+    h6_api_poll();
+    timed(H6_PERF_API, &at);
     h6_clock_poll();
     h6_keys_tick();
+    at = counter();
     int menu = h6_menu_poll(tv);
+    timed(H6_PERF_MENU, &at);
+    /* after the menu, which lets go of the store each turn */
+    h6_ftp_poll((uint32_t)(counter() / (counter_hz() / 1000)));
+    timed(H6_PERF_NETWORK, &at);
     h6_joy_withhold(h6_menu_showing());
     interrupts();
     unlock();
@@ -432,7 +466,9 @@ static void machine(void)
         shown = 0;                      /* wipe the list off when it closes */
         frame_ready = 0;
     } else {
+        at = counter();
         show_frame();
+        timed(H6_PERF_SCREEN, &at);
     }
     speed_report(counter(), counter_hz());
 }

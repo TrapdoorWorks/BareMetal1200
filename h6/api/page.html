@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BareMetal1200</title>
+<style>
+body { margin: 0; background: #121418; color: #e8eaed; font: 16px/1.4 "DejaVu Sans", Verdana, sans-serif; }
+main { max-width: 56rem; margin: 0 auto; background: #2b2f36; min-height: 100vh; }
+header { background: #181a1f; border-bottom: 2px solid #137c86; padding: .6rem .8rem; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+header b { margin-right: auto; }
+header span, .faint { color: #9aa0aa; }
+section { padding: .8rem; }
+button, select, input { font: inherit; color: #e8eaed; background: #3b414b; border: 1px solid #5a616d; border-radius: 3px; padding: .45rem .8rem; min-height: 2.6rem; box-sizing: border-box; }
+button:disabled { color: #9aa0aa; background: #2b2f36; }
+button.on { background: #137c86; }
+nav { display: flex; flex-wrap: wrap; background: #181a1f; margin-bottom: .6rem; }
+nav button { flex: 1; border: 0; border-top: 3px solid transparent; background: #181a1f; border-radius: 0; color: #9aa0aa; }
+nav button.on { background: #1c1f24; border-top-color: #137c86; color: #e8eaed; }
+table { width: 100%; border-collapse: collapse; background: #1c1f24; }
+th, td { text-align: left; padding: .5rem; overflow-wrap: anywhere; }
+th { background: #181a1f; color: #9aa0aa; font-weight: normal; }
+tr.on td { background: #137c86; }
+.bar { display: flex; flex-wrap: wrap; gap: .4rem; margin: .6rem 0; }
+.box { background: #1c1f24; padding: .6rem; margin: .6rem 0; }
+.row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .35rem 0; }
+.row > label { flex: 0 0 10rem; color: #9aa0aa; }
+.row > select, .row > input { flex: 1 1 12rem; min-width: 0; }
+.row > .name { flex: 1 1 12rem; overflow-wrap: anywhere; }
+#note { padding: .5rem .8rem; min-height: 1.4rem; }
+pre { background: #000; padding: .6rem; height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+<header><b>BareMetal1200</b><span id="state"></span></header>
+<div id="note" role="status"></div>
+<div id="view"></div>
+</main>
+<script>
+"use strict";
+/* The settings screen's features in a browser: an ordinary client of the API. Everything shown goes into the page as
+ * text, never as markup. */
+
+var NONE_BOOT = "-128";
+var ON_OFF = [["on", "on"], ["off", "off"]];
+var PORTS = [["none", "none"], ["mouse", "mouse"], ["joystick", "joystick"]];
+/* the settings screen's labels, in its order, under its four tabs; the choices as it words them */
+var TABS = [
+    ["System", [
+        ["kickstart", "Kickstart", "roms"],
+        ["video", "Video", [["pal", "PAL, 50 Hz"], ["ntsc", "NTSC, 60 Hz"]]],
+        ["graphicscard", "Graphics card", [["on", "uaegfx"], ["off", "off"]]],
+        ["fastmem", "Fast memory", [["8", "8 MB"], ["0", "none"]]],
+        ["floppydrives", "Floppy drives", [["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]]],
+        ["port0", "Amiga port 1", PORTS],
+        ["port1", "Amiga port 2", PORTS],
+        ["cpuspeed", "CPU speed", [["full", "full speed"], ["a1200", "about an A1200 (14 MHz)"], ["a500", "about an A500 (7 MHz)"]]]
+    ]],
+    ["Drives", [
+        ["harddrive", "Device 0", "hardfiles"],
+        ["harddrive1", "Device 1", "hardfiles"],
+        ["shared", "Shared folder", "shared"],
+        ["sharedboot", "Boot from Shared", [[NONE_BOOT, "no"], ["-5", "yes, priority -5"], ["0", "yes, priority 0"], ["5", "yes, priority 5"], ["10", "yes, priority 10"]]],
+        ["df0", "DF0", "floppies"],
+        ["df1", "DF1", "floppies"],
+        ["df2", "DF2", "floppies"],
+        ["df3", "DF3", "floppies"]
+    ]],
+    ["Sound", [
+        ["stereo", "Stereo", [["100", "100%"], ["75", "75%"], ["50", "50%"], ["25", "25%"], ["0", "0% (mono)"]]],
+        ["floppyclick", "Floppy click", "slider"],
+        ["hardsound", "Disk sounds", "slider"]
+    ]],
+    ["Network", [
+        ["network", "Network", ON_OFF]
+    ]]
+];
+
+var password = "";
+var info = null;
+var configs = [];
+var drives = [];
+var files = { roms: [], hardfiles: [], shared: [], floppies: [] };
+var chosen = "";            /* the marked configuration */
+var chosenConfig = null;    /* its settings as the stick has them */
+var edit = null;            /* the settings window: a copy, or null when it is shut */
+var saved = null;
+var detail = 0;
+var page = "Configs";
+var logNext = 0, logText = "", logTimer = 0;
+
+/* ---- the text of a .cfg file ---- */
+
+function defaults() {
+    return { kickstart: "", harddrive: "", harddrive1: "", df0: "", df1: "", df2: "", df3: "", floppydrives: "2",
+             video: "pal", shared: "", sharedboot: NONE_BOOT, graphicscard: "on", network: "on", fastmem: "8",
+             stereo: "100", floppyclick: "0", hardsound: "0", port0: "mouse", port1: "joystick", cpuspeed: "full" };
+}
+
+function parseConfig(text) {
+    var config = defaults();
+    text.split("\n").forEach(function (line) {
+        line = line.replace(/^[\uFEFF \t]+/, "").replace(/[ \t\r]+$/, "");
+        var at = line.indexOf("=");
+        if (line.charAt(0) === "#" || at < 1)
+            return;
+        var key = line.slice(0, at), value = line.slice(at + 1);
+        if (!Object.prototype.hasOwnProperty.call(config, key) || value === "")
+            return;
+        if (key === "floppyclick" || key === "hardsound")
+            value = value === "on" ? "60" : value === "off" ? "0" : value;
+        if (key === "sharedboot" && value === "no")
+            value = NONE_BOOT;
+        config[key] = value;
+    });
+    return config;
+}
+
+/* a line for every key, in the order config_write_h6.c has them */
+function formatConfig(config) {
+    var order = ["kickstart", "harddrive", "harddrive1", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared",
+                 "sharedboot", "graphicscard", "network", "fastmem", "stereo", "floppyclick", "hardsound", "port0",
+                 "port1", "cpuspeed"];
+    return order.filter(function (key) {
+        return !(key === "sharedboot" && config[key] === NONE_BOOT) && !(key === "cpuspeed" && config[key] === "full");
+    }).map(function (key) {
+        return key + "=" + config[key] + "\n";
+    }).join("");
+}
+
+function copy(config) {
+    return Object.assign({}, config);
+}
+
+/* ---- the machine ---- */
+
+var queue = Promise.resolve();
+
+/* one request at a time: the machine serves one connection */
+function api(method, path, body) {
+    var run = function () {
+        var options = { method: method, headers: { "X-Password": unescape(encodeURIComponent(password)) }, cache: "no-store" };
+        if (body !== undefined)
+            options.body = body;
+        return fetch(path, options).then(function (response) {
+            return response.json().then(function (data) {
+                if (response.ok)
+                    return data;
+                var error = new Error((data.errors || []).join(", ") || "error " + response.status);
+                error.status = response.status;
+                throw error;
+            });
+        });
+    };
+    var result = queue.then(run, run);
+    queue = result.catch(function () {});
+    return result;
+}
+
+function configPath(name, verb) {
+    return "/v1/configs/" + encodeURIComponent(name) + (verb ? ":" + verb : "");
+}
+
+function refresh() {
+    return api("GET", "/v1/info").then(function (data) {
+        info = data;
+        return api("GET", "/v1/configs");
+    }).then(function (data) {
+        configs = data.configs;
+        return api("GET", "/v1/drives");
+    }).then(function (data) {
+        drives = data.drives;
+        var names = configs.map(function (c) { return c.name; });
+        if (names.indexOf(chosen) < 0)
+            chosen = names.indexOf(info.config) >= 0 ? info.config : names[0] || "";
+        return loadChosen();
+    });
+}
+
+function loadFiles() {
+    return ["roms", "hardfiles", "shared", "floppies"].reduce(function (chain, kind) {
+        return chain.then(function () {
+            return api("GET", "/v1/" + kind).then(function (data) { files[kind] = data[kind]; });
+        });
+    }, Promise.resolve());
+}
+
+function loadChosen() {
+    chosenConfig = null;
+    if (!chosen)
+        return Promise.resolve();
+    return api("GET", configPath(chosen)).then(function (data) {
+        chosenConfig = parseConfig(data.text);
+    });
+}
+
+function entry(name) {
+    return configs.filter(function (c) { return c.name === name; })[0];
+}
+
+function running(name) {
+    var c = entry(name);
+    return !!(c && c.running);
+}
+
+/* ---- doing things ---- */
+
+function say(text) {
+    document.getElementById("note").textContent = text;
+}
+
+/* do it, say how it went, and show what is now so */
+function act(promise, done) {
+    say("...");
+    return promise.then(function (message) {
+        say(typeof message === "string" ? message : done || "");
+        return refresh().then(draw);
+    }).catch(function (error) {
+        say(error.message);
+        if (error.status === 403)
+            return login();
+        return refresh().then(draw, function () {});
+    });
+}
+
+function mountable(path) {
+    return path.indexOf("floppies/") === 0 && path.indexOf("/", 9) < 0;
+}
+
+/* put a disk in a drive of the running Amiga, or with "" take it out */
+function changeDisk(drive, path) {
+    if (path)
+        return api("PUT", "/v1/drives/df" + drive + ":mount?image=" + encodeURIComponent(path.slice(9)));
+    return api("PUT", "/v1/drives/df" + drive + ":remove");
+}
+
+/* the disks of the settings into the running Amiga, where they differ from what is in it */
+function applyDisks(config) {
+    var later = [];
+    var chain = Promise.resolve();
+    var wanted = drives.map(function (drive, d) { return config["df" + d]; });
+    /* the ones leaving first, so that a disk can move from a drive to another */
+    drives.forEach(function (drive, d) {
+        if (drive.image && drive.image !== wanted[d])
+            chain = chain.then(function () { return changeDisk(d, ""); });
+    });
+    drives.forEach(function (drive, d) {
+        if (!wanted[d] || wanted[d] === drive.image)
+            return;
+        if (mountable(wanted[d]))
+            chain = chain.then(function () { return changeDisk(d, wanted[d]); });
+        else
+            later.push("DF" + d);
+    });
+    return chain.then(function () {
+        return later.length ? "Saved. " + later.join(", ") + " changes at the next start." : "Saved.";
+    });
+}
+
+function save(name, config, live) {
+    return api("PUT", configPath(name), formatConfig(config)).then(function () {
+        return live ? applyDisks(config) : "Saved.";
+    });
+}
+
+/* a disk changed from the list: it goes in at once and the configuration is saved with it */
+function quickDisk(drive, path) {
+    act(changeDisk(drive, path).then(function () {
+        var config = copy(chosenConfig);
+        drives[drive].image = path;
+        /* what is in the drives is part of what is saved */
+        drives.forEach(function (d, n) { config["df" + n] = d.image; });
+        return api("PUT", configPath(chosen), formatConfig(config));
+    }), "Saved.");
+}
+
+/* the disk after this one in its set, or "" */
+function nextDisk(path) {
+    var start = path.lastIndexOf("/") + 1;
+    var name = path.slice(start), match, found = null, re = /disk[ _-]*(\d+)/ig;
+    while ((match = re.exec(name)) !== null)
+        found = match;
+    if (!found) {
+        re = /\d+/g;
+        while ((match = re.exec(name)) !== null)
+            found = [match[0], match[0], match.index];
+        if (found)
+            found.index = found[2];
+    }
+    if (!found)
+        return "";
+    var at = found.index + found[0].length - found[1].length;
+    var make = function (n) {
+        var digits = String(n);
+        while (digits.length < found[1].length)
+            digits = "0" + digits;
+        return path.slice(0, start) + name.slice(0, at) + digits + name.slice(at + found[1].length);
+    };
+    var known = files.floppies.map(function (f) { return "floppies/" + f; });
+    var next = make(Number(found[1]) + 1);
+    if (known.indexOf(next) < 0)
+        next = make(1);
+    return next !== path && known.indexOf(next) >= 0 ? next : "";
+}
+
+function askName(question, start) {
+    var name = window.prompt(question, start || "");
+    if (name === null || name === "")
+        return "";
+    if (/[\/\\:*?"<>|\x00-\x1f\u0100-\uffff]|\.\.|^[. ]|[. ]$/.test(name)) {
+        say("that cannot be the name of a file");
+        return "";
+    }
+    var lower = name.toLowerCase();
+    if (configs.some(function (c) { return c.name.toLowerCase() === lower; })) {
+        say("there is one with that name already");
+        return "";
+    }
+    return name;
+}
+
+function openSettings() {
+    act(loadFiles().then(function () {
+        return loadChosen();
+    }).then(function () {
+        if (!chosenConfig)
+            return "";
+        saved = copy(chosenConfig);
+        /* disks changed since the start belong to the running configuration's settings */
+        if (running(chosen))
+            drives.forEach(function (drive, d) { saved["df" + d] = drive.image; });
+        edit = copy(saved);
+        detail = 0;
+        return "";
+    }));
+}
+
+/* OK, Cancel and Apply */
+function finish(keepOpen, keep) {
+    if (!keep) {
+        say(formatConfig(edit) === formatConfig(saved) ? "" : "Not saved.");
+        edit = null;
+        draw();
+        return;
+    }
+    var config = copy(edit);
+    act(save(chosen, config, running(chosen)).then(function (message) {
+        saved = copy(config);
+        if (!keepOpen)
+            edit = null;
+        return message;
+    }));
+}
+
+/* the whole A1200 restarts: ask first, then wait for it to answer again */
+function reboot() {
+    if (!window.confirm("Reboot the A1200?\nWhat programs on the Amiga have not saved is lost."))
+        return;
+    say("...");
+    api("PUT", "/v1/machine:reboot").then(function () {
+        say("Rebooting: waiting for the A1200...");
+        var tries = 0;
+        var again = function () {
+            refresh().then(function () {
+                say("Rebooted.");
+                draw();
+            }).catch(function (error) {
+                if (error.status === 403) {
+                    say(error.message);
+                    login();
+                } else if (++tries < 60) {
+                    window.setTimeout(again, 2000);
+                } else {
+                    say("No answer since the reboot.");
+                }
+            });
+        };
+        /* the log begins again */
+        logNext = 0;
+        logText = "";
+        window.setTimeout(again, 5000);
+    }).catch(function (error) {
+        say(error.message);
+    });
+}
+
+/* ---- the page ---- */
+
+function make(tag, props, children) {
+    var element = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (key) { element[key] = props[key]; });
+    (children || []).forEach(function (child) {
+        if (child)
+            element.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    });
+    return element;
+}
+
+function button(label, onclick, off, on) {
+    return make("button", { type: "button", textContent: label, onclick: onclick, disabled: !!off, className: on ? "on" : "" });
+}
+
+function select(options, value, onchange) {
+    var element = make("select", { onchange: function () { onchange(element.value); } },
+        options.map(function (o) { return make("option", { value: o[0], textContent: o[1] }); }));
+    element.value = value;
+    return element;
+}
+
+function tabBar(names, current, go) {
+    return make("nav", {}, names.map(function (name) {
+        return button(name, function () { go(name); }, false, name === current);
+    }));
+}
+
+/* the files a setting can name, with "none" (but not for the Kickstart) and what it names now */
+function choices(key, kind, value) {
+    var list = files[kind].map(function (name) {
+        return kind === "floppies" ? "floppies/" + name : name;
+    });
+    if (value && list.indexOf(value) < 0)
+        list.unshift(value);
+    var options = list.map(function (path) { return [path, path]; });
+    if (key !== "kickstart" || !value)
+        options.unshift(["", "none"]);
+    return options;
+}
+
+function settingRow(item) {
+    var key = item[0], label = item[1], kind = item[2], control, extra = null;
+    var set = function (value) {
+        edit[key] = value;
+        if (key === "floppydrives")
+            draw();
+    };
+    if (kind === "slider") {
+        var text = function (v) { return Number(v) ? v + "%" : "off"; };
+        extra = make("span", { textContent: text(edit[key]) });
+        control = make("input", { type: "range", min: "0", max: "100", step: "1", value: edit[key],
+            oninput: function () { set(control.value); extra.textContent = text(control.value); } });
+    } else if (typeof kind === "string") {
+        control = select(choices(key, kind, edit[key]), edit[key], set);
+    } else {
+        var options = kind.slice();
+        /* a file may say something the screen does not offer */
+        if (!options.some(function (o) { return o[0] === edit[key]; }))
+            options.push([edit[key], edit[key]]);
+        control = select(options, edit[key], set);
+    }
+    return make("div", { className: "row" }, [make("label", { textContent: label }), control, extra]);
+}
+
+function drawSettings() {
+    var tab = TABS[detail];
+    var rows = tab[1].filter(function (item) {
+        return !/^df\d$/.test(item[0]) || Number(item[0].charAt(2)) < Number(edit.floppydrives);
+    });
+    return make("section", {}, [
+        make("div", {}, [make("span", { className: "faint", textContent: "Settings for " }), make("b", { textContent: chosen })]),
+        tabBar(TABS.map(function (t) { return t[0]; }), tab[0], function (name) {
+            detail = TABS.map(function (t) { return t[0]; }).indexOf(name);
+            draw();
+        }),
+        make("div", { className: "box" }, rows.map(settingRow)),
+        running(chosen) ? make("div", { className: "faint", textContent: "Running: disks change on OK, the rest at the next start" }) : null,
+        make("div", { className: "bar" }, [
+            button("OK", function () { finish(false, true); }),
+            button("Cancel", function () { finish(false, false); }),
+            button("Apply", function () { finish(true, true); })
+        ])
+    ]);
+}
+
+function diskName(path) {
+    return path.indexOf("floppies/") === 0 ? path.slice(9) : path;
+}
+
+/* the running Amiga's floppy drives: a disk goes in or out at once */
+function drawDrives() {
+    return make("div", { className: "box" }, [make("div", { className: "faint", textContent: "Floppy drives of the running Amiga" })].concat(
+        drives.map(function (drive, d) {
+            var pick = select(choices("df", "floppies", drive.image), drive.image, function (value) {
+                if (value === "" || mountable(value))
+                    quickDisk(d, value);
+            });
+            var next = nextDisk(drive.image);
+            return make("div", { className: "row" }, [
+                make("label", { textContent: "DF" + d }),
+                pick,
+                drive.image ? button("Eject", function () { quickDisk(d, ""); }) : null,
+                next ? button("Next disk", function () { quickDisk(d, next); }) : null
+            ]);
+        })));
+}
+
+/* a configuration's settings in a few lines */
+function drawSummary() {
+    if (!chosenConfig)
+        return null;
+    var rows = [["Kickstart", chosenConfig.kickstart], ["Device 0", chosenConfig.harddrive], ["Device 1", chosenConfig.harddrive1],
+                ["Shared folder", chosenConfig.shared], ["Floppy drives", chosenConfig.floppydrives], ["DF0", chosenConfig.df0],
+                ["Video", chosenConfig.video === "ntsc" ? "NTSC, 60 Hz" : "PAL, 50 Hz"]];
+    return make("div", { className: "box" }, [make("b", { textContent: chosen })].concat(rows.map(function (row) {
+        return make("div", { className: "row" }, [make("label", { textContent: row[0] }),
+                                                  make("span", { className: "name", textContent: row[1] || "none" })]);
+    })));
+}
+
+function drawConfigs() {
+    if (edit)
+        return drawSettings();
+    var c = entry(chosen), none = !c;
+    var table = make("table", {}, [
+        make("tr", {}, ["Name", "State", "Power-on"].map(function (t) { return make("th", { textContent: t }); }))
+    ].concat(configs.map(function (config) {
+        return make("tr", {
+            className: config.name === chosen ? "on" : "",
+            onclick: function () {
+                chosen = config.name;
+                act(Promise.resolve());
+            }
+        }, [
+            make("td", { textContent: config.name }),
+            make("td", { textContent: config.running ? "Running" : "Off" }),
+            make("td", { textContent: config.default ? "yes" : "" })
+        ]);
+    })));
+    var actions = make("div", { className: "bar" }, [
+        button(c && c.running ? "Restart" : "Start", function () {
+            act(api("PUT", configPath(chosen, "start")), "Started.");
+        }, none),
+        button("Stop", function () {
+            act(api("PUT", "/v1/machine:poweroff"), "Stopped.");
+        }, info.state === "stopped"),
+        button("Settings...", openSettings, none),
+        button(c && c.default ? "Clear default" : "Make default", function () {
+            act(api("PUT", configPath(chosen, "default") + (c.default ? "?clear=1" : "")),
+                c.default ? "No default: the machine will wait at its screen." : "This is what the machine starts with now.");
+        }, none),
+        button("Duplicate...", function () {
+            var name = askName("Name of the copy", "");
+            if (name)
+                act(api("GET", configPath(chosen)).then(function (data) {
+                    return api("PUT", configPath(name), data.text);
+                }).then(function () { chosen = name; }), "Saved.");
+        }, none),
+        button("Rename...", function () {
+            var name = askName("New name", chosen);
+            if (name)
+                act(api("PUT", configPath(chosen, "rename") + "?to=" + encodeURIComponent(name))
+                    .then(function () { chosen = name; }), "Renamed.");
+        }, none),
+        button("Delete...", function () {
+            if (window.confirm("Delete this configuration?\n" + chosen))
+                act(api("DELETE", configPath(chosen)), "Deleted.");
+        }, none),
+        button("New...", function () {
+            var name = askName("Name of the new configuration", "");
+            if (!name)
+                return;
+            act(loadFiles().then(function () {
+                var config = defaults();
+                config.kickstart = files.roms[0] || "";
+                return api("PUT", configPath(name), formatConfig(config));
+            }).then(function () {
+                chosen = name;
+                openSettings();
+                return "Saved.";
+            }));
+        })
+    ]);
+    return make("section", {}, [
+        table,
+        configs.length ? null : make("div", { className: "faint", textContent: "No configurations yet: New makes the first" }),
+        actions,
+        running(chosen) ? drawDrives() : drawSummary()
+    ]);
+}
+
+function drawFloppies() {
+    var box = make("div", { className: "box" }, files.floppies.map(function (name) {
+        var path = "floppies/" + name;
+        var inside = drives.map(function (drive, d) { return drive.image === path ? "DF" + d : ""; }).join("");
+        return make("div", { className: "row" }, [
+            make("span", { className: "name", textContent: name + (inside ? "  (in " + inside + ")" : "") })
+        ].concat(drives.map(function (drive, d) {
+            if (drive.image === path)
+                return button("Eject DF" + d, function () { act(changeDisk(d, ""), "Ejected."); });
+            return button("DF" + d, function () { act(changeDisk(d, path), "Inserted."); }, !!inside);
+        })));
+    }));
+    var inDrives = make("div", { className: "box" }, drives.map(function (drive, d) {
+        return make("div", { className: "row" }, [
+            make("label", { textContent: "DF" + d }),
+            make("span", { className: "name", textContent: drive.image ? diskName(drive.image) : "none" }),
+            drive.image ? button("Eject", function () { act(changeDisk(d, ""), "Ejected."); }) : null
+        ]);
+    }));
+    return make("section", {}, [
+        inDrives,
+        files.floppies.length ? box : make("div", { className: "faint", textContent: "No floppy images in baremetal/floppies" })
+    ]);
+}
+
+function drawLog() {
+    var pre = make("pre", { id: "log", textContent: logText });
+    return make("section", {}, [pre]);
+}
+
+function pollLog() {
+    window.clearTimeout(logTimer);
+    if (page !== "Log")
+        return;
+    api("GET", "/v1/debug/log?from=" + logNext).then(function (data) {
+        logNext = data.next;
+        logText = (logText + data.text).slice(-60000);
+        var pre = document.getElementById("log");
+        if (pre && data.text) {
+            pre.textContent = logText;
+            pre.scrollTop = pre.scrollHeight;
+        }
+    }).catch(function (error) {
+        say(error.message);
+    }).then(function () {
+        window.clearTimeout(logTimer);
+        logTimer = window.setTimeout(pollLog, 1000);
+    });
+}
+
+function go(name) {
+    page = name;
+    edit = null;
+    say("");
+    if (name === "Floppies")
+        act(loadFiles());
+    else
+        draw();
+    pollLog();
+}
+
+function draw() {
+    var view = document.getElementById("view");
+    var state = document.getElementById("state");
+    view.textContent = "";
+    state.textContent = "";
+    if (!info)
+        return;
+    state.appendChild(document.createTextNode((info.state === "stopped" ? "stopped" : "running " + info.config) + " "));
+    if (info.state === "stopped")
+        state.appendChild(button("Power on", function () { act(api("PUT", "/v1/machine:poweron"), "Started."); }));
+    else
+        state.appendChild(button("Reset", function () { act(api("PUT", "/v1/machine:reset"), "Reset."); }));
+    state.appendChild(button("Reboot", reboot));
+
+    var names = ["Configs", "Floppies"];
+    if (info.capabilities.indexOf("log") >= 0)
+        names.push("Log");
+    view.appendChild(tabBar(names, page, go));
+    view.appendChild(page === "Floppies" ? drawFloppies() : page === "Log" ? drawLog() : drawConfigs());
+}
+
+function login() {
+    info = null;
+    password = "";
+    try { window.sessionStorage.removeItem("password"); } catch (e) { /* kept in memory only */ }
+    draw();
+    var field = make("input", { type: "password", id: "password", autocomplete: "current-password" });
+    var enter = function () {
+        start(field.value);
+    };
+    field.onkeydown = function (event) {
+        if (event.key === "Enter")
+            enter();
+    };
+    var view = document.getElementById("view");
+    view.appendChild(make("section", {}, [
+        make("div", { className: "row" }, [make("label", { textContent: "Password" }), field]),
+        make("div", { className: "bar" }, [button("OK", enter)])
+    ]));
+}
+
+function start(entered) {
+    password = entered;
+    say("...");
+    return refresh().then(function () {
+        try { window.sessionStorage.setItem("password", password); } catch (e) { /* kept in memory only */ }
+        say("");
+        draw();
+        /* for Next disk */
+        return loadFiles().then(draw);
+    }).catch(function (error) {
+        say(error.message);
+        login();
+    });
+}
+
+(function () {
+    var kept = "";
+    try { kept = window.sessionStorage.getItem("password") || ""; } catch (e) { /* none */ }
+    if (kept)
+        start(kept);
+    else
+        login();
+}());
+</script>
+</body>
+</html>

@@ -1,6 +1,7 @@
 /* Floppy disk images from the USB stick, chosen from a list on the TV: see floppy_h6.c */
 #include <stdint.h>
 
+#include "config_h6.h"
 #include "share_h6.h"
 
 struct aga;
@@ -9,6 +10,17 @@ struct aga;
 void h6_floppy_boot(void);
 void h6_menu_open(void);
 int h6_menu_showing(void);
+
+/*
+ * The machine's own settings, on the Machine page. For start_h6.c:
+ * before anything else here, the H6's chip ID (all zeros: none, and Wi-Fi settings are not kept) and something that
+ * differs between starts;
+ */
+void h6_menu_secret(const uint8_t chip_id[16], uint64_t seed);
+/* the name for net_config_t.hostname, read off baremetal/network.txt at the first call with a stick in; */
+const char *h6_menu_hostname(void);
+/* and, defined there if at all, what is called when the name changes while the machine is up */
+void h6_network_renamed(void);
 
 /* a configuration's disk into DF0 or DF1, or with file 0 none */
 void h6_floppy_drives(int count);      /* 1 to 4; the ones above are emptied */
@@ -23,3 +35,35 @@ void h6_menu_close(void);
 
 /* from the machine's loop, with the chips held: what the list was asked to do. 1 while the list is on the screen */
 int h6_menu_poll(volatile uint32_t *tv);
+
+/*
+ * For the network API (api_h6.c), from the machine's loop before h6_menu_poll(). The screen follows what is changed.
+ * err gets a reason; the results below 0 are api.h's
+ */
+enum { H6_MENU_OK = 0, H6_MENU_BAD = -1, H6_MENU_NOT_FOUND = -2, H6_MENU_CONFLICT = -3 };
+enum { H6_MENU_ROMS, H6_MENU_HARDFILES, H6_MENU_FLOPPIES, H6_MENU_FOLDERS };
+
+/* 1 while the screen has an unsaved edit, a question or a file job open */
+int h6_menu_busy(void);
+
+/* the floppy drives there are, and the file in one, below baremetal/ in UTF-8, "" for none */
+int h6_menu_units(void);
+const char *h6_menu_disk(int drive);
+/* a file that has been read into a drive that has just been through h6_floppy_ready() */
+void h6_menu_mount(int drive, const share_entry_t *file, const void *image, uint32_t size);
+/* 0, or -1: the disk cannot be saved and stays in (not with discard) */
+int h6_menu_eject(int drive, int discard);
+
+/* the files the screen offers for a setting, H6_MENU_ROMS and so on: look again, then one of them (not sorted) */
+int h6_menu_offer(int what);
+const char *h6_menu_offered(int what, int i);
+
+/* names are Latin-1, as h6_config_list() gives them */
+int h6_menu_config_find(const char *name, char found[H6_CONFIG_NAME_MAX + 1], char *err, uint32_t errlen);
+int h6_menu_config_write(const char *name, const char *text, uint32_t length, char *err, uint32_t errlen);
+int h6_menu_config_delete(const char *name, char *err, uint32_t errlen);
+int h6_menu_config_rename(const char *name, const char *to, char *err, uint32_t errlen);
+int h6_menu_config_default(const char *name, char *err, uint32_t errlen);       /* 0: no default */
+
+void h6_menu_stop(void);
+void h6_menu_start(void);

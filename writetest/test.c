@@ -1872,6 +1872,185 @@ static void fuzz(int ex, int layout, int rounds)
     printf("  %s: %d damaged volumes, %d changes still accepted\n", label, rounds, saved);
 }
 
+/* ---- streams: a file of a size not known in advance, which takes another's place when complete ---- */
+
+static uint8_t stream_data[400000];
+static h6_job_t stream;
+
+static void stream_fill(uint32_t size, int k)
+{
+    for (uint32_t i = 0; i < size; i++)
+        stream_data[i] = (uint8_t)(i * 13 + (i >> 9) * 5 + k * 29 + 3);
+}
+
+/* the whole of an upload, in pieces of `piece` bytes (0: of all sizes): 0, or -1 */
+static int stream_all(const char *path, uint32_t size, uint32_t piece)
+{
+    if (h6_stream_begin(&stream, raw, path, err, sizeof err))
+        return -1;
+    for (uint32_t at = 0, i = 0; at < size; i++) {
+        static const uint32_t varied[] = { 1, 511, 512, 513, 7, 16384, 65536, 3, 100000, 1460 };
+        uint32_t n = piece ? piece : varied[i % 10];
+        if (n > size - at)
+            n = size - at;
+        if (h6_stream_write(&stream, stream_data + at, n, err, sizeof err))
+            return -1;
+        at += n;
+        CHECK(h6_job_done(&stream) <= at && h6_job_size(&stream) == at);
+    }
+    return h6_stream_end(&stream, err, sizeof err);
+}
+
+static void reset_disk_counts(void)
+{
+    written = 0;
+    limit = ~0u;
+    calls = 0;
+    err[0] = 0;
+}
+
+static void stream_good(const char *path, uint32_t size, uint32_t piece, int k)
+{
+    stream_fill(size, k);
+    check(&before);
+    reset_disk_counts();
+    int r = stream_all(path, size, piece);
+    if (r)
+        printf("  [%s] stream %s %u: %s\n", label, path, size, err);
+    CHECK(r == 0);
+    CHECK(!outside && !h6_job_active());
+    check(&after);
+    expect_clean(&after);
+    CHECK(others_same(&before, &after, path));
+    CHECK(after.n == before.n + !lookup(&before, path));
+    const file_t *f = lookup(&after, path);
+    CHECK(f && f->size == size && f->hash == hash_more(14695981039346656037ull, stream_data, size));
+}
+
+/* the power goes after sector after sector: old or new (or not there), and nothing else touched */
+static void stream_cut(const char *path, uint32_t size, uint32_t piece, int k, uint32_t step)
+{
+    size_t bytes = (size_t)disk_sectors * 512;
+    uint8_t *start = malloc(bytes);
+    static state_t old, now;
+
+    memcpy(start, disk, bytes);
+    check(&old);
+    const file_t *o = lookup(&old, path);
+    stream_fill(size, k);
+    uint64_t wanted = hash_more(14695981039346656037ull, stream_data, size);
+    reset_disk_counts();
+    CHECK(stream_all(path, size, piece) == 0);
+    uint32_t total = written;
+    for (uint32_t at = 0; at < total; at += at < 12 || at + 24 > total ? 1 : step) {
+        memcpy(disk, start, bytes);
+        reset_disk_counts();
+        limit = at;
+        int r = stream_all(path, size, piece);
+        h6_job_cancel(&stream);                 /* the power is off: this writes nothing */
+        CHECK(!h6_job_active() && !outside);
+        check(&now);
+        CHECK(!now.errors && !now.badsets);
+        CHECK(others_same(&old, &now, path));
+        const file_t *f = lookup(&now, path);
+        int is_new = f && f->size == size && f->hash == wanted;
+        int is_old = o ? f && f->size == o->size && f->hash == o->hash : !f;
+        CHECK(is_new || is_old);
+        CHECK(r == -1 || is_new);
+    }
+    memcpy(disk, start, bytes);
+    free(start);
+}
+
+/* cancelled at any point: as before, to the sector outside the free clusters */
+static void stream_cancel(const char *path, uint32_t size)
+{
+    static state_t old, now;
+
+    stream_fill(size, 7);
+    check(&old);
+    reset_disk_counts();
+    CHECK(h6_stream_begin(&stream, raw, path, err, sizeof err) == 0);
+    CHECK(h6_job_active());
+    CHECK(h6_stream_write(&stream, stream_data, size, err, sizeof err) == 0);
+    CHECK(h6_job_step(&stream, err, sizeof err) == -1 && h6_job_active());      /* not for a stream */
+    CHECK(h6_write_file(raw, "x.cfg", "x", 1, err, sizeof err) == -1);
+    CHECK(h6_delete_file(raw, "baremetal/other.txt", err, sizeof err) == -1);
+    check(&now);
+    CHECK(others_same(&old, &now, 0));          /* nothing to see until the end */
+    h6_job_cancel(&stream);
+    CHECK(!h6_job_active() && !outside);
+    CHECK(h6_stream_write(&stream, stream_data, 1, err, sizeof err) == -1);
+    CHECK(h6_stream_end(&stream, err, sizeof err) == -1);
+    check(&now);
+    expect_clean(&now);
+    CHECK(others_same(&old, &now, 0));
+}
+
+static void stream_refused(const char *path, const char *reason)
+{
+    memcpy(kept, disk, (size_t)disk_sectors * 512);
+    reset_disk_counts();
+    CHECK(h6_stream_begin(&stream, raw, path, err, sizeof err) == -1);
+    if (!strstr(err, reason)) {
+        printf("  [%s] wanted \"%s\", got \"%s\" (stream %s)\n", label, reason, err, path);
+        CHECK(0);
+    }
+    CHECK(!written && !h6_job_active());
+    CHECK(!memcmp(kept, disk, (size_t)disk_sectors * 512));
+}
+
+static void streams(int ex)
+{
+    static const uint32_t per[] = { 1, 8, 64 };
+    for (int i = 0; i < 3; i++) {
+        make(ex, per[i], i, ex ? i : 0);
+        uint32_t cluster = per[i] * 512;
+        const char *a = per[i] == 1 ? "up.bin" : "baremetal/configs/up.bin";
+        const uint32_t sizes[] = { 0, 1, 512, 513, cluster - 1, cluster, cluster + 1, 3 * cluster + 5, 100000, 300000, 10, 0 };
+        for (int k = 0; k < 12; k++) {
+            stream_good(a, sizes[k], k % 3 == 0 ? 0 : k % 3 == 1 ? 16384 : 1000, k);
+            fsck();
+        }
+        stream_good("A file in the root.bin", 5000, 0, 3);      /* one made by others, replaced */
+        stream_good("baremetal/other.txt", 40000, 0, 4);
+        if (ex && per[i] == 1)          /* a root of one 512 byte cluster: make room for another name */
+            deleted("A file in the root.bin");
+        stream_cancel(a, 200000);
+        stream_cancel("new one.bin", 70000);
+        fsck();
+
+        stream_good(a, 3000, 0, 1);
+        stream_cut(a, 5000, 1000, 2, per[i] == 1 ? 1 : 3);
+        stream_cut(a, 0, 1000, 3, 1);
+        stream_cut(a, 150000, 16384, 4, 37);
+        stream_cut(per[i] == 1 ? "new.bin" : "baremetal/configs/new.bin", 4000, 0, 5, per[i] == 1 ? 1 : 3);
+
+        stream_refused("baremetal", "is a folder");
+        stream_refused("baremetal/nowhere/x", "no such folder");
+        stream_refused("a?b", "not allowed");
+        if (!ex) {
+            stream_good("A long file name.adf", 100, 0, 1);
+            stream_refused("ALONGF~1.ADF", "short name");
+        }
+        fsck();
+
+        /* more than there is room for: nothing is left of it, and the old file is there */
+        check(&before);
+        reset_disk_counts();
+        CHECK(h6_stream_begin(&stream, raw, a, err, sizeof err) == 0);
+        int r = 0;
+        for (int k = 0; k < 1000 && !r; k++)
+            r = h6_stream_write(&stream, stream_data, sizeof stream_data, err, sizeof err);
+        CHECK(r == -1 && !h6_job_active() && !outside);
+        CHECK(strstr(err, "not enough free space"));
+        check(&after);
+        expect_clean(&after);
+        CHECK(others_same(&before, &after, 0));
+        fsck();
+    }
+}
+
 int main(int argc, char **argv)
 {
     int rounds = argc > 1 ? atoi(argv[1]) : 3000;
@@ -1897,6 +2076,7 @@ int main(int argc, char **argv)
         printf("  deletes done\n");
         renames(ex);
         jobs(ex);
+        streams(ex);
         printf("  renames, create and copy done\n");
         largest(ex);
         failing(ex);

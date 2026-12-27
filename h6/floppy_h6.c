@@ -8,6 +8,9 @@
  * is read-only (adf_h6.c). The Amiga runs on while the
  * popup is up, but its picture stands still and it gets no keys or mouse.
  *
+ * The Machine page also has what belongs to the machine, not to a configuration: its name on the network
+ * (baremetal/network.txt) and the Wi-Fi network and passphrase (baremetal/wifi.txt, secret_h6.c).
+ *
  * Keys and mouse arrive while the USB driver looks at what has come in, so they only note what happened; drawing and
  * reading the stick come afterwards, from the machine's loop.
  */
@@ -29,6 +32,7 @@
 #include "config_write_h6.h"
 #include "usb_h6.h"
 #include "ecm_h6.h"
+#include "secret_h6.h"
 #include "net.h"
 #include "net_host.h"
 #include "support.h"
@@ -45,6 +49,7 @@
 #define DLG_Y       (BOX_Y + 56)
 #define CHOICES     400                 /* files offered for one setting */
 #define TYPED_MOST  32                  /* characters of a name typed here */
+#define HOST_MOST   31                  /* of the name on the network */
 #define PAGES       3
 #define NAME_MOST   64
 
@@ -121,7 +126,8 @@ static int cursor;                      /* on Configs, 0: the list, then the act
 static int settings;                    /* the Settings window is open */
 static int naming;                      /* a name is being typed, one of NAME_*: */
 enum { NAME_NEW = 1, NAME_COPY, NAME_RENAME };
-static char typed[TYPED_MOST + 1];
+static int want_zone;                   /* the time zone to be moved by so many half hours, and saved */
+static char typed[H6_WIFI_PASS_MOST + 1];       /* the longest thing typed here */
 static int typed_length;
 enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SET_NETWORK, SETTINGS };
 enum { TAB_SYSTEM, TAB_DRIVES, TAB_SOUND, TAB_NETWORK, DETAILS };
@@ -152,7 +158,7 @@ static int fresh;                       /* just opened: the picture behind is st
 
 /* what can be clicked, as the popup was last drawn */
 enum { PAGE, CLOSE, CONFIG, ROW,
-       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER, ZONE };
+       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER, ZONE, MACHINE };
 static struct spot { int16_t x, y, w, h, what, which; } spots[96];
 static int spot_count;
 
@@ -214,6 +220,16 @@ static void cycle(char *value, const choices_t *from, int way, int none)
         for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
             if (!(value[i] = from->path[at][i]))
                 break;
+}
+
+static void ticks(uint64_t *now, uint64_t *hz)
+{
+#ifdef __aarch64__
+    asm volatile("mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(*now), "=r"(*hz));
+#else
+    extern void test_ticks(uint64_t *now, uint64_t *hz);    /* a PC test's */
+    test_ticks(now, hz);
+#endif
 }
 
 static void say_note(const char *t);
@@ -582,6 +598,258 @@ static void walk(int way)
         drop_top = drop_at - drop_rows() + 1;
 }
 
+/* ---- the machine's own settings: its name on the network, and Wi-Fi ---- */
+
+enum { NAME_HOST = 7, NAME_SSID, NAME_PASS };  /* naming, after the Hard files page's */
+enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, MACHINE_ROWS };    /* what is marked on the Machine page */
+static int machine_cursor;
+static volatile int want_machine;               /* what has been typed is to be taken */
+static char machine_note[H6_CONFIG_ERR_MAX];
+static const char *typed_why;                   /* why what is typed was not taken */
+static char host[HOST_MOST + 1] = "a1200";
+static char ssid[H6_WIFI_SSID_MOST + 1], passphrase[H6_WIFI_PASS_MOST + 1];
+static uint8_t chip_id[H6_CHIP_ID];
+static int have_chip_id;
+static uint64_t wifi_seed;
+static int machine_loaded;                      /* a stick has been looked at */
+
+void h6_menu_secret(const uint8_t id[16], uint64_t seed)
+{
+    int any = 0;
+
+    for (int i = 0; i < H6_CHIP_ID; i++)
+        any |= chip_id[i] = id[i];
+    have_chip_id = any != 0;            /* all zeros: it was not there to be read */
+    wifi_seed = seed;
+}
+
+/* start_h6.c's takes the new name to the network at once */
+__attribute__((weak)) void h6_network_renamed(void)
+{
+}
+
+static int host_ok(const char *name, int n)
+{
+    if (n < 1 || n > HOST_MOST || name[0] == '-' || name[n - 1] == '-')
+        return 0;
+    for (int i = 0; i < n; i++) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'))
+            return 0;
+    }
+    return 1;
+}
+
+/* a whole file of baremetal/, share_open() done: its size, or -1 if it is not there or is more than room */
+static int read_small(const char *path, void *to, uint32_t room)
+{
+    share_entry_t file;
+
+    if (share_lookup(0, path, &file) != 1 || file.directory || file.size > room ||
+        share_read(&file, 0, to, (uint32_t)file.size) != (int32_t)file.size)
+        return -1;
+    return (int)file.size;
+}
+
+/* what the stick says, or with no such file the defaults. tell: the network is told of a new name */
+static void machine_load(int tell)
+{
+    static uint8_t data[256];
+    char name[HOST_MOST + 1] = "a1200";
+
+    ssid[0] = passphrase[0] = 0;                /* they are the stick's; the name stays while there is none */
+    if (!usb_h6_disk_sectors() || share_open(raw_read))
+        return;
+    machine_loaded = 1;
+    int size = read_small("baremetal/network.txt", data, sizeof data);
+    for (int at = 0; at < size; ) {             /* a line "hostname=name" */
+        int end = at;
+        while (end < size && data[end] != '\n' && data[end] != '\r')
+            end++;
+        int n = 0;
+        while (n < 9 && at + n < end && data[at + n] == (uint8_t)"hostname="[n])
+            n++;
+        if (n == 9 && host_ok((const char *)data + at + 9, end - at - 9)) {
+            for (n = 0; n < end - at - 9; n++)
+                name[n] = (char)data[at + 9 + n];
+            name[n] = 0;
+        }
+        at = end + 1;
+    }
+    size = read_small("baremetal/wifi.txt", data, sizeof data);
+    if (size >= 0 && have_chip_id)
+        h6_wifi_open(chip_id, data, (uint32_t)size, ssid, passphrase);
+    if (!same_text(name, host)) {
+        for (int i = 0; i <= HOST_MOST; i++)
+            host[i] = name[i];
+        if (tell)
+            h6_network_renamed();
+    }
+}
+
+const char *h6_menu_hostname(void)
+{
+    if (!machine_loaded)
+        machine_load(0);
+    return host;
+}
+
+/* a file of baremetal/: 0, or -1 with why in machine_note */
+static int machine_write(const char *path, const void *data, uint32_t size)
+{
+    const char *why = 0;
+
+    if (!usb_h6_disk_sectors() || share_open(raw_read))
+        why = "there is no stick";
+    else if (h6_write_file(stick_rw, path, data, size, machine_note, sizeof machine_note))
+        return -1;
+    else if (usb_h6_disk_flush())
+        why = "the stick did not take the flush";
+    if (!why) {
+        const char *done = "Saved.";
+        for (int i = 0; i == 0 || done[i - 1]; i++)
+            machine_note[i] = done[i];
+        return 0;
+    }
+    for (int i = 0; i == 0 || why[i - 1]; i++)
+        machine_note[i] = why[i];
+    return -1;
+}
+
+static void ask_machine(int what)
+{
+    const char *now = what == NAME_HOST ? host : what == NAME_SSID ? ssid : passphrase;
+
+    if (!usb_h6_disk_sectors())
+        return;
+    naming = what;
+    typed_why = 0;
+    machine_note[0] = 0;
+    for (typed_length = 0; now[typed_length]; typed_length++)
+        typed[typed_length] = now[typed_length];
+    typed[typed_length] = 0;
+    want_draw = 1;
+}
+
+/* what has been typed: checked, saved, and only then shown as the machine's */
+static void machine_accept(void)
+{
+    int what = naming, n = typed_length;
+
+    want_draw = 1;
+    if (what == NAME_HOST) {
+        static char line[sizeof "hostname=" + HOST_MOST + 1];
+        const char *name = n ? typed : "a1200";
+        int length = 0;
+
+        if (n && !host_ok(typed, n)) {
+            typed_why = "A name cannot start or end with a hyphen";
+            return;
+        }
+        for (const char *p = "hostname="; *p; p++)
+            line[length++] = *p;
+        for (const char *p = name; *p; p++)
+            line[length++] = *p;
+        line[length++] = '\n';
+        naming = 0;
+        if (machine_write("baremetal/network.txt", line, (uint32_t)length) || same_text(name, host))
+            return;
+        int i = 0;
+        for (; name[i]; i++)
+            host[i] = name[i];
+        host[i] = 0;
+        h6_network_renamed();
+    } else if (what == NAME_SSID || what == NAME_PASS) {
+        static uint8_t file[H6_WIFI_FILE];
+        uint64_t now, hz;
+
+        if (what == NAME_PASS && n && n < 8) {
+            typed_why = "A passphrase is 8 to 63 characters";
+            return;
+        }
+        naming = 0;
+        if (!have_chip_id) {
+            const char *why = "Not saved: this machine's chip ID could not be read";
+            for (int i = 0; i == 0 || why[i - 1]; i++)
+                machine_note[i] = why[i];
+            return;
+        }
+        ticks(&now, &hz);
+        h6_wifi_seal(chip_id, now ^ wifi_seed, what == NAME_SSID ? typed : ssid, what == NAME_PASS ? typed : passphrase,
+                     file);
+        if (machine_write("baremetal/wifi.txt", file, sizeof file))
+            return;
+        char *to = what == NAME_SSID ? ssid : passphrase;
+        for (int i = 0; i <= n; i++)
+            to[i] = typed[i];
+    }
+}
+
+/* the character of a key, as a US keyboard has it, or 0 */
+static char character(uint8_t k, int shift)
+{
+    static const char digits[] = "1234567890", shifted[] = "!@#$%^&*()";
+    /* from 0x2d: - = [ ] \, the international key, ; ' ` , . / */
+    static const char marks[] = "-=[]\\\\;'`,./", marks_shifted[] = "_+{}||:\"~<>?";
+
+    if (k >= 0x04 && k <= 0x1d)
+        return (char)((shift ? 'A' : 'a') + k - 0x04);
+    if (k >= 0x1e && k <= 0x27)
+        return shift ? shifted[k - 0x1e] : digits[k - 0x1e];
+    if (k >= 0x2d && k <= 0x38)
+        return shift ? marks_shifted[k - 0x2d] : marks[k - 0x2d];
+    return k == 0x2c ? ' ' : 0;
+}
+
+/* a key while one of the machine's fields is being typed */
+static void type_machine(uint8_t k, int shift)
+{
+    int most = naming == NAME_HOST ? HOST_MOST : naming == NAME_SSID ? H6_WIFI_SSID_MOST : H6_WIFI_PASS_MOST;
+
+    if (k == KEY_ESCAPE) {
+        naming = 0;
+    } else if (k == KEY_RETURN || k == KEY_ENTER) {
+        want_machine = 1;
+    } else if (k == 0x2a || k == 0x4c) {        /* Backspace; Del takes it all */
+        if (typed_length)
+            typed[typed_length = k == 0x4c ? 0 : typed_length - 1] = 0;
+        typed_why = 0;
+    } else {
+        char c = character(k, shift);
+        if (naming == NAME_HOST && !host_ok((const char[]){ 'a', c, 'a' }, 3))
+            c = 0;
+        if (c && typed_length < most) {
+            typed[typed_length++] = c;
+            typed[typed_length] = 0;
+            typed_why = 0;
+        }
+    }
+    want_draw = 1;
+}
+
+/* a key on the Machine page */
+static void press_machine(uint8_t k)
+{
+    if (k == KEY_ESCAPE) {
+        want_close = 1;
+    } else if (k == KEY_TAB) {
+        page = 2;
+        cursor = 0;
+        list_configs(edit_name);        /* the stick may have changed since this page was last up */
+        want_draw = 1;
+    } else if (!usb_h6_disk_sectors()) {
+        return;
+    } else if (k == KEY_UP || k == KEY_DOWN) {
+        int to = machine_cursor + (k == KEY_UP ? -1 : 1);
+        machine_cursor = to < 0 ? 0 : to >= MACHINE_ROWS ? MACHINE_ROWS - 1 : to;
+        want_draw = 1;
+    } else if ((k == KEY_LEFT || k == KEY_RIGHT) && machine_cursor == AT_ZONE) {
+        want_zone = k == KEY_LEFT ? -1 : 1;
+    } else if ((k == KEY_RETURN || k == KEY_ENTER) && machine_cursor != AT_ZONE) {
+        ask_machine(NAME_HOST + machine_cursor - AT_HOST);
+    }
+}
+
 /* a key while a name is being typed */
 static void type(uint8_t k, int shift)
 {
@@ -634,6 +902,7 @@ static int running(const char *name)
 }
 
 static void take_disks(void);
+static int strip_shown(void);
 static int running_machine(void);
 
 static void open_settings(void)
@@ -658,6 +927,8 @@ static void shut_settings(int keep)
         edit = saved;
         if (running_machine())
             h6_audio_sounds(edit.floppyclick, edit.hardsound);
+        if (strip_shown())
+            take_disks();           /* as load_chosen() */
     }
     drag = 0;
     settings = cursor = 0;
@@ -1352,11 +1623,11 @@ static void hf_work(void)
     }
 }
 
-static int want_zone;                   /* the time zone to be moved by so many half hours, and saved */
-
 static void press(uint8_t k, int shift)
 {
-    if (naming && page != 1) {
+    if (naming && page == 1) {
+        type_machine(k, shift);
+    } else if (naming) {
         if (naming >= NAME_HF_NEW && !hf_adf && (k == KEY_LEFT || k == KEY_RIGHT)) {
             hf_size = (hf_size + (k == KEY_LEFT ? HF_SIZES - 1 : 1)) % HF_SIZES;
             want_draw = 1;
@@ -1373,16 +1644,7 @@ static void press(uint8_t k, int shift)
         if (page == 1)
             want_draw = 1;
     } else {
-        if (k == KEY_ESCAPE) {
-            want_close = 1;
-        } else if (k == KEY_TAB) {
-            page = 2;
-            cursor = 0;
-            list_configs(edit_name);        /* the stick may have changed since this page was last up */
-            want_draw = 1;
-        } else if ((k == KEY_LEFT || k == KEY_RIGHT) && usb_h6_disk_sectors()) {
-            want_zone = k == KEY_LEFT ? -1 : 1;
-        }
+        press_machine(k);
     }
 }
 
@@ -1402,7 +1664,7 @@ int h6_menu_keyboard(const uint8_t report[8])
         if (k == KEY_HOME || k == KEY_F12) {
             static uint64_t opened;
             uint64_t now, hz;
-            asm volatile("mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(now), "=r"(hz));
+            ticks(&now, &hz);
             if (opened && now - opened < hz / 2) {
                 want_pick = 1;              /* twice: DF0's picker */
                 quick_return = 1;
@@ -1512,6 +1774,13 @@ static int eject(int d)
     return 0;
 }
 
+/* an image that has been read from file goes into a ready drive */
+static void put_in(int into, const share_entry_t *file, const void *image, uint32_t size, int at_once)
+{
+    h6_disk_change(into, file, image, size, at_once);
+    utf8_path(in_path[into], "floppies/", file->name);
+}
+
 /* read an image and put it in DF0, with the change of disk the Amiga can see. -2: the disk in there has to stay */
 static int insert(int into, const share_entry_t *file, int at_once)
 {
@@ -1527,10 +1796,9 @@ static int insert(int into, const share_entry_t *file, int at_once)
     uint32_t size = (uint32_t)file->size;
     uint8_t *image = calloc(1, size);
     int ok = image && share_read(file, 0, image, size) == (int32_t)size;
-    if (ok) {
-        h6_disk_change(into, file, image, size, at_once);
-        utf8_path(in_path[into], "floppies/", file->name);
-    } else
+    if (ok)
+        put_in(into, file, image, size, at_once);
+    else
         kprintf("[H6] could not read the disk image\n");
     free(image);
     return ok ? 0 : -1;
@@ -1757,6 +2025,8 @@ static void do_stick_setup(void)
     list_configs(edit_name);
 }
 
+static int strip_shown(void);
+
 static void load_chosen(void)
 {
     if (!config_count || !usb_h6_disk_sectors() || share_open(raw_read))
@@ -1766,6 +2036,9 @@ static void load_chosen(void)
     name_edit(configs[config_chosen]);
     saved = edit;
     on_stick = 1;
+    /* the drives of the running Amiga show what is in them, which may have been changed over the network */
+    if (strip_shown())
+        take_disks();
 }
 
 /* the configurations on the stick, the one in use marked */
@@ -2459,7 +2732,7 @@ static int caret_lit(void)
 {
     uint64_t now, hz;
 
-    asm volatile("mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(now), "=r"(hz));
+    ticks(&now, &hz);
     return !(now / (hz / 2) & 1);          /* half a second each way */
 }
 
@@ -2698,6 +2971,75 @@ static void network_status(char out[96])
     out[n] = 0;
 }
 
+/* a value in a box, on two lines if one is not enough for all of it; where its last line ends: *end_x, *end_y */
+static void long_text(volatile uint32_t *tv, int x, int y, int wide, const char *value, uint32_t ink, uint32_t paper,
+                      int *end_x, int *end_y)
+{
+    static char first[H6_WIFI_PASS_MOST + 1];
+    int n = 0, w = 0;
+
+    while (value[n] && w + glyph(gui_regular_glyphs, value[n])->wide <= wide) {
+        w += glyph(gui_regular_glyphs, value[n])->wide;
+        first[n] = value[n];
+        n++;
+    }
+    first[n] = 0;
+    text(tv, x, y, wide, first, 0, ink, paper);
+    if (value[n]) {
+        y += GUI_HIGH + 1;
+        text(tv, x, y, wide, value + n, 0, ink, paper);
+        w = width(value + n, 0);
+        w = w > wide ? wide : w;
+    }
+    if (end_x) {
+        *end_x = x + w;
+        *end_y = y;
+    }
+}
+
+/* one of the machine's fields: its label and a box to click */
+static void field(volatile uint32_t *tv, int x, int y, int label_w, int w, int high, const char *label,
+                  const char *value, int which)
+{
+    int on = usb_h6_disk_sectors() != 0;
+    uint32_t face = on && machine_cursor == which ? ACCENT : PANEL;
+
+    text(tv, x, y + 5, label_w - 8, label, 0, on ? INK : FAINT, PANEL);
+    box(tv, x + label_w, y, w, high, face, 1);
+    long_text(tv, x + label_w + 10, y + (which == AT_PASS ? 4 : 5), w - 20, value[0] ? value : "none",
+              on && value[0] ? INK : FAINT, face, 0, 0);
+    if (on)
+        spot(x + label_w, y, w, high, MACHINE, which);
+}
+
+/* the box a machine's field is typed in */
+static void draw_typing(volatile uint32_t *tv)
+{
+    static const char *const titles[] = { "Name on the network", "Wi-Fi network name (SSID)", "Wi-Fi passphrase" };
+    static const char *const hints[] = {
+        "Letters, digits and hyphens, up to 31. Empty: a1200", "Up to 32 characters. Empty: none",
+        "8 to 63 characters. Empty: none"
+    };
+    int x = TV_W / 2 - 380, at = TV_H / 2 - 110, end_x, end_y;
+
+    spot_count = 0;                     /* nothing behind it can be clicked */
+    box(tv, x, at, 760, 220, PANEL, 0);
+    fill(tv, x + 2, at + 2, 756, 3, ACCENT);
+    text(tv, x + 20, at + 20, 720, titles[naming - NAME_HOST], 1, INK, PANEL);
+    box(tv, x + 20, at + 56, 720, 54, FIELD, 1);
+    if (typed_length) {
+        long_text(tv, x + 30, at + 60, 696, typed, INK, FIELD, &end_x, &end_y);
+        caret_at(end_x + 1, end_y);
+    } else {
+        text(tv, x + 38, at + 62, 690, "type, then Return", 0, FAINT, FIELD);
+        caret_at(x + 30, at + 62);
+    }
+    text(tv, x + 20, at + 122, 720, typed_why ? typed_why : hints[naming - NAME_HOST], 0, typed_why ? INK : FAINT, PANEL);
+    text(tv, x + 20, at + 176, 440, "Del empties the field", 0, FAINT, PANEL);
+    button(tv, x + 490, at + 170, 120, "OK", 1, YES, 0);
+    button(tv, x + 620, at + 170, 120, "Cancel", 0, NO, 0);
+}
+
 static void draw(volatile uint32_t *tv)
 {
     static int blanked;
@@ -2764,7 +3106,19 @@ static void draw(volatile uint32_t *tv)
         };
         for (int i = 0; i < 6; i++)
             off_row(tv, BOX_X + 24, BOX_Y + 160 + i * 40, 560, network[i][0], network[i][1]);
-        text(tv, BOX_X + 24, foot, BOX_W - 48, "Tab turns the page, Esc closes", 0, FAINT, PANEL);
+        text(tv, BOX_X + 24, foot, BOX_W - 48, machine_note[0] ? machine_note :
+             "Up and Down pick a field, Return types in it, Tab turns the page, Esc closes", 0,
+             machine_note[0] ? INK : FAINT, PANEL);
+
+        /* Wi-Fi: only the place to keep it, for now */
+        text(tv, BOX_X + 24, BOX_Y + 405, 60, "Wi-Fi", 1, INK, PANEL);
+        text(tv, BOX_X + 100, BOX_Y + 405, BOX_W - 124,
+             "This does not connect to anything yet: there is no Wi-Fi driver.", 0, FAINT, PANEL);
+        field(tv, BOX_X + 24, BOX_Y + 436, 130, BOX_W - 178, 30, "SSID", ssid, AT_SSID);
+        field(tv, BOX_X + 24, BOX_Y + 474, 130, BOX_W - 178, 52, "Passphrase", passphrase, AT_PASS);
+        text(tv, BOX_X + 154, BOX_Y + 534, BOX_W - 178, usb_h6_disk_sectors() ?
+             "Saved encrypted on the stick, to be read by this A1200 only." :
+             "Plug in a USB drive to change these.", 0, FAINT, PANEL);
 
         int x = BOX_X + 620;
         char zone[12], date[20];
@@ -2782,8 +3136,9 @@ static void draw(volatile uint32_t *tv)
             box(tv, x + 330, BOX_Y + 160, 40, 30, PANEL, 1);
             text(tv, x + 330 + (40 - width("+", 1)) / 2, BOX_Y + 165, 32, "+", 1, FAINT, PANEL);
         }
-        box(tv, x + 190, BOX_Y + 160, 130, 30, PANEL, 1);
-        text(tv, x + 200, BOX_Y + 165, 115, zone, 0, INK, PANEL);
+        uint32_t zone_face = usb_h6_disk_sectors() && machine_cursor == AT_ZONE ? ACCENT : PANEL;
+        box(tv, x + 190, BOX_Y + 160, 130, 30, zone_face, 1);
+        text(tv, x + 200, BOX_Y + 165, 115, zone, 0, INK, zone_face);
         text(tv, x, BOX_Y + 205, 130, "Date and time", 0, INK, PANEL);
         text(tv, x + 140, BOX_Y + 205, 240, date, 0, INK, PANEL);
         if (!usb_h6_disk_sectors())
@@ -2793,7 +3148,12 @@ static void draw(volatile uint32_t *tv)
             text(tv, x, BOX_Y + 271, 456, "Left and Right change it too.", 0, FAINT, PANEL);
         }
 
+        text(tv, x, BOX_Y + 305, 456, "Name on the network", 1, INK, PANEL);
+        field(tv, x, BOX_Y + 336, 70, 380, 30, "Name", host, AT_HOST);
+        text(tv, x, BOX_Y + 372, 456, "Sent to the router, which may know it by this.", 0, FAINT, PANEL);
     }
+    if (naming)
+        draw_typing(tv);
 }
 
 /* the pointer, and what was under it */
@@ -2931,10 +3291,17 @@ static void click(void)
             hf_size = s->which;
             break;
         case ZONE:
+            machine_cursor = 0;
             want_zone = s->which ? 1 : -1;
             break;
+        case MACHINE:
+            machine_cursor = s->which;
+            ask_machine(NAME_HOST + s->which - AT_HOST);
+            break;
         case YES:
-            if (page == 0 || page == 3) {
+            if (page == 1) {
+                want_machine = 1;
+            } else if (page == 0 || page == 3) {
                 if (hf_asking)
                     want_hf_delete = 1;
                 else if (typed_length)
@@ -2981,6 +3348,9 @@ static int menu_poll(volatile uint32_t *tv)
         want_load = want_save = want_default = want_named = want_delete = want_setup = want_ok = want_stop = 0;
         want_hf_name = want_hf_delete = want_hf_cancel = hf_asking = 0;
         want_swap = 0;
+        want_machine = machine_cursor = 0;
+        machine_note[0] = 0;
+        machine_load(1);
         drop = -1;
         up = 1;
         stick_sectors = usb_h6_disk_sectors();
@@ -2995,6 +3365,9 @@ static int menu_poll(volatile uint32_t *tv)
             h6_machine_stop();
             h6_menu_open();              /* show why, rather than leaving a black screen */
         }
+        machine_note[0] = 0;
+        machine_load(1);
+        want_draw = 1;
         if (up) {
             if (setup_asking && !sectors) {
                 setup_asking = 0;           /* the stick it was asking about is gone */
@@ -3019,19 +3392,25 @@ static int menu_poll(volatile uint32_t *tv)
         click();
     }
     hf_work();
+    if (want_machine) {
+        want_machine = 0;
+        if (naming >= NAME_HOST)
+            machine_accept();
+    }
     if (want_zone) {
         char line[H6_CLOCK_FILE];
         h6_clock_zone_set(h6_clock_zone() + 30 * want_zone);
         want_zone = 0;
         want_draw = 1;
         if (usb_h6_disk_sectors() && !share_open(raw_read) &&
-            !h6_write_file(stick_rw, "baremetal/time.txt", line, (uint32_t)h6_clock_file(line), note_line, sizeof note_line))
+            !h6_write_file(stick_rw, "baremetal/time.txt", line, (uint32_t)h6_clock_file(line), machine_note,
+                           sizeof machine_note))
             usb_h6_disk_flush();
     }
     if (page == 1) {                        /* its clock moves */
         static int shown;
         uint64_t now, hz;
-        asm volatile("mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(now), "=r"(hz));
+        ticks(&now, &hz);
         if (shown != (int)(now / hz)) {
             shown = (int)(now / hz);
             want_draw = 1;
@@ -3200,4 +3579,302 @@ int h6_menu_poll(volatile uint32_t *tv)
     }
     h6_store_hold(job_on);
     return result;
+}
+
+/*
+ * ---- for the network API (api_h6.c): what the screen does, asked for from elsewhere. From the machine's loop, before
+ * h6_menu_poll() ----
+ */
+
+/* the settings on the screen are the stick's, but for disks that have been changed in the running Amiga since */
+static int unedited(void)
+{
+    static h6_config_t as_run;
+
+    if (h6_config_same(&edit, &saved))
+        return 1;
+    if (!running_machine())
+        return 0;
+    as_run = saved;
+    for (int d = 0; d < units; d++) {
+        char *to = disk_of(&as_run, d);
+        for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
+            if (!(to[i] = in_path[d][i]))
+                break;
+    }
+    return h6_config_same(&edit, &as_run);
+}
+
+int h6_menu_busy(void)
+{
+    if (job_on || want_pick)
+        return 1;
+    if (!up)
+        return 0;                   /* what was being asked when it closed is gone with it */
+    return naming || asking || setup_asking || hf_asking || drop >= 0 || want_ok || want_save || want_default ||
+           want_named || want_delete || want_setup || want_use || want_machine || want_swap || want_close ||
+           want_hf_name || want_hf_delete || want_hf_cancel || (settings && !unedited());
+}
+
+int h6_menu_units(void)
+{
+    return units;
+}
+
+const char *h6_menu_disk(int drive)
+{
+    /* all four: a disk that could not be saved stays in its drive when the machine is given fewer */
+    return drive >= 0 && drive < DRIVES ? in_path[drive] : "";
+}
+
+/* the screen shows what is now in the drives */
+static void disks_shown(void)
+{
+    if (!up)
+        return;
+    if (strip_shown() || (settings && running_machine()))
+        take_disks();
+    want_draw = 1;
+}
+
+/* the drive has just been through h6_floppy_ready() */
+void h6_menu_mount(int drive, const share_entry_t *file, const void *image, uint32_t size)
+{
+    if (drive < 0 || drive >= units)
+        return;
+    put_in(drive, file, image, size, 0);
+    disks_shown();
+}
+
+int h6_menu_eject(int drive, int discard)
+{
+    if (drive < 0 || drive >= units)
+        return -1;
+    /* the first refusal of a disk that cannot be saved is remembered: the second time it goes */
+    if (h6_disk_eject(drive) && (!discard || h6_disk_eject(drive)))
+        return -1;
+    in_path[drive][0] = 0;
+    disks_shown();
+    return 0;
+}
+
+static const choices_t *offered_of(int what)
+{
+    return what == H6_MENU_ROMS ? &roms : what == H6_MENU_HARDFILES ? &drives :
+           what == H6_MENU_FLOPPIES ? &floppies : &folders;
+}
+
+int h6_menu_offer(int what)
+{
+    if (!up || drop < 0)            /* a list that is down is showing these */
+        scan_choices();
+    return offered_of(what)->count;
+}
+
+const char *h6_menu_offered(int what, int i)
+{
+    const choices_t *from = offered_of(what);
+
+    return i >= 0 && i < from->count ? from->path[i] : "";
+}
+
+/* "baremetal/configs/NAME.cfg", with share_open() done: 1 there, and found gets the name as the stick has it */
+static int config_at(const char *name, char found[H6_CONFIG_NAME_MAX + 1])
+{
+    static char path[sizeof "baremetal/configs/" + H6_CONFIG_NAME_MAX + 4];
+    share_entry_t file;
+    int n = 0;
+
+    config_path(path, "baremetal/configs/", name);
+    if (share_lookup(0, path, &file) != 1 || file.directory)
+        return 0;
+    while (file.name[n] && n < H6_CONFIG_NAME_MAX + 4)
+        n++;
+    n -= 4;
+    if (found) {
+        for (int i = 0; i < n; i++)
+            found[i] = file.name[i];
+        found[n < 0 ? 0 : n] = 0;
+    }
+    return 1;
+}
+
+static int say_why(char *err, uint32_t errlen, const char *why, int code)
+{
+    uint32_t i = 0;
+
+    for (; why[i] && i + 1 < errlen; i++)
+        err[i] = why[i];
+    if (errlen)
+        err[i] = 0;
+    return code;
+}
+
+#define NO_STICK(err, errlen)   say_why(err, errlen, "there is no stick", H6_MENU_CONFLICT)
+#define NOT_THERE(err, errlen)  say_why(err, errlen, "there is no such configuration", H6_MENU_NOT_FOUND)
+
+int h6_menu_config_find(const char *name, char found[H6_CONFIG_NAME_MAX + 1], char *err, uint32_t errlen)
+{
+    if (!usb_h6_disk_sectors() || share_open(raw_read))
+        return NO_STICK(err, errlen);
+    return config_at(name, found) ? H6_MENU_OK : NOT_THERE(err, errlen);
+}
+
+/* the stick has been written for someone else than the screen: the reason, if it failed, goes to them */
+static int written(int failed, char *err, uint32_t errlen)
+{
+    int r = failed ? say_why(err, errlen, note_line, H6_MENU_CONFLICT) : H6_MENU_OK;
+
+    note_line[0] = 0;
+    h6_wrote();
+    return r;
+}
+
+/* what the screen lists and shows may no longer be so. mark: the configuration to stay on */
+static void stick_shown(const char *mark)
+{
+    static char keep[H6_CONFIG_NAME_MAX + 1];
+    int i = 0;
+
+    if (!up)
+        return;
+    for (; mark[i] && i < H6_CONFIG_NAME_MAX; i++)
+        keep[i] = mark[i];
+    keep[i] = 0;
+    if (settings)
+        shut_settings(1);           /* nothing was edited there: h6_menu_busy() */
+    list_configs(keep);
+    if (config_count)
+        load_chosen();
+    else
+        on_stick = 0;
+    want_lists = 1;
+    want_draw = 1;
+}
+
+/* the same name but for case, as FAT has it */
+static int same_name(const char *a, const char *b)
+{
+    while (*a && lower((uint8_t)*a) == lower((uint8_t)*b))
+        a++, b++;
+    return lower((uint8_t)*a) == lower((uint8_t)*b);
+}
+
+int h6_menu_config_write(const char *name, const char *text, uint32_t length, char *err, uint32_t errlen)
+{
+    static h6_config_t config;
+
+    if (!usb_h6_disk_sectors() || share_open(raw_read))
+        return NO_STICK(err, errlen);
+    if (h6_config_parse(&config, text, length, err, errlen) || h6_config_validate(&config, 0, err, errlen))
+        return H6_MENU_BAD;
+    note_line[0] = 0;
+    int r = written(write_file(name, ".cfg", text, (int)length), err, errlen);
+    stick_shown(edit_name);
+    return r;
+}
+
+int h6_menu_config_delete(const char *name, char *err, uint32_t errlen)
+{
+    static char found[H6_CONFIG_NAME_MAX + 1], standard[H6_CONFIG_NAME_MAX + 1];
+    char why[H6_CONFIG_ERR_MAX];
+    int r = h6_menu_config_find(name, found, err, errlen);
+
+    if (r)
+        return r;
+    note_line[0] = 0;
+    /* a default.txt that named it goes first, so it never names nothing */
+    int failed = h6_config_default(standard, why, sizeof why) == 1 && same_name(standard, found) &&
+                 delete_file("default.txt", "");
+    r = written(failed || delete_file(found, ".cfg"), err, errlen);
+    stick_shown(edit_name);
+    return r;
+}
+
+/* default.txt names name: 0, or -1 with why in note_line */
+static int write_default(const char *name)
+{
+    static char text[2 * H6_CONFIG_NAME_MAX + 16];
+    int length = h6_config_format_default(name, text, sizeof text);
+
+    if (length < 0) {
+        say_note("that name cannot be the default");
+        return -1;
+    }
+    return write_file("default.txt", "", text, length);
+}
+
+int h6_menu_config_rename(const char *name, const char *to, char *err, uint32_t errlen)
+{
+    static char found[H6_CONFIG_NAME_MAX + 1], standard[H6_CONFIG_NAME_MAX + 1];
+    static char path[sizeof "baremetal/configs/" + H6_CONFIG_NAME_MAX + 4], file[H6_CONFIG_NAME_MAX + 5];
+    char why[H6_CONFIG_ERR_MAX];
+    int r = h6_menu_config_find(name, found, err, errlen);
+
+    if (r)
+        return r;
+    if (!same_name(found, to) && config_at(to, 0))
+        return say_why(err, errlen, "there is one with that name already", H6_MENU_CONFLICT);
+    int was_default = h6_config_default(standard, why, sizeof why) == 1 && same_name(standard, found);
+    config_path(path, "baremetal/configs/", found);
+    config_path(file, "", to);
+    note_line[0] = 0;
+    if (h6_rename_file(stick_rw, path, file, note_line, sizeof note_line))
+        return written(1, err, errlen);
+    int failed = 0;
+    if (usb_h6_disk_flush()) {
+        say_note("the stick did not take the flush");
+        failed = 1;
+    }
+    if (h6_setup_active() && same_name(found, h6_setup_name()))
+        h6_setup_renamed(to);
+    if (was_default && !failed)
+        failed = write_default(to);
+    r = written(failed, err, errlen);
+    stick_shown(same_name(edit_name, found) ? to : edit_name);
+    return r;
+}
+
+int h6_menu_config_default(const char *name, char *err, uint32_t errlen)
+{
+    static char found[H6_CONFIG_NAME_MAX + 1];
+    share_entry_t file;
+    int failed = 0;
+
+    if (name) {
+        int r = h6_menu_config_find(name, found, err, errlen);
+        if (r)
+            return r;
+    } else if (!usb_h6_disk_sectors() || share_open(raw_read)) {
+        return NO_STICK(err, errlen);
+    }
+    note_line[0] = 0;
+    if (name)
+        failed = write_default(found);
+    else if (share_lookup(0, "baremetal/configs/default.txt", &file) == 1)
+        failed = delete_file("default.txt", "");
+    int r = written(failed, err, errlen);
+    stick_shown(edit_name);
+    return r;
+}
+
+/* stop the Amiga, and leave the screen up as its own Stop does */
+void h6_menu_stop(void)
+{
+    h6_machine_stop();
+    if (up)
+        want_draw = 1;
+    else
+        h6_menu_open();
+}
+
+/* as Start, with the configuration already chosen (setup_h6.c): from cold if stopped, and the screen away */
+void h6_menu_start(void)
+{
+    want_open = 0;
+    if (h6_machine_stopped())
+        h6_machine_start();
+    if (up)
+        want_close = 1, want_restart = 0;
+    h6_reset_request();
 }

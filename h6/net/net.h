@@ -93,7 +93,9 @@ uint32_t ns_lookups_done(void);
 /* 0 to NET_SOCKETS - 1, or -NS_EMFILE, -NS_ENOBUFS, -NS_EINVAL */
 int ns_socket(int type);
 int ns_close(int s);
-/* close everything: the Amiga was reset */
+/* the socket is the machine's own, not the Amiga's: ns_reset_sockets() leaves it, and what it accepts */
+int ns_keep(int s);
+/* close everything but those: the Amiga was reset */
 void ns_reset_sockets(void);
 
 int ns_bind(int s, uint32_t ip, uint16_t port);                /* ip 0: any; port 0: pick one */

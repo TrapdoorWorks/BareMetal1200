@@ -24,6 +24,8 @@
 #include "mmu.h"
 #include "ide_h6.h"
 #include "floppy_h6.h"
+#include "write_h6.h"
+#include "ftp_h6.h"
 #include "stick_h6.h"
 #include "rtg_h6.h"
 #include "setup_h6.h"
@@ -31,6 +33,7 @@
 #include "dosdir_h6.h"
 #include "store_h6.h"
 #include "bsd_h6.h"
+#include "api_h6.h"
 
 /* The screen: set up by the boot loader, and passed by Emu68 to the program it runs. Zero without a picture. */
 uint16_t *framebuffer;
@@ -52,6 +55,10 @@ uint32_t fb_height;
 #define THEA_NOTE       0x0700011cUL
 #define NOTE_OFF        0x54484f46u
 #define NOTE_REBOOT     0x54484541u
+#define NOTE_AMIGA      0x5448454du     /* restart, and into this again, not Linux */
+/* left at each start by a boot loader that knows NOTE_AMIGA. An older one would take that note for none and wait */
+#define THEA_CAN        0x07000118UL
+#define CAN_AMIGA       0x54484d31u
 
 /* in src/aarch64/mmu.c; mmu.h does not declare it */
 void mmu_unmap(uintptr_t virt, uintptr_t length);
@@ -161,6 +168,18 @@ void h6_boards_reset(void)
     h6_bsd_allow_network(!h6_setup_active() || h6_setup()->network);
     h6_bsd_reset();
     boards_list();
+}
+
+/* a byte of the Amiga's chip or fast memory for the network API, or 0: nothing else is to be read */
+const volatile uint8_t *h6_amiga_ram(uint32_t address)
+{
+    uintptr_t phys = 0;
+
+    if (address < H6_CHIP_SIZE && chip_phys)
+        phys = chip_phys + address;
+    else if (h6_setup()->fastmem && fast_phys && address >= FAST_ADDR && address < FAST_ADDR + FAST_SIZE)
+        phys = fast_phys + (address - FAST_ADDR);
+    return phys ? (const volatile uint8_t *)(0xffffff9000000000UL + phys) : 0;
 }
 
 /* 1 if the address was a board's */
@@ -337,6 +356,75 @@ static int drive_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int w
     return result;
 }
 
+/* the files the hard drive units have, below baremetal/ */
+static char attached[H6_STICK_DRIVES][H6_CONFIG_PATH_MAX + 1];
+
+static void attached_as(int unit, const char *path)
+{
+    int i = 0;
+    for (; path[i] && i < H6_CONFIG_PATH_MAX; i++)
+        attached[unit][i] = path[i];
+    attached[unit][i] = 0;
+}
+
+static uint8_t fold_utf8(uint8_t c, uint8_t before)
+{
+    if (c >= 'A' && c <= 'Z')
+        return c + 32;
+    return before == 0xc3 && c >= 0x80 && c <= 0x9e && c != 0x97 ? c + 32 : c;
+}
+
+/* is "used" the file at path, or in the folder at path? */
+static int holds(const char *path, const char *used)
+{
+    const uint8_t *a = (const uint8_t *)path, *b = (const uint8_t *)used;
+    uint8_t pa = 0, pb = 0;
+
+    while (*b == '/')
+        b++;
+    while (*a) {
+        if (fold_utf8(*a, pa) != fold_utf8(*b, pb))
+            return 0;
+        pa = *a++;
+        pb = *b++;
+        while (pb == '/' && *b == '/')
+            b++;
+    }
+    return !*b || *b == '/';
+}
+
+/* ftp_h6.c: what FTP must not change */
+int h6_ftp_in_use(const char *path)
+{
+    for (int u = 0; u < H6_STICK_DRIVES; u++)
+        if (holds(path, attached[u]))
+            return 1;
+    for (int d = 0; d < 4; d++) {
+        const char *disk = h6_menu_disk(d);
+        /* h6_floppy_boot()'s two lie in baremetal/ itself, though the menu says floppies/ */
+        if (holds(path, disk) || (holds("floppies/df0.adf", disk) && holds(path, "df0.adf")) ||
+            (holds("floppies/df1.adf", disk) && holds(path, "df1.adf")))
+            return 1;
+    }
+    return 0;
+}
+
+int h6_ftp_screen_busy(void) { return h6_menu_busy(); }
+void h6_ftp_reboot(void) { h6_reboot_request(); }
+
+/* on only if baremetal/api.txt says so */
+static void ftp_start_h6(void)
+{
+    static char text[2048];
+    share_entry_t file;
+
+    if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) || h6_config_file("api.txt", &file) != 1 ||
+        file.size > sizeof text || share_read(&file, 0, text, (uint32_t)file.size) != (int32_t)file.size)
+        return;
+    if (h6_ftp_start(usb_h6_disk, text, (uint32_t)file.size))
+        kprintf("[H6] FTP on, port 21\n");
+}
+
 /* without a drive in the ROM file, the one on the stick */
 static void drive_from_stick(void)
 {
@@ -349,6 +437,8 @@ static void drive_from_stick(void)
         return;
     }
     h6_ide_attach_disk(0, sectors, drive_rw);
+    attached_as(0, "drive.hdf");
+    attached_as(1, "drive.vhd");
     kprintf("[H6] hard drive from the stick, %d MB\n", (int)(sectors / 2048));
 }
 
@@ -397,11 +487,12 @@ static void floppy_light(int on)
 /* to the boot loader. Writes to the stick are done when they return; what it still holds in itself it is asked to store */
 static void power_reset(int reboot)
 {
-    kprintf("[H6] power button: %s\n", reboot ? "restarting" : "shutting down");
+    kprintf("[H6] %s\n", reboot ? "restarting" : "shutting down");
     if (usb_h6_disk_flush())
         kprintf("[H6] the stick did not take the flush\n");
     map_device(THEA_NOTE);              /* only now: until here the 68000 cannot reach the RTC */
-    wr32le(THEA_NOTE, reboot ? NOTE_REBOOT : NOTE_OFF);
+    uint32_t again = rd32le(THEA_CAN) == CAN_AMIGA ? NOTE_AMIGA : NOTE_REBOOT;
+    wr32le(THEA_NOTE, reboot ? again : NOTE_OFF);
     __asm__ volatile("dsb sy");
     register uint64_t x0 __asm__("x0") = 0x84000009;        /* PSCI SYSTEM_RESET */
     __asm__ volatile("smc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
@@ -416,13 +507,27 @@ static void power_reset(int reboot)
  * no write for 2 seconds; a program that never stops writing is given 30. Called each turn of the machine, with the
  * chips' lock held, so it never waits here.
  */
+static int asked;                   /* 1 to shut down, 2 to restart */
+static uint64_t asked_at;
+
+/* a restart asked for over the network: the same careful one as a long press. From the machine's loop */
+void h6_reboot_request(void)
+{
+    uint64_t hz;
+
+    if (!asked) {
+        asked = 2;
+        asked_at = counter_now(&hz);
+    }
+}
+
 void h6_power_poll(void)
 {
-    static uint64_t since, pressed_at, asked_at;
-    static int up_seen, down, asked;        /* asked: 1 to shut down, 2 to restart */
+    static uint64_t since, pressed_at;
+    static int up_seen, down;
     uint64_t now, hz;
 
-    if (!has_button)
+    if (!has_button && !asked)
         return;
     now = counter_now(&hz);
 
@@ -461,10 +566,21 @@ void h6_power_poll(void)
 /* the network, when an adapter is plugged in: an address by DHCP. The configurations cannot say otherwise yet */
 static void network_start(void)
 {
-    static const net_config_t dhcp = { .lan = 1, .dhcp = 1, .ntp = "pool.ntp.org" };
+    static net_config_t dhcp = { .lan = 1, .dhcp = 1, .ntp = "pool.ntp.org" };
+    const char *name = h6_menu_hostname();
+    uint32_t i = 0;
 
+    for (; name[i] && i < sizeof dhcp.hostname - 1; i++)
+        dhcp.hostname[i] = name[i];
+    dhcp.hostname[i] = 0;
     if (ecm_h6_present())
         h6_net_configure(&dhcp);
+}
+
+/* floppy_h6.c: the name was changed on the screen, or another stick has another */
+void h6_network_renamed(void)
+{
+    network_start();
 }
 
 /*
@@ -525,7 +641,25 @@ void platform_post_init()
         wr32le(PL_CFG, rd32le(PL_CFG) & ~(7u << 12));   /* PL3 an input */
         has_button = 1;
     }
+    if (!qemu) {
+        /* the chip ID, which the Wi-Fi settings on the stick are locked to */
+        uint8_t id[16];
+        uint64_t hz;
+        map_device(0x03006200);
+        for (int i = 0; i < 4; i++) {
+            uint32_t w = rd32le(0x03006200 + 4 * i);
+            for (int b = 0; b < 4; b++)
+                id[4 * i + b] = (uint8_t)(w >> (8 * b));
+        }
+        h6_menu_secret(id, counter_now(&hz));
+        uint64_t seed = 0;
+        for (int i = 0; i < 16; i++)
+            seed = seed * 131 + id[i];
+        h6_write_seed(seed ^ counter_now(&hz));
+    }
     network_start();
+    h6_api_start();
+    ftp_start_h6();
     clock_start();
 }
 
@@ -579,6 +713,8 @@ static void setup_apply(void)
 
     h6_ide_detach();
     h6_stick_close();
+    attached_as(0, "");
+    attached_as(1, "");
     for (int unit = 0; unit < H6_IDE_DRIVES; unit++) {
         const char *path = unit ? config->harddrive1 : config->harddrive;
         uint32_t sectors = 0;
@@ -588,6 +724,7 @@ static void setup_apply(void)
             sectors = h6_stick_open_entry(unit, stick_raw, &file);
         if (sectors) {
             h6_ide_attach_disk(unit, sectors, drive_rw);
+            attached_as(unit, path);
             kprintf("[H6] Device %d from the stick, %d MB\n", unit, (int)(sectors / 2048));
         } else
             kprintf("[H6] Device %d's hard drive cannot be used\n", unit);

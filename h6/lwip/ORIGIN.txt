@@ -2,3 +2,5 @@ lwIP 2.2.1 (BSD licence, see COPYING), from download.savannah.nongnu.org/release
 (SHA-256 7b622662dba2383d71f874f2e494b54ae948531559c17acbe75797966d646878; the signature was not checked).
 Only the files built here and the headers are kept. lwip-2.2.1-ooseq-window.patch is applied: without it a remote
 peer can stop the stack on an assertion in tcp_receive.
+src/apps/mdns/*.c and src/core/ipv4/igmp.c (which mDNS needs) were added later from the same release, taken from
+github.com/lwip-tcpip/lwip at the tag STABLE-2_2_1_RELEASE.

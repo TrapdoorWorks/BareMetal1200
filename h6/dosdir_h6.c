@@ -1347,6 +1347,20 @@ int h6_dosdir_keep(const char *path)
     return 1;
 }
 
+int h6_dosdir_busy(const char *path)
+{
+    char full[2 * PATH_MOST];
+
+    for (int i = 1; i < OBJECTS; i++) {
+        if (object[i].kind == FREE)
+            continue;
+        full_path(full, object[i].path);
+        if (holds(path, full))
+            return 1;
+    }
+    return 0;
+}
+
 void h6_dosdir_changed(void)
 {
     if (stick)

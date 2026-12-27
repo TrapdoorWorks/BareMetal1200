@@ -1,0 +1,151 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * The script of h6/api/page.html, run against a few lines of pretend browser and pretend machine: that it parses, logs
+ * in, lists, saves settings in the form config_h6.c reads, and changes disks with the right calls. It says nothing
+ * about how the page looks.
+ */
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const assert = require("assert");
+
+const html = fs.readFileSync(path.join(__dirname, "..", "h6", "api", "page.html"), "utf8");
+const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
+assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(/.test(script), "markup from data");
+assert(!/(src|href)\s*=\s*["']?(https?:)?\/\//.test(html), "something from elsewhere");
+
+class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.text = ""; this.value = ""; }
+    appendChild(c) { this.children.push(c); return c; }
+    set textContent(t) { this.text = String(t); this.children = []; }
+    get textContent() { return this.text + this.children.map((c) => c.textContent).join(""); }
+    all(test, found = []) {
+        if (test(this))
+            found.push(this);
+        this.children.forEach((c) => c.all(test, found));
+        return found;
+    }
+}
+const ids = { note: new Element("div"), view: new Element("div"), state: new Element("span") };
+const document = {
+    createElement: (t) => new Element(t),
+    createTextNode: (t) => { const e = new Element("#text"); e.text = t; return e; },
+    getElementById: (id) => ids[id] || null
+};
+const window = {
+    sessionStorage: { getItem: () => "", setItem: () => {}, removeItem: () => {} },
+    setTimeout: () => 0, clearTimeout: () => {}, confirm: () => true, prompt: () => "Copy"
+};
+
+const calls = [];
+const machine = {
+    drives: [{ name: "df0", image: "floppies/Game disk1.adf", writable: true, busy: false },
+             { name: "df1", image: "", writable: false, busy: false }],
+    configs: [{ name: "A1200 <b>", default: true, running: true }],
+    text: "# mine\r\nkickstart=roms/kick31.rom\r\nfloppyclick=on\r\ndf0=floppies/Game disk1.adf\r\nsharedboot=no\r\n"
+};
+async function fetch(url, options) {
+    calls.push({ method: options.method, url, body: options.body });
+    const answer = (status, data) => ({ ok: status === 200, status, json: async () => data });
+    if (options.headers["X-Password"] !== "right")
+        return answer(403, { errors: ["wrong or missing password"] });
+    if (url === "/v1/info")
+        return answer(200, { config: "A1200 <b>", state: "running", capabilities: ["info"], errors: [] });
+    if (url === "/v1/configs")
+        return answer(200, { configs: machine.configs, errors: [] });
+    if (url === "/v1/drives")
+        return answer(200, { drives: machine.drives.map((d) => ({ ...d })), errors: [] });
+    if (url === "/v1/floppies")
+        return answer(200, { floppies: ["Game disk1.adf", "Game disk2.adf"], errors: [] });
+    if (url === "/v1/roms")
+        return answer(200, { roms: ["roms/kick31.rom"], errors: [] });
+    if (url === "/v1/hardfiles" || url === "/v1/shared")
+        return answer(200, { [url.slice(4)]: [], errors: [] });
+    if (options.method === "GET" && url.startsWith("/v1/configs/"))
+        return answer(200, { name: "x", text: machine.text, errors: [] });
+    if (options.method === "PUT" && url.startsWith("/v1/drives/df")) {
+        const d = Number(url[13]);
+        const image = url.includes(":mount") ? "floppies/" + decodeURIComponent(url.split("image=")[1]) : "";
+        machine.drives[d].image = image;
+    }
+    if (options.method === "PUT" && url.startsWith("/v1/configs/") && options.body)
+        machine.text = options.body;
+    return answer(200, { errors: [] });
+}
+
+const page = new Function("document", "window", "fetch",
+    script + "\nreturn { start: start, parseConfig: parseConfig, formatConfig: formatConfig, nextDisk: nextDisk, " +
+    "settings: function () { return edit; } };")(document, window, fetch);
+
+const settle = () => new Promise((r) => setTimeout(r, 20));
+const buttons = (label) => ids.view.all((e) => e.tag === "button" && e.textContent === label);
+async function press(label, which = 0, root = ids.view) {
+    const b = root.all((e) => e.tag === "button" && e.textContent === label)[which];
+    assert(b, "no button " + label);
+    assert(!b.disabled, label + " is off");
+    b.onclick();
+    await settle();
+}
+
+(async () => {
+    await settle();
+    assert(ids.view.all((e) => e.tag === "input" && e.type === "password").length === 1);
+    await page.start("wrong");
+    assert(/password/.test(ids.note.textContent) && buttons("Settings...").length === 0);
+    await page.start("right");
+    await settle();
+    assert(ids.view.textContent.includes("A1200 <b>"));
+    ["Restart", "Stop", "Settings...", "Clear default", "Duplicate...", "Rename...", "Delete...", "New..."].forEach((l) =>
+        assert(buttons(l).length === 1, l));
+
+    /* the running Amiga's drives: the next disk goes in and is saved */
+    calls.length = 0;
+    await press("Next disk");
+    assert(calls[0].url === "/v1/drives/df0:mount?image=Game%20disk2.adf");
+    assert(calls[1].method === "PUT" && calls[1].body.includes("df0=floppies/Game disk2.adf\n"));
+    assert(calls[1].url === "/v1/configs/A1200%20%3Cb%3E");
+    await press("Eject");
+    assert(machine.drives[0].image === "" && machine.text.includes("df0=\n"));
+
+    /* settings: the tabs, Cancel discards, OK saves and puts the disks in */
+    await press("Settings...");
+    ["System", "Drives", "Sound", "Network", "OK", "Cancel", "Apply"].forEach((l) => assert(buttons(l).length === 1, l));
+    page.settings().video = "ntsc";
+    calls.length = 0;
+    await press("Cancel");
+    assert(calls.length === 0 && ids.note.textContent === "Not saved.");
+    await press("Settings...");
+    page.settings().df1 = "floppies/Game disk1.adf";
+    page.settings().video = "ntsc";
+    calls.length = 0;
+    await press("OK");
+    assert(calls[0].method === "PUT" && calls[0].body.includes("video=ntsc\n"));
+    assert(calls[1].url === "/v1/drives/df1:mount?image=Game%20disk1.adf");
+    assert(page.settings() === null);
+
+    /* the text is what the parser takes */
+    const config = page.parseConfig("kickstart=a\r\nfloppyclick=on\nsharedboot=-5\n");
+    assert(config.floppyclick === "60" && config.sharedboot === "-5");
+    const text = page.formatConfig(page.parseConfig(""));
+    assert(!text.includes("sharedboot") && !text.includes("cpuspeed") && text.startsWith("kickstart=\nharddrive=\n"));
+    assert(page.nextDisk("floppies/Game disk2.adf") === "floppies/Game disk1.adf");
+    assert(page.nextDisk("floppies/other.adf") === "");
+
+    /* reboot asks first */
+    calls.length = 0;
+    window.confirm = () => false;
+    await press("Reboot", 0, ids.state);
+    assert(calls.length === 0);
+    window.confirm = () => true;
+    await press("Reboot", 0, ids.state);
+    assert(calls[0].method === "PUT" && calls[0].url === "/v1/machine:reboot");
+
+    await press("Floppies");
+    assert(buttons("Eject DF1").length === 1);
+    calls.length = 0;
+    await press("DF0", 1);      /* the first disk is in DF1: its button is off */
+    assert(calls[0].url === "/v1/drives/df0:mount?image=Game%20disk2.adf");
+
+    console.log("page.html's script: ok");
+})().catch((e) => { console.error(e); process.exit(1); });

@@ -1,0 +1,376 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Test the Machine page of h6/floppy_h6.c on a PC: the name on the network and the Wi-Fi fields, typed on the keyboard
+ * or clicked, saved on a stick that is a few files in memory, and read back. With a folder as argument, the screen is
+ * also written there as .ppm pictures
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "aga/chipset.h"
+#include "clock_h6.h"
+#include "floppy_h6.h"
+#include "audio_h6.h"
+#include "chip_h6.h"
+#include "share_h6.h"
+#include "setup_h6.h"
+#include "write_h6.h"
+#include "store_h6.h"
+#include "dosdir_h6.h"
+#include "usb_h6.h"
+#include "ecm_h6.h"
+#include "net.h"
+#include "net_host.h"
+#include "secret_h6.h"
+
+#define TV_W 1280
+#define TV_H 720
+
+/* ---- the stick ---- */
+static struct file { char path[64]; uint8_t data[4096]; uint32_t size; int there; } files[8];
+static int stick_in = 1, write_fails, renamed;
+
+static struct file *find(const char *path, int make)
+{
+    for (int i = 0; i < 8; i++)
+        if (files[i].there && !strcmp(files[i].path, path))
+            return &files[i];
+    for (int i = 0; make && i < 8; i++)
+        if (!files[i].there) {
+            files[i].there = 1;
+            snprintf(files[i].path, sizeof files[i].path, "%s", path);
+            return &files[i];
+        }
+    return NULL;
+}
+
+int share_open(share_raw_t raw) { (void)raw; return stick_in ? 0 : -1; }
+void share_root(share_entry_t *out) { memset(out, 0, sizeof *out); }
+int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out)
+{
+    (void)from;
+    memset(out, 0, sizeof *out);
+    if (!strcmp(path, "baremetal")) {
+        out->directory = 1;
+        return 1;
+    }
+    struct file *f = find(path, 0);
+    if (!f)
+        return 0;
+    out->size = f->size;
+    out->cluster = (uint32_t)(f - files);
+    return 1;
+}
+int32_t share_read(const share_entry_t *file, uint64_t offset, void *data, uint32_t count)
+{
+    memcpy(data, files[file->cluster].data + offset, count);
+    return (int32_t)count;
+}
+int share_dir_open(const share_entry_t *dir, share_dir_t *at) { (void)dir; (void)at; return -1; }
+int share_dir_next(share_dir_t *at, share_entry_t *out) { (void)at; (void)out; return -1; }
+int h6_write_file(write_raw_t raw, const char *path, const void *data, uint32_t size, char *err, uint32_t errlen)
+{
+    (void)raw;
+    if (write_fails) {
+        snprintf(err, errlen, "the stick is full");
+        return -1;
+    }
+    struct file *f = find(path, 1);
+    memcpy(f->data, data, size);
+    f->size = size;
+    return 0;
+}
+uint32_t usb_h6_disk_sectors(void) { return stick_in ? 1000 : 0; }
+int usb_h6_disk(uint32_t lba, uint32_t n, void *data, int write) { (void)lba; (void)n; (void)data; (void)write; return 0; }
+int usb_h6_disk_flush(void) { return 0; }
+
+/* ---- the rest of the machine, doing nothing ---- */
+static uint64_t now;
+void test_ticks(uint64_t *t, uint64_t *hz) { *t = now += 7; *hz = 24000000; }
+void h6_network_renamed(void) { renamed++; }
+void kprintf(const char *f, ...) { (void)f; }
+static h6_config_t config;
+const h6_config_t *h6_setup(void) { return &config; }
+int h6_setup_active(void) { return 0; }
+const char *h6_setup_name(void) { return ""; }
+void h6_setup_renamed(const char *n) { (void)n; }
+const char *h6_setup_error(void) { return ""; }
+int h6_setup_use(const h6_config_t *c, const char *n, char *e, uint32_t l) { (void)c; (void)n; (void)e; (void)l; return -1; }
+void h6_config_defaults(h6_config_t *c) { memset(c, 0, sizeof *c); }
+int h6_config_validate(const h6_config_t *c, int r, char *e, uint32_t l) { (void)c; (void)r; (void)e; (void)l; return -1; }
+int h6_config_file(const char *p, share_entry_t *o) { (void)p; (void)o; return 0; }
+int h6_config_list(char n[][H6_CONFIG_NAME_MAX + 1], int m, char *e, uint32_t l) { (void)n; (void)m; (void)e; (void)l; return 0; }
+int h6_config_load(const char *n, h6_config_t *c, char *e, uint32_t l) { (void)n; (void)c; (void)e; (void)l; return -1; }
+int h6_config_default(char n[H6_CONFIG_NAME_MAX + 1], char *e, uint32_t l) { (void)n; (void)e; (void)l; return 0; }
+int h6_config_format(const h6_config_t *c, char *t, uint32_t r) { (void)c; (void)t; (void)r; return -1; }
+int h6_config_format_default(const char *n, char *t, uint32_t r) { (void)n; (void)t; (void)r; return -1; }
+int h6_config_same(const h6_config_t *a, const h6_config_t *b) { return !memcmp(a, b, sizeof *a); }
+int h6_delete_file(write_raw_t r, const char *p, char *e, uint32_t l) { (void)r; (void)p; (void)e; (void)l; return -1; }
+int h6_rename_file(write_raw_t r, const char *p, const char *n, char *e, uint32_t l) { (void)r; (void)p; (void)n; (void)e; (void)l; return -1; }
+int h6_create_begin(h6_job_t *j, write_raw_t r, const char *p, uint32_t s, char *e, uint32_t l) { (void)j; (void)r; (void)p; (void)s; (void)e; (void)l; return -1; }
+int h6_create_vhd_begin(h6_job_t *j, write_raw_t r, const char *p, uint32_t s, char *e, uint32_t l) { (void)j; (void)r; (void)p; (void)s; (void)e; (void)l; return -1; }
+int h6_create_adf_begin(h6_job_t *j, write_raw_t r, const char *p, uint32_t s, char *e, uint32_t l) { (void)j; (void)r; (void)p; (void)s; (void)e; (void)l; return -1; }
+int h6_copy_begin(h6_job_t *j, write_raw_t r, const char *p, const char *n, char *e, uint32_t l) { (void)j; (void)r; (void)p; (void)n; (void)e; (void)l; return -1; }
+int h6_job_step(h6_job_t *j, char *e, uint32_t l) { (void)j; (void)e; (void)l; return 0; }
+void h6_job_cancel(h6_job_t *j) { (void)j; }
+uint32_t h6_job_done(const h6_job_t *j) { (void)j; return 0; }
+uint32_t h6_job_size(const h6_job_t *j) { (void)j; return 0; }
+const h6_store_t *h6_store(h6_store_raw_t r, int (*f)(void), uint32_t (*c)(void)) { (void)r; (void)f; (void)c; return NULL; }
+void h6_store_changed(void) {}
+void h6_store_hold(int h) { (void)h; }
+void h6_dosdir_changed(void) {}
+void h6_clock_zone_set(int m) { (void)m; }
+int h6_clock_zone(void) { return 0; }
+int h6_clock_file(char out[H6_CLOCK_FILE]) { out[0] = '0'; return 1; }
+uint32_t h6_clock_seconds(void) { return 0; }
+void h6_clock_zone_text(char out[12]) { strcpy(out, "UTC+00:00"); }
+void h6_clock_text(char out[20]) { strcpy(out, "not set"); }
+void h6_audio_sounds(int f, int h) { (void)f; (void)h; }
+void h6_audio_step(void) {}
+void h6_audio_disk(void) {}
+void h6_machine_stop(void) {}
+void h6_machine_start(void) {}
+int h6_machine_stopped(void) { return 0; }
+void h6_reset_request(void) {}
+void h6_wrote(void) {}
+int h6_config_parse(h6_config_t *c, const void *t, uint32_t n, char *e, uint32_t l) { (void)c; (void)t; (void)n; (void)e; (void)l; return -1; }
+void h6_disk_connect(int c) { (void)c; }
+int h6_floppy_ready(int d) { (void)d; return 0; }
+int h6_floppy_release(int d) { (void)d; return 0; }
+int h6_disk_eject(int d) { (void)d; return 0; }
+void h6_disk_change(int d, const share_entry_t *f, const void *a, uint32_t s, int o) { (void)d; (void)f; (void)a; (void)s; (void)o; }
+void ecm_h6_stats(struct ecm_h6_stats *s) { memset(s, 0, sizeof *s); }
+int net_present(void) { return 0; }
+void ns_status(net_status_t *s) { memset(s, 0, sizeof *s); }
+
+/* ---- the person at the keyboard ---- */
+static uint32_t tv[TV_W * TV_H];
+static int failed, mouse_x = 640, mouse_y = 360;
+static const char *pictures;
+
+#define CHECK(x) do { if (!(x)) { printf("FAIL: line %d: %s\n", __LINE__, #x); failed = 1; } } while (0)
+
+static void poll(void) { h6_menu_poll(tv); h6_menu_poll(tv); }
+
+static void key(uint8_t usage, int shift)
+{
+    uint8_t down[8] = { (uint8_t)(shift ? 2 : 0), 0, usage }, up[8] = { 0 };
+    h6_menu_keyboard(down);
+    h6_menu_keyboard(up);
+    poll();
+}
+
+enum { RETURN = 0x28, ESC = 0x29, BACKSPACE = 0x2a, TAB = 0x2b, DEL = 0x4c, LEFT = 0x50, DOWN = 0x51, UP = 0x52 };
+
+/* text on a US keyboard */
+static void type_text(const char *t)
+{
+    static const char plain[] = "-=[]\\\\;'`,./", shifted[] = "_+{}||:\"~<>?";
+    static const char digits[] = "1234567890", over[] = "!@#$%^&*()";
+
+    for (; *t; t++) {
+        char c = *t;
+        const char *p;
+        if (c >= 'a' && c <= 'z') key((uint8_t)(4 + c - 'a'), 0);
+        else if (c >= 'A' && c <= 'Z') key((uint8_t)(4 + c - 'A'), 1);
+        else if (c == ' ') key(0x2c, 0);
+        else if ((p = strchr(digits, c))) key((uint8_t)(0x1e + (p - digits)), 0);
+        else if ((p = strchr(over, c))) key((uint8_t)(0x1e + (p - over)), 1);
+        else if ((p = strchr(plain, c))) key((uint8_t)(0x2d + (p - plain)), 0);
+        else if ((p = strchr(shifted, c))) key((uint8_t)(0x2d + (p - shifted)), 1);
+    }
+}
+
+static void click(int x, int y)
+{
+    h6_menu_mouse(0, x - mouse_x, y - mouse_y);
+    h6_menu_mouse(1, 0, 0);
+    poll();
+    h6_menu_mouse(0, 0, 0);
+    mouse_x = x, mouse_y = y;
+    poll();
+}
+
+static void picture(const char *name)
+{
+    char path[512];
+    if (!pictures)
+        return;
+    snprintf(path, sizeof path, "%s/%s.ppm", pictures, name);
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return;
+    fprintf(f, "P6 %d %d 255\n", TV_W, TV_H);
+    for (int i = 0; i < TV_W * TV_H; i++) {
+        fputc(tv[i] >> 16 & 255, f);
+        fputc(tv[i] >> 8 & 255, f);
+        fputc(tv[i] & 255, f);
+    }
+    fclose(f);
+}
+
+/* the popup opened afresh, on the Machine page */
+static void machine_page(void)
+{
+    h6_menu_close();
+    poll();
+    h6_menu_open();
+    poll();
+    click(540, 112);            /* its tab */
+}
+
+static const uint8_t id[16] = { 0x82, 0xc0, 0x00, 0x04, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc };
+
+static int saved_wifi(const uint8_t chip[16], char *ssid, char *pass)
+{
+    struct file *f = find("baremetal/wifi.txt", 0);
+    return f ? h6_wifi_open(chip, f->data, f->size, ssid, pass) : -1;
+}
+
+static int name_file_is(const char *want)
+{
+    struct file *f = find("baremetal/network.txt", 0);
+    return f && f->size == strlen(want) && !memcmp(f->data, want, f->size);
+}
+
+int main(int argc, char **argv)
+{
+    char ssid[33], pass[64];
+    static const char long_pass[] = "correct horse battery staple, and then some more: 63 chars {|}~";
+    pictures = argc > 1 ? argv[1] : NULL;
+
+    h6_menu_secret(id, 12345);
+    CHECK(!strcmp(h6_menu_hostname(), "a1200"));
+
+    /* the name: Down to it, Return, the field emptied, typed */
+    machine_page();
+    key(DOWN, 0);
+    key(RETURN, 0);
+    key(DEL, 0);
+    type_text("-amiga_ 1200.");           /* what a name cannot have is not taken */
+    picture("name-typing");
+    key(RETURN, 0);                       /* refused: starts with a hyphen */
+    CHECK(!find("baremetal/network.txt", 0) && renamed == 0);
+    picture("name-refused");
+    key(DEL, 0);
+    type_text("Workshop-1200");
+    key(RETURN, 0);
+    CHECK(name_file_is("hostname=Workshop-1200\n"));
+    CHECK(!strcmp(h6_menu_hostname(), "Workshop-1200") && renamed == 1);
+    /* the same again changes nothing for the network; Esc discards */
+    key(RETURN, 0);
+    key(RETURN, 0);
+    CHECK(renamed == 1);
+    key(RETURN, 0);
+    type_text("zzz");
+    key(ESC, 0);
+    CHECK(!strcmp(h6_menu_hostname(), "Workshop-1200"));
+    /* 31 characters at most */
+    key(RETURN, 0);
+    key(DEL, 0);
+    type_text("abcdefghijklmnopqrstuvwxyz0123456789");
+    key(RETURN, 0);
+    CHECK(strlen(h6_menu_hostname()) == 31);
+    /* empty: the default */
+    key(RETURN, 0);
+    key(DEL, 0);
+    key(RETURN, 0);
+    CHECK(!strcmp(h6_menu_hostname(), "a1200") && name_file_is("hostname=a1200\n"));
+    /* a save that fails leaves the name */
+    write_fails = 1;
+    key(RETURN, 0);
+    type_text("x");
+    key(RETURN, 0);
+    CHECK(!strcmp(h6_menu_hostname(), "a1200"));
+    picture("save-failed");
+    write_fails = 0;
+
+    /* Wi-Fi: the SSID by keyboard, the passphrase by mouse */
+    key(DOWN, 0);
+    key(RETURN, 0);
+    type_text("The Workshop's WiFi");
+    key(RETURN, 0);
+    CHECK(!saved_wifi(id, ssid, pass) && !strcmp(ssid, "The Workshop's WiFi") && !pass[0]);
+    click(600, 550);            /* the passphrase box */
+    type_text("short12");
+    key(RETURN, 0);             /* 7: refused */
+    CHECK(!saved_wifi(id, ssid, pass) && !pass[0]);
+    picture("pass-refused");
+    key(BACKSPACE, 0);
+    key(DEL, 0);
+    type_text(long_pass);
+    type_text("overflow");
+    picture("pass-typing");
+    key(RETURN, 0);
+    CHECK(strlen(long_pass) == 63);
+    CHECK(!saved_wifi(id, ssid, pass) && !strcmp(pass, long_pass) && !strcmp(ssid, "The Workshop's WiFi"));
+    picture("machine");
+
+    /* a new start, as far as the screen goes: all is read back off the stick */
+    struct file *w = find("baremetal/wifi.txt", 0);
+    uint8_t first[H6_WIFI_FILE];
+    CHECK(w && w->size == H6_WIFI_FILE);
+    memcpy(first, w->data, sizeof first);
+    for (uint32_t i = 0; w && i + 8 <= w->size; i++)
+        CHECK(memcmp(w->data + i, "correct ", 8) && memcmp(w->data + i, "Workshop", 8));
+    machine_page();
+    picture("reopened");
+    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0), key(RETURN, 0);        /* the SSID saved as it is shown */
+    CHECK(!saved_wifi(id, ssid, pass) && !strcmp(ssid, "The Workshop's WiFi") && !strcmp(pass, long_pass));
+    CHECK(memcmp(first, w->data, sizeof first));                        /* afresh each time */
+
+    /* the worst the screen can be given to show */
+    click(600, 550);
+    key(DEL, 0);
+    for (int i = 0; i < 63; i++)
+        key(0x1a, 1);
+    picture("pass-wide-typing");
+    key(RETURN, 0);
+    picture("pass-wide");
+
+    /* another machine's file, or a damaged one: the fields stay empty, and what is saved next holds only the new */
+    static const uint8_t other[16] = { 1 };
+    h6_menu_secret(other, 1);
+    machine_page();
+    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0);
+    type_text("new");
+    key(RETURN, 0);
+    CHECK(!saved_wifi(other, ssid, pass) && !strcmp(ssid, "new") && !pass[0]);
+    w->data[30] ^= 1;
+    machine_page();
+    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0), key(RETURN, 0);
+    CHECK(!saved_wifi(other, ssid, pass) && !ssid[0] && !pass[0]);
+
+    /* no chip ID: nothing is saved */
+    static const uint8_t none[16] = { 0 };
+    h6_menu_secret(none, 1);
+    memcpy(first, w->data, sizeof first);
+    machine_page();
+    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0);
+    type_text("lost");
+    key(RETURN, 0);
+    CHECK(!memcmp(first, w->data, sizeof first));
+    picture("no-chip-id");
+
+    /* a network.txt from a PC, with CR LF; a bad one */
+    struct file *n = find("baremetal/network.txt", 1);
+    n->size = (uint32_t)sprintf((char *)n->data, "hostname=from-pc\r\n");
+    machine_page();
+    CHECK(!strcmp(h6_menu_hostname(), "from-pc"));
+    n->size = (uint32_t)sprintf((char *)n->data, "hostname=-bad-\n");
+    machine_page();
+    CHECK(!strcmp(h6_menu_hostname(), "a1200"));
+
+    /* no stick: nothing to type in, and the zone's arrows do nothing */
+    stick_in = 0;
+    poll();
+    machine_page();
+    key(DOWN, 0), key(RETURN, 0), type_text("abc"), key(RETURN, 0);
+    CHECK(!strcmp(h6_menu_hostname(), "a1200"));
+    picture("no-stick");
+
+    puts(failed ? "screen: FAILED" : "screen: OK");
+    return failed;
+}

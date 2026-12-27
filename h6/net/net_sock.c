@@ -28,6 +28,7 @@ enum { IDLE, LISTENING, CONNECTING, CONNECTED, DEAD };
 typedef struct {
     uint8_t used, type, state;
     uint8_t eof, shut_rd, shut_wr, opts, happened;      /* happened: NS_EV_* not yet asked for */
+    uint8_t kept;                       /* the machine's own, not the Amiga's: a reset leaves it (ns_keep) */
     uint8_t backlog, npending, pending[NET_PENDING];     /* a listener's */
     int sock, listener;                 /* NONE while waiting for accept(), and the listener it waits on */
     int err;
@@ -241,7 +242,7 @@ static void release(conn_t *c, int reset)
 void net_sock_abort_all(void)
 {
     for (int s = 0; s < NET_SOCKETS; s++)
-        if (sockets[s]) {
+        if (sockets[s] && !sockets[s]->kept) {
             release(sockets[s], 1);
             sockets[s] = NULL;
         }
@@ -593,6 +594,7 @@ static int do_accept(conn_t *l, uint32_t *ip, uint16_t *port)
     c->sock = s;
     sockets[s] = c;
     c->happened = 0;
+    c->kept = l->kept;
     if (ip)
         *ip = c->remote_ip;
     if (port)
@@ -843,6 +845,20 @@ int ns_close(int s)
         release(c, c->opts & BIT(NS_OPT_LINGER0) ? 1 : 0);
         sockets[s] = NULL;
         events &= ~(1u << s);
+        result = 0;
+    }
+    net_port_unlock();
+    return result;
+}
+
+int ns_keep(int s)
+{
+    int result = -NS_EBADF;
+
+    net_port_lock();
+    conn_t *c = lookup(s);
+    if (c) {
+        c->kept = 1;
         result = 0;
     }
     net_port_unlock();

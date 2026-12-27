@@ -23,6 +23,8 @@ Covered, per the test's own structure and comments:
   nothing else changed; deleting a file of a kind the driver doesn't recognize (`delete_foreign`)
 - creating a new file where the power cut lands mid-write, leaving either the old file, the new file, or (for a
   brand-new file) nothing, with nothing else changed
+- streams (a file of a size not known in advance that replaces another when complete, as FTP uploads do): sizes and
+  piece sizes, cancel, a full volume, refusals, and power cuts at most sectors
 - renaming, including the power cut mid-rename, covering the case that cannot be done as a single write
   ("`two_steps`")
 - a large (8 GB) volume, exercised similarly

@@ -1,0 +1,992 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * The calls of the network API, as a state machine with no socket in it: api_receive() collects the request, api_step()
+ * does one small piece of work, api_pull() gives what is to be sent. The machine is reached only through api_machine_t,
+ * so all of this is tested on a PC against a pretend one (apitest/).
+ *
+ *   GET  /                            the web page (no password)
+ *   GET  /v1/info
+ *   PUT  /v1/machine:reset, :reboot, :poweroff, :poweron
+ *   GET  /v1/drives
+ *   PUT  /v1/drives/dfN:mount?image=NAME, :remove[?discard=1]
+ *   GET  /v1/floppies, /v1/roms, /v1/hardfiles, /v1/shared
+ *   GET  /v1/configs
+ *   GET, PUT, DELETE /v1/configs/NAME
+ *   PUT  /v1/configs/NAME:start, :default[?clear=1], :rename?to=NAME
+ *   with developer=on:
+ *   GET  /v1/debug/log?from=N, /v1/debug/status, /v1/machine:readmem?address=A&length=N
+ *
+ * Every JSON answer has "errors", empty on success. Names in a path are percent-encoded UTF-8.
+ *
+ * No C library: it builds into Emu68 and on a PC. Text is made a byte at a time, so the processor's byte order does
+ * not matter.
+ */
+
+#include <stdint.h>
+
+#include "api.h"
+#include "page_h6.h"
+
+enum { IDLE, READING, MOUNTING, SENDING, DROPPED };
+
+#define JSON    "application/json"
+/* the page may run its own script and style and talk to where it came from, and nothing else */
+#define PAGE_EXTRA "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " \
+                   "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"
+
+/* ---- text ---- */
+
+static uint32_t length_of(const char *s)
+{
+    uint32_t n = 0;
+
+    while (s[n])
+        n++;
+    return n;
+}
+
+static int equal(const char *a, const char *b)
+{
+    while (*a && *a == *b)
+        a++, b++;
+    return *a == *b;
+}
+
+static uint8_t fold(uint8_t c)
+{
+    if ((c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7))
+        return c + 32;
+    return c;
+}
+
+/* as FAT compares names */
+static int same_name(const char *a, const char *b)
+{
+    while (*a && fold((uint8_t)*a) == fold((uint8_t)*b))
+        a++, b++;
+    return fold((uint8_t)*a) == fold((uint8_t)*b);
+}
+
+/* the rest of s after prefix, or 0 */
+static const char *after(const char *s, const char *prefix)
+{
+    while (*prefix)
+        if (*s++ != *prefix++)
+            return 0;
+    return s;
+}
+
+/* ---- JSON, into a->out ---- */
+
+typedef struct {
+    char *at;
+    uint32_t room, used;
+    int full;
+} json_t;
+
+static void raw_byte(json_t *j, char c)
+{
+    if (j->used < j->room)
+        j->at[j->used++] = c;
+    else
+        j->full = 1;
+}
+
+static void raw(json_t *j, const char *s)
+{
+    while (*s)
+        raw_byte(j, *s++);
+}
+
+static void number(json_t *j, uint32_t n)
+{
+    char digits[11];
+    int i = sizeof digits - 1;
+
+    digits[i] = 0;
+    do
+        digits[--i] = (char)('0' + n % 10);
+    while (n /= 10);
+    raw(j, digits + i);
+}
+
+/* one Latin-1 byte inside a string */
+static void escaped(json_t *j, uint8_t c)
+{
+    static const char hex[] = "0123456789abcdef";
+
+    if (c == '"' || c == '\\') {
+        raw_byte(j, '\\');
+        raw_byte(j, (char)c);
+    } else if (c == '\n') {
+        raw(j, "\\n");
+    } else if (c < 32 || c == 127 || (c >= 0x80 && c < 0xa0)) {
+        raw(j, "\\u00");
+        raw_byte(j, hex[c >> 4]);
+        raw_byte(j, hex[c & 15]);
+    } else if (c < 0x80) {
+        raw_byte(j, (char)c);
+    } else {
+        raw_byte(j, (char)(0xc0 | c >> 6));
+        raw_byte(j, (char)(0x80 | (c & 0x3f)));
+    }
+}
+
+/* a string from Latin-1 */
+static void text_latin1(json_t *j, const char *s, uint32_t n)
+{
+    raw_byte(j, '"');
+    for (uint32_t i = 0; i < n; i++)
+        escaped(j, (uint8_t)s[i]);
+    raw_byte(j, '"');
+}
+
+static void string(json_t *j, const char *s)
+{
+    text_latin1(j, s, length_of(s));
+}
+
+/* a string from a file that should be UTF-8; a byte that is not is taken as Latin-1 */
+static void text_utf8(json_t *j, const char *s, uint32_t n)
+{
+    const uint8_t *p = (const uint8_t *)s;
+
+    raw_byte(j, '"');
+    for (uint32_t i = 0; i < n;) {
+        uint32_t c = p[i], more = 0, least = 0, value = 0;
+
+        if (c >= 0xc2 && c <= 0xdf)
+            more = 1, least = 0x80, value = c & 0x1f;
+        else if (c >= 0xe0 && c <= 0xef)
+            more = 2, least = 0x800, value = c & 0x0f;
+        else if (c >= 0xf0 && c <= 0xf4)
+            more = 3, least = 0x10000, value = c & 0x07;
+        uint32_t k = 0;
+        while (k < more && i + 1 + k < n && (p[i + 1 + k] & 0xc0) == 0x80)
+            value = value << 6 | (p[i + 1 + k++] & 0x3f);
+        if (more && k == more && value >= least && value <= 0x10ffff && (value < 0xd800 || value > 0xdfff)) {
+            for (k = 0; k <= more; k++)
+                raw_byte(j, (char)p[i++]);
+        } else {
+            escaped(j, (uint8_t)c);
+            i++;
+        }
+    }
+    raw_byte(j, '"');
+}
+
+/* ---- answers ---- */
+
+static json_t json(api_t *a)
+{
+    json_t j = { a->out, sizeof a->out, 0, 0 };
+
+    return j;
+}
+
+static void answer(api_t *a, int status, const char *type, const char *extra, const void *data, uint32_t length,
+                   uint32_t total)
+{
+    a->head_length = http_head(a->head, sizeof a->head, status, type, total, extra);
+    a->head_sent = 0;
+    a->data = data;
+    a->data_length = length;
+    a->data_sent = 0;
+    a->state = SENDING;
+}
+
+/* {"errors":[...]} with status; message 0: no error */
+static void reply(api_t *a, int status, const char *message)
+{
+    json_t j = json(a);
+
+    raw(&j, "{\"errors\":[");
+    if (message)
+        string(&j, message);
+    raw(&j, "]}");
+    a->mem_left = 0;
+    answer(a, status, JSON, 0, a->out, j.used, j.used);
+}
+
+/* close an object that was begun with "{" and some members, and send it */
+static void send_json(api_t *a, json_t *j)
+{
+    raw(j, ",\"errors\":[]}");
+    if (j->full)
+        reply(a, 409, "the answer is too long");
+    else
+        answer(a, 200, JSON, 0, a->out, j->used, j->used);
+}
+
+/* a machine function's answer */
+static void result(api_t *a, int r, const char *err)
+{
+    if (r >= 0)
+        reply(a, 200, 0);
+    else
+        reply(a, r == API_BAD ? 400 : r == API_NOT_FOUND ? 404 : 409, err[0] ? err : "it could not be done");
+}
+
+/* ---- api.txt ---- */
+
+int api_settings_parse(api_settings_t *s, const void *text, uint32_t size)
+{
+    const char *p = text;
+    uint32_t at = 0;
+    int usable = 0;
+
+    s->password[0] = 0;
+    s->port = API_PORT;
+    s->developer = s->memory_write = 0;
+    if (size >= 3 && (uint8_t)p[0] == 0xef && (uint8_t)p[1] == 0xbb && (uint8_t)p[2] == 0xbf)
+        at = 3;                         /* Notepad's mark */
+
+    while (at < size) {
+        uint32_t from = at, end, eq;
+        while (at < size && p[at] != '\n')
+            at++;
+        end = at;
+        if (at < size)
+            at++;
+        while (from < end && (p[from] == ' ' || p[from] == '\t'))
+            from++;
+        while (end > from && (p[end - 1] == ' ' || p[end - 1] == '\t' || p[end - 1] == '\r'))
+            end--;
+        for (eq = from; eq < end && p[eq] != '='; eq++)
+            ;
+        if (eq == end || p[from] == '#')
+            continue;
+
+        uint32_t key_end = eq, value = eq + 1;
+        while (key_end > from && (p[key_end - 1] == ' ' || p[key_end - 1] == '\t'))
+            key_end--;
+        while (value < end && (p[value] == ' ' || p[value] == '\t'))
+            value++;
+        char key[16], v[HTTP_PASSWORD_MAX + 1];
+        uint32_t kn = key_end - from, vn = end - value, plain = 1;
+        if (kn >= sizeof key)
+            continue;
+        for (uint32_t i = 0; i < kn; i++)
+            key[i] = p[from + i];
+        key[kn] = 0;
+        for (uint32_t i = 0; i < vn; i++)
+            if ((uint8_t)p[value + i] < 32 || p[value + i] == 127)
+                plain = 0;
+        if (vn > HTTP_PASSWORD_MAX || !plain)
+            vn = 0;
+        for (uint32_t i = 0; i < vn; i++)
+            v[i] = p[value + i];
+        v[vn] = 0;
+
+        if (equal(key, "password")) {
+            usable = vn >= API_PASSWORD_LEAST;
+            for (uint32_t i = 0; i <= vn; i++)
+                s->password[i] = v[i];
+        } else if (equal(key, "port")) {
+            uint32_t n = 0, i = 0;
+            for (; i < vn && v[i] >= '0' && v[i] <= '9' && n <= 65535; i++)
+                n = n * 10 + (uint32_t)(v[i] - '0');
+            if (vn && i == vn && n >= 1 && n <= 65535)
+                s->port = (uint16_t)n;
+        } else if (equal(key, "developer")) {
+            s->developer = equal(v, "on");
+        } else if (equal(key, "memory-write")) {
+            s->memory_write = equal(v, "on");
+        }
+    }
+    if (s->developer)
+        s->memory_write = 1;
+    if (!usable)
+        s->password[0] = 0;
+    return usable;
+}
+
+/* ---- names ---- */
+
+/*
+ * Percent-encoded UTF-8 into the Latin-1 name of a file in one of our folders: 0, or -1 for anything that is not one
+ * plain file name
+ */
+static int plain_name(const char *from, uint32_t length, char out[API_NAME_MAX + 1])
+{
+    char utf[2 * API_NAME_MAX + 1];
+    uint32_t n = 0;
+
+    if (http_decode(from, length, utf, sizeof utf) < 0)
+        return -1;
+    for (const uint8_t *p = (const uint8_t *)utf; *p; p++) {
+        uint32_t c = *p;
+        if (c >= 0x80) {
+            if ((c != 0xc2 && c != 0xc3) || (p[1] & 0xc0) != 0x80)
+                return -1;
+            c = (c & 3) << 6 | (p[1] & 0x3f);
+            p++;
+        }
+        if (c < 32 || (c >= 127 && c < 0xa0) || c == '/' || c == '\\' || c == ':' || n >= API_NAME_MAX)
+            return -1;
+        if (c == '.' && n && out[n - 1] == '.')
+            return -1;                  /* no ".." */
+        out[n++] = (char)c;
+    }
+    out[n] = 0;
+    return !n || out[0] == '.' ? -1 : 0;
+}
+
+/* name=, a file name, from the query: 0, or -1 */
+static int query_name(const char *query, const char *key, char out[API_NAME_MAX + 1])
+{
+    char decoded[2 * API_NAME_MAX + 1], again[6 * API_NAME_MAX + 1];
+    static const char hex[] = "0123456789ABCDEF";
+    uint32_t n = 0;
+
+    if (http_query(query, key, decoded, sizeof decoded) < 0)
+        return -1;
+    /* encoded once more, so that plain_name() decodes exactly once */
+    for (const uint8_t *p = (const uint8_t *)decoded; *p; p++) {
+        again[n++] = '%';
+        again[n++] = hex[*p >> 4];
+        again[n++] = hex[*p & 15];
+    }
+    return plain_name(again, n, out);
+}
+
+static int query_is(const char *query, const char *key, const char *value)
+{
+    char v[8];
+
+    return http_query(query, key, v, sizeof v) >= 0 && equal(v, value);
+}
+
+/* key=, decimal or 0x hex: 1, 0 if absent, -1 if not a 32 bit number */
+static int query_number(const char *query, const char *key, uint32_t *out)
+{
+    char v[16];
+    int r = http_query(query, key, v, sizeof v);
+    const char *p = v;
+    uint32_t base = 10, n = 0;
+
+    if (r == -1)
+        return 0;
+    if (r <= 0)
+        return -1;
+    if (p[0] == '0' && (p[1] | 32) == 'x')
+        base = 16, p += 2;
+    if (!*p)
+        return -1;
+    for (; *p; p++) {
+        uint32_t c = (uint8_t)*p, d;
+        d = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : 99;
+        if (d >= base || n > (0xffffffffu - d) / base)
+            return -1;
+        n = n * base + d;
+    }
+    *out = n;
+    return 1;
+}
+
+/* ---- the calls ---- */
+
+static void call_info(api_t *a)
+{
+    api_info_t info;
+    json_t j = json(a);
+
+    info.version = "";
+    info.config[0] = 0;
+    info.stopped = 0;
+    a->machine->info(a->ctx, &info);
+    raw(&j, "{\"product\":\"BareMetal1200\",\"version\":");
+    string(&j, info.version);
+    raw(&j, ",\"config\":");
+    string(&j, info.config);
+    raw(&j, ",\"state\":");
+    string(&j, info.stopped ? "stopped" : "running");
+    raw(&j, ",\"capabilities\":[\"info\",\"reset\",\"reboot\",\"power\",\"drives\",\"floppies\",\"configs\"");
+    if (a->settings.developer)
+        raw(&j, ",\"log\",\"status\",\"readmem\"");
+    raw(&j, "]");
+    send_json(a, &j);
+}
+
+static void call_drives(api_t *a)
+{
+    json_t j = json(a);
+    int count = a->machine->drive_count(a->ctx);
+
+    raw(&j, "{\"drives\":[");
+    for (int d = 0; d < count && d < 4; d++) {
+        api_drive_t drive;
+        char name[4] = { 'd', 'f', (char)('0' + d), 0 };
+
+        drive.image[0] = 0;
+        drive.writable = drive.busy = 0;
+        a->machine->drive_info(a->ctx, d, &drive);
+        raw(&j, d ? ",{\"name\":" : "{\"name\":");
+        string(&j, name);
+        raw(&j, ",\"image\":");
+        string(&j, drive.image);
+        raw(&j, drive.writable ? ",\"writable\":true" : ",\"writable\":false");
+        raw(&j, drive.busy ? ",\"busy\":true}" : ",\"busy\":false}");
+    }
+    raw(&j, "]");
+    send_json(a, &j);
+}
+
+/* a list of names under `key`; configurations get their marks */
+static void call_list(api_t *a, int what, const char *key)
+{
+    char err[API_ERR_MAX], standard[API_NAME_MAX + 1];
+    api_info_t info;
+    json_t j = json(a);
+    int count, more = 0, has_standard = 0;
+    uint32_t at = 0;
+
+    err[0] = 0;
+    count = a->machine->list(a->ctx, what, a->names, sizeof a->names, err);
+    if (count < 0) {
+        result(a, count, err);
+        return;
+    }
+    info.version = "";
+    info.config[0] = 0;
+    info.stopped = 0;
+    standard[0] = 0;
+    if (what == API_LIST_CONFIGS) {
+        a->machine->info(a->ctx, &info);
+        has_standard = a->machine->config_default(a->ctx, standard) == 1;
+    }
+
+    raw(&j, "{\"");
+    raw(&j, key);
+    raw(&j, "\":[");
+    for (int i = 0; i < count && at < sizeof a->names; i++) {
+        const char *name = a->names + at;
+        uint32_t n = 0;
+
+        while (at + n < sizeof a->names && name[n])
+            n++;
+        if (at + n >= sizeof a->names)
+            break;
+        at += n + 1;
+        if (j.room - j.used < 6 * n + 200) {    /* keep room for the end */
+            more = 1;
+            break;
+        }
+        if (i)
+            raw(&j, ",");
+        if (what == API_LIST_CONFIGS) {
+            raw(&j, "{\"name\":");
+            string(&j, name);
+            raw(&j, has_standard && same_name(name, standard) ? ",\"default\":true" : ",\"default\":false");
+            raw(&j, !info.stopped && same_name(name, info.config) ? ",\"running\":true}" : ",\"running\":false}");
+        } else {
+            string(&j, name);
+        }
+    }
+    raw(&j, more ? "],\"more\":true" : "]");
+    send_json(a, &j);
+}
+
+/* 1, and the answer made, when the settings screen is in the way */
+static int screen_busy(api_t *a)
+{
+    if (!a->machine->busy(a->ctx))
+        return 0;
+    reply(a, 409, "the settings screen is in use");
+    return 1;
+}
+
+static void call_mount(api_t *a, int drive)
+{
+    char name[API_NAME_MAX + 1], path[API_PATH_MAX + 1], err[API_ERR_MAX];
+    const char *folder = "floppies/";
+    api_drive_t now;
+    uint32_t n = 0, size = 0;
+    int r;
+
+    if (query_name(a->http.query, "image", name)) {
+        reply(a, 400, "image= must be the name of a file in floppies/");
+        return;
+    }
+    while (*folder)
+        path[n++] = *folder++;
+    for (const char *p = name; *p; p++)
+        path[n++] = *p;
+    path[n] = 0;
+
+    for (int d = 0, count = a->machine->drive_count(a->ctx); d < count && d < 4; d++) {
+        now.image[0] = 0;
+        a->machine->drive_info(a->ctx, d, &now);
+        if (!same_name(now.image, path))
+            continue;
+        /* one file in two drives, or read while it is being saved, would not be what is on the stick */
+        if (d == drive)
+            reply(a, 200, 0);
+        else
+            reply(a, 409, "that disk is in another drive");
+        return;
+    }
+    if (screen_busy(a))
+        return;
+    err[0] = 0;
+    r = a->machine->drive_ready(a->ctx, drive, err);
+    if (r >= 0)
+        r = a->machine->image_open(a->ctx, name, &size, err);
+    if (r < 0) {
+        result(a, r, err);
+        return;
+    }
+    if (size != 901120 && size != 1802240) {
+        reply(a, 400, "not an .adf disk image (880 KB or 1760 KB)");
+        return;
+    }
+    if (size > a->image_room) {
+        reply(a, 409, "there is no room for an image that big");
+        return;
+    }
+    now.image[0] = 0;
+    a->machine->drive_info(a->ctx, drive, &now);
+    for (n = 0; n < API_PATH_MAX && now.image[n]; n++)
+        a->before[n] = now.image[n];
+    a->before[n] = 0;
+    a->drive = drive;
+    a->size = size;
+    a->offset = 0;
+    a->state = MOUNTING;
+}
+
+/* one piece of the image; after the last, a step of its own puts the disk in */
+static void mount_step(api_t *a)
+{
+    char err[API_ERR_MAX];
+    api_drive_t now;
+    int r;
+
+    if (a->offset < a->size) {
+        uint32_t n = a->size - a->offset < API_PIECE ? a->size - a->offset : API_PIECE;
+        if (a->machine->image_read(a->ctx, a->offset, a->image + a->offset, n))
+            reply(a, 409, "the image cannot be read from the stick");
+        else
+            a->offset += n;
+        return;
+    }
+    if (screen_busy(a))
+        return;
+    now.image[0] = 0;
+    if (a->drive < a->machine->drive_count(a->ctx))
+        a->machine->drive_info(a->ctx, a->drive, &now);
+    else
+        now.image[0] = 1, now.image[1] = 0;
+    now.image[API_PATH_MAX] = 0;
+    if (!equal(now.image, a->before)) {
+        reply(a, 409, "the drive was changed meanwhile");
+        return;
+    }
+    err[0] = 0;
+    r = a->machine->drive_ready(a->ctx, a->drive, err);     /* what the Amiga wrote while we read */
+    if (r >= 0)
+        r = a->machine->drive_insert(a->ctx, a->drive, a->image, a->size, err);
+    result(a, r, err);
+}
+
+static void call_remove(api_t *a, int drive)
+{
+    char err[API_ERR_MAX];
+    int discard = query_is(a->http.query, "discard", "1"), r = API_OK;
+
+    if (screen_busy(a))
+        return;
+    err[0] = 0;
+    if (!discard)
+        r = a->machine->drive_ready(a->ctx, drive, err);
+    if (r >= 0)
+        r = a->machine->drive_eject(a->ctx, drive, discard, err);
+    result(a, r, err);
+}
+
+static void call_drive(api_t *a, const char *rest)
+{
+    if (rest[0] != 'd' || rest[1] != 'f' || rest[2] < '0' || rest[2] > '3' || rest[3] != ':' || a->http.method != HTTP_PUT) {
+        reply(a, 404, "no such call");
+        return;
+    }
+    int drive = rest[2] - '0';
+    const char *verb = rest + 4;
+    if (!equal(verb, "mount") && !equal(verb, "remove")) {
+        reply(a, 404, "no such call");
+        return;
+    }
+    if (drive >= a->machine->drive_count(a->ctx)) {
+        reply(a, 404, "no such drive");
+        return;
+    }
+    if (equal(verb, "mount"))
+        call_mount(a, drive);
+    else
+        call_remove(a, drive);
+}
+
+/* /v1/configs/NAME and NAME:verb */
+static void call_config(api_t *a, const char *rest)
+{
+    char name[API_NAME_MAX + 1], to[API_NAME_MAX + 1], err[API_ERR_MAX];
+    uint32_t n = 0;
+    const char *verb = 0;
+    int method = a->http.method, r;
+
+    while (rest[n] && rest[n] != ':')
+        n++;
+    if (rest[n] == ':')
+        verb = rest + n + 1;
+    if (plain_name(rest, n, name)) {
+        reply(a, 400, "that is not the name of a configuration");
+        return;
+    }
+    err[0] = 0;
+
+    if (!verb && method == HTTP_GET) {
+        r = a->machine->config_read(a->ctx, name, a->text, API_TEXT_MAX, err);
+        if (r < 0) {
+            result(a, r, err);
+            return;
+        }
+        json_t j = json(a);
+        raw(&j, "{\"name\":");
+        string(&j, name);
+        raw(&j, ",\"text\":");
+        text_utf8(&j, a->text, r > API_TEXT_MAX ? API_TEXT_MAX : (uint32_t)r);
+        send_json(a, &j);
+        return;
+    }
+
+    if (!verb && method == HTTP_PUT) {
+        if (!a->http.body_length) {
+            reply(a, 400, "the body must be the text of the .cfg file");
+            return;
+        }
+        for (uint32_t i = 0; i < a->http.body_length; i++)
+            if (!a->http.body[i]) {
+                reply(a, 400, "this is not a plain text file");
+                return;
+            }
+        if (!screen_busy(a))
+            result(a, a->machine->config_write(a->ctx, name, a->http.body, a->http.body_length, err), err);
+        return;
+    }
+    if (!verb && method == HTTP_DELETE) {
+        if (!screen_busy(a))
+            result(a, a->machine->config_delete(a->ctx, name, err), err);
+        return;
+    }
+    if (verb && method == HTTP_PUT && equal(verb, "start")) {
+        if (!screen_busy(a))
+            result(a, a->machine->config_start(a->ctx, name, err), err);
+        return;
+    }
+    if (verb && method == HTTP_PUT && equal(verb, "default")) {
+        if (screen_busy(a))
+            return;
+        if (query_is(a->http.query, "clear", "1")) {
+            /* only if it is this one */
+            to[0] = 0;
+            if (a->machine->config_default(a->ctx, to) == 1 && same_name(to, name))
+                result(a, a->machine->config_set_default(a->ctx, 0, err), err);
+            else
+                reply(a, 200, 0);
+        } else {
+            result(a, a->machine->config_set_default(a->ctx, name, err), err);
+        }
+        return;
+    }
+    if (verb && method == HTTP_PUT && equal(verb, "rename")) {
+        if (query_name(a->http.query, "to", to))
+            reply(a, 400, "to= must be a name");
+        else if (!screen_busy(a))
+            result(a, a->machine->config_rename(a->ctx, name, to, err), err);
+        return;
+    }
+    reply(a, 404, "no such call");
+}
+
+static void call_machine(api_t *a, const char *verb)
+{
+    char err[API_ERR_MAX];
+    int power = equal(verb, "poweron") ? 1 : equal(verb, "poweroff") ? 0 : -1;
+
+    if (a->http.method == HTTP_PUT && equal(verb, "writemem")) {
+        reply(a, 501, "not in this version");
+        return;
+    }
+    if (a->http.method != HTTP_PUT || (power < 0 && !equal(verb, "reset") && !equal(verb, "reboot"))) {
+        reply(a, 404, "no such call");
+        return;
+    }
+    if (screen_busy(a))
+        return;
+    if (equal(verb, "reboot")) {
+        a->reboot = 1;                  /* api_step() does it when the answer is away */
+        a->reboot_timed = 0;
+        reply(a, 200, 0);
+        return;
+    }
+    err[0] = 0;
+    result(a, power < 0 ? a->machine->reset(a->ctx, err) : a->machine->power(a->ctx, power, err), err);
+}
+
+static void call_log(api_t *a)
+{
+    uint32_t from = 0, first, n;
+    json_t j = json(a);
+
+    if (query_number(a->http.query, "from", &from) < 0) {
+        reply(a, 400, "from= must be a number");
+        return;
+    }
+    first = from;
+    n = a->machine->log_read(a->ctx, from, a->names, API_LOG_PIECE, &first);
+    if (n > API_LOG_PIECE)
+        n = API_LOG_PIECE;
+    raw(&j, "{\"from\":");
+    number(&j, first);
+    raw(&j, ",\"next\":");
+    number(&j, first + n);
+    raw(&j, ",\"text\":");
+    text_latin1(&j, a->names, n);
+    send_json(a, &j);
+}
+
+static void call_status(api_t *a)
+{
+    json_t j = json(a);
+
+    a->names[0] = 0;
+    a->machine->status(a->ctx, a->names, API_LOG_PIECE);
+    a->names[API_LOG_PIECE - 1] = 0;
+    raw(&j, "{\"text\":");
+    string(&j, a->names);
+    send_json(a, &j);
+}
+
+/* the next piece of readmem into a->out: 0, or -1 */
+static int mem_piece(api_t *a)
+{
+    uint32_t n = a->mem_left < API_MEM_PIECE ? a->mem_left : API_MEM_PIECE;
+
+    if (a->machine->mem_read(a->ctx, a->mem_next, a->out, n))
+        return -1;
+    a->mem_next += n;
+    a->mem_left -= n;
+    a->data = (const uint8_t *)a->out;
+    a->data_length = n;
+    a->data_sent = 0;
+    return 0;
+}
+
+static void call_readmem(api_t *a)
+{
+    uint32_t address = 0, length = 0;
+
+    if (query_number(a->http.query, "address", &address) != 1 || query_number(a->http.query, "length", &length) != 1 ||
+        !length || length > API_MEM_MAX || address > 0xffffffffu - (length - 1) ||
+        !a->machine->mem_check(a->ctx, address, length)) {
+        reply(a, 400, "address= and length= (1 to 65536) must lie in chip or fast memory");
+        return;
+    }
+    a->mem_next = address;
+    a->mem_left = length;
+    if (mem_piece(a)) {
+        reply(a, 409, "the memory cannot be read");
+        return;
+    }
+    answer(a, 200, "application/octet-stream", 0, a->out, a->data_length, length);
+}
+
+static void dispatch(api_t *a, uint32_t now_ms)
+{
+    const char *path = a->http.path, *rest;
+    int get = a->http.method == HTTP_GET, known;
+
+    if (http_locked(&a->gate, now_ms)) {
+        reply(a, 403, "too many wrong passwords: wait a minute");
+        return;
+    }
+    if (get && (equal(path, "/") || equal(path, "/index.html"))) {
+        answer(a, 200, "text/html; charset=utf-8", PAGE_EXTRA, api_page, sizeof api_page, sizeof api_page);
+        return;
+    }
+    known = http_password(&a->gate, a->http.password, a->settings.password, now_ms);
+    if (known != 1 || !a->settings.password[0]) {
+        reply(a, 403, "wrong or missing password");
+        return;
+    }
+
+    if (get && equal(path, "/v1/info"))
+        call_info(a);
+    else if (get && equal(path, "/v1/drives"))
+        call_drives(a);
+    else if (get && equal(path, "/v1/floppies"))
+        call_list(a, API_LIST_FLOPPIES, "floppies");
+    else if (get && equal(path, "/v1/roms"))
+        call_list(a, API_LIST_ROMS, "roms");
+    else if (get && equal(path, "/v1/hardfiles"))
+        call_list(a, API_LIST_HARDFILES, "hardfiles");
+    else if (get && equal(path, "/v1/shared"))
+        call_list(a, API_LIST_SHARED, "shared");
+    else if (get && equal(path, "/v1/configs"))
+        call_list(a, API_LIST_CONFIGS, "configs");
+    else if ((rest = after(path, "/v1/configs/")) != 0)
+        call_config(a, rest);
+    else if ((rest = after(path, "/v1/drives/")) != 0)
+        call_drive(a, rest);
+    else if (get && a->settings.developer && equal(path, "/v1/machine:readmem"))
+        call_readmem(a);
+    else if (get && a->settings.developer && equal(path, "/v1/debug/log"))
+        call_log(a);
+    else if (get && a->settings.developer && equal(path, "/v1/debug/status"))
+        call_status(a);
+    else if ((rest = after(path, "/v1/machine:")) != 0)
+        call_machine(a, rest);
+    else
+        reply(a, 404, "no such call");
+}
+
+/* ---- the connection ---- */
+
+static void clear(api_t *a)
+{
+    a->state = IDLE;
+    a->head_length = a->head_sent = 0;
+    a->data = 0;
+    a->data_length = a->data_sent = 0;
+    a->mem_next = a->mem_left = 0;
+    a->received = 0;
+}
+
+void api_init(api_t *a, const api_machine_t *machine, void *ctx, const api_settings_t *settings, uint8_t *image,
+              uint32_t image_room)
+{
+    a->machine = machine;
+    a->ctx = ctx;
+    for (uint32_t i = 0; i < sizeof a->settings.password; i++)
+        a->settings.password[i] = settings->password[i];
+    a->settings.port = settings->port;
+    a->settings.developer = settings->developer;
+    a->settings.memory_write = settings->memory_write;
+    a->image = image;
+    a->image_room = image_room;
+    a->gate.since = 0;
+    a->gate.wrong = a->gate.locked = 0;
+    a->reboot_at = 0;
+    a->reboot = a->reboot_timed = 0;
+    clear(a);
+}
+
+void api_open(api_t *a, uint32_t now_ms)
+{
+    clear(a);
+    http_start(&a->http);
+    a->started = a->progress = now_ms;
+    a->state = READING;
+}
+
+void api_receive(api_t *a, const void *data, uint32_t length)
+{
+    if (a->state != READING || !length)
+        return;
+    a->received = 1;
+    http_feed(&a->http, data, length);
+}
+
+static int all_sent(const api_t *a)
+{
+    return a->head_sent == a->head_length && a->data_sent == a->data_length && !a->mem_left;
+}
+
+void api_step(api_t *a, uint32_t now_ms)
+{
+    if (a->reboot && !(a->state == SENDING && !all_sent(a))) {
+        if (!a->reboot_timed) {
+            a->reboot_timed = 1;
+            a->reboot_at = now_ms;
+        } else if (now_ms - a->reboot_at >= API_REBOOT_MS) {
+            a->reboot = 0;
+            a->machine->reboot(a->ctx);
+            return;
+        }
+    }
+    http_locked(&a->gate, now_ms);      /* lets the lock run out, however long nobody calls */
+    switch (a->state) {
+    case READING:
+        a->progress = now_ms;
+        if (a->http.state == HTTP_DONE)
+            dispatch(a, now_ms);
+        else if (a->http.state == HTTP_BAD)
+            reply(a, 400, "the request could not be read");
+        else if (a->http.state == HTTP_UNSUPPORTED)
+            reply(a, 501, "not in this version");
+        else if (now_ms - a->started >= API_REQUEST_MS) {
+            if (a->received)
+                reply(a, 400, "the request was not sent in time");
+            else
+                a->state = DROPPED;
+        }
+        break;
+    case MOUNTING:
+        a->progress = now_ms;
+        mount_step(a);
+        break;
+    case SENDING:
+        if (a->head_sent == a->head_length && a->data_sent == a->data_length && a->mem_left) {
+            if (mem_piece(a))
+                a->state = DROPPED;     /* short of its Content-Length: the client sees that */
+        } else if (now_ms - a->progress >= API_STALL_MS) {
+            a->state = DROPPED;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+uint32_t api_pull(const api_t *a, const uint8_t **data)
+{
+    *data = 0;
+    if (a->state != SENDING)
+        return 0;
+    if (a->head_sent < a->head_length) {
+        *data = (const uint8_t *)a->head + a->head_sent;
+        return a->head_length - a->head_sent;
+    }
+    if (a->data_sent < a->data_length) {
+        *data = a->data + a->data_sent;
+        return a->data_length - a->data_sent;
+    }
+    return 0;
+}
+
+void api_sent(api_t *a, uint32_t length, uint32_t now_ms)
+{
+    const uint8_t *p;
+    uint32_t n = api_pull(a, &p);
+
+    if (length > n)
+        length = n;
+    if (!length)
+        return;
+    a->progress = now_ms;
+    if (a->head_sent < a->head_length)
+        a->head_sent += length;
+    else
+        a->data_sent += length;
+}
+
+int api_done(const api_t *a)
+{
+    return a->state == DROPPED || (a->state == SENDING && all_sent(a));
+}
+
+void api_close(api_t *a)
+{
+    clear(a);
+}

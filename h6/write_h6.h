@@ -75,10 +75,32 @@ uint32_t h6_job_done(const h6_job_t *job);
 uint32_t h6_job_size(const h6_job_t *job);
 
 /*
+ * A file whose size is not known in advance (an upload), up to 4 GB less one: h6_stream_begin, then h6_stream_write for
+ * each piece, then h6_stream_end. A file of that name is replaced: it stays whole and in place until the end, so there
+ * must be room for both. A folder or a read-only file is refused. It is one of the jobs above: while it goes on the other
+ * writing calls refuse, h6_job_cancel() stops it and gives the room back, and h6_job_done()/_size() say how much has
+ * come. h6_job_step() is not for it. A power cut before h6_stream_end() leaves at worst lost clusters. The folder is not
+ * made longer
+ */
+int h6_stream_begin(h6_job_t *job, write_raw_t raw, const char *path, char *err, uint32_t errlen);
+/* any count; the time it takes is in proportion. -1: the job is over, and the room given back if it can be */
+int h6_stream_write(h6_job_t *job, const void *data, uint32_t count, char *err, uint32_t errlen);
+/* the name appears. 0, or -1 as above */
+int h6_stream_end(h6_job_t *job, char *err, uint32_t errlen);
+
+/* 1 while any job (of this file's kinds) is at work */
+int h6_job_active(void);
+/* is this a name that a file made here can have? 0, or -1 with the reason */
+int h6_name_ok(const char *name, char *err, uint32_t errlen);
+
+/*
  * The date and time to give files written from now on, as FAT and exFAT keep it: (year - 1980) << 25 | month << 21 |
  * day << 16 | hour << 11 | minute << 5 | second / 2. 0 (as at the start): a new file is dated 1980-01-01 and a
  * replaced one keeps its date
  */
 void h6_write_time(uint32_t stamp);
+
+/* something that differs between starts and machines, for the identifiers of new VHDs */
+void h6_write_seed(uint64_t seed);
 
 #endif

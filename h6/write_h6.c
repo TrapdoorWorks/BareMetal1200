@@ -106,6 +106,7 @@ static struct {                 /* what find() found */
     uint32_t cluster;
     uint64_t length, valid;
     int contiguous;
+    int alias;                  /* FAT: found only by the short name of a file that has a long one */
     uint8_t attr;
 } hit;
 
@@ -902,6 +903,7 @@ static int find_fat(const char *name, uint32_t n)
         hit.cluster = cluster[i];
         hit.length = hit.valid = size[i];
         hit.contiguous = 0;
+        hit.alias = !by_long && pieces[1];
     }
     return free_rest(total);
 }
@@ -1706,6 +1708,7 @@ struct __attribute__((may_alias)) job {
     uint32_t source_first, source_cluster, source_index;
     uint32_t source_valid;      /* bytes of the source that hold something */
     uint8_t copying, source_contiguous, info, marked, vhd, adf;
+    uint8_t stream;             /* the size is not known: h6_stream_write() feeds it, and size is what has come */
     uint32_t date[3];           /* for a floppy image: days since 1978, minutes, ticks */
     char path[PATH_MOST];
 };
@@ -1907,6 +1910,14 @@ static void adf_sector(uint8_t *s, uint32_t n, const struct job *j)
     big(s + at, 0u - sum, 4);
 }
 
+static uint64_t vhd_seed;
+static uint32_t vhd_made;
+
+void h6_write_seed(uint64_t seed)
+{
+    vhd_seed = seed;
+}
+
 /* the last sector of a fixed VHD ("Virtual Hard Disk Image Format Specification"): all values big endian */
 static void vhd_footer(uint8_t *f, uint32_t bytes)
 {
@@ -1953,8 +1964,13 @@ static void vhd_footer(uint8_t *f, uint32_t bytes)
     f[58] = (uint8_t)heads;
     f[59] = (uint8_t)spt;
     big(f + 60, 2, 4);                          /* fixed */
-    for (int i = 0; i < 16; i++)                /* an identifier: only has to differ between disks */
-        f[68 + i] = (uint8_t)(total >> (8 * (i & 3)) ^ (i * 37 + 0x5a));
+    /* an identifier: has to differ between disks, two of one size too, or a checkpoint (diffvhd_h6.c) could be taken for
+     * another disk's. From the seed, how many have been made, and the date */
+    uint64_t x = vhd_seed ^ ((uint64_t)++vhd_made << 40) ^ ((uint64_t)now << 8) ^ total;
+    for (int i = 0; i < 16; i++) {
+        x = (x + 0x9e3779b97f4a7c15ull) * 0xbf58476d1ce4e5b9ull;
+        f[68 + i] = (uint8_t)((x ^ x >> 31) >> 24);
+    }
     for (int i = 0; i < SECTOR; i++)
         sum += f[i];
     big(f + 64, ~sum, 4);
@@ -2276,7 +2292,7 @@ int h6_job_step(h6_job_t *job, char *err, uint32_t errlen)
     uint32_t sum, value;
     int named = 0;
 
-    if (active != job) {
+    if (active != job || j->stream) {       /* a stream is ended by h6_stream_end() only */
         why = "nothing is being made";
         return told(-1, 0, err, errlen);
     }
@@ -2331,4 +2347,248 @@ uint32_t h6_job_done(const h6_job_t *job)
 uint32_t h6_job_size(const h6_job_t *job)
 {
     return ((const struct job *)job->room)->size;
+}
+
+/* ---- a stream: a file of a size not known in advance, which takes the place of one of that name when complete ---- */
+
+#define STREAM_SECTORS  BULK    /* most written at once */
+
+static uint8_t part[SECTOR];    /* what has come of the sector not yet full */
+
+/*
+ * The name the stream is for, in its folder: not there, with room for it, or a file that may be replaced. At the start,
+ * so that the caller hears of it before sending anything, and again at the end, when it counts
+ */
+static int stream_target(struct job *j, uint32_t *need)
+{
+    const char *name;
+    uint32_t n;
+
+    if (open_parent(j->path, &name, &n))
+        return -1;
+    *need = entries(n);
+    if (!v.exfat)
+        alias_basis(name, n);
+    if (find(name, n, *need))
+        return -1;
+    old.count = 0;
+    if (hit.found) {
+        if (hit.alias)
+            return fail("that is another file's short name");
+        return may_change();
+    }
+    return hit.room == NONE ? fail("the folder is full") : 0;
+}
+
+static int start_stream(struct job *j, const char *path)
+{
+    uint32_t i = 0, need;
+
+    for (; path[i] && i + 1 < PATH_MOST; i++)
+        j->path[i] = path[i];
+    j->path[i] = 0;
+    if (path[i])
+        return fail("the path is too long");
+    j->stream = 1;
+    if (stream_target(j, &need))
+        return -1;
+    j->info = (uint8_t)fsinfo_read();
+    j->free = j->next = NONE;
+    if (j->info) {
+        j->free = le(edit + 488, 4);
+        j->next = le(edit + 492, 4);
+    }
+    j->cursor = in_volume(j->next) ? j->next : 2;
+    j->v = v;
+    return boot_sum(&j->boot);
+}
+
+/* the job's volume, if it is still the same stick with our clusters as we left them */
+static int stream_resume(struct job *j)
+{
+    uint32_t sum, value;
+
+    begin(j->raw);
+    v = j->v;
+    if (boot_sum(&sum) || sum != j->boot || (j->have && (fat_get(0, j->tail, &value) || value < chain_end())) ||
+        (j->have && v.exfat && bit_get(j->tail) != 1))
+        return fail("the stick has changed or gone");
+    return 0;
+}
+
+/* count sectors (1..STREAM_SECTORS) from bulk[] onto the end: data first, then the clusters are marked as taken */
+static int stream_put(struct job *j, uint32_t count)
+{
+    uint32_t mask = (1u << v.shift) - 1, end = j->sector + count;
+    uint32_t need = ((end - 1) >> v.shift) + 1, more = need > j->have ? need - j->have : 0;
+
+    if (more && choose_more(j, more))
+        return -1;
+#define TO(s)   (sector_of((s) >> v.shift < j->have ? j->tail : batch[((s) >> v.shift) - j->have]) + ((s) & mask))
+    for (uint32_t s = j->sector; s < end;) {
+        uint32_t to = TO(s), r = 1;
+        while (s + r < end && TO(s + r) == to + r)
+            r++;
+        if (put(to, r, bulk + (s - j->sector) * SECTOR))
+            return -1;
+        s += r;
+    }
+#undef TO
+    if (more) {
+        /* a stream is always chained in the table, on exFAT too: replace() writes its entry that way */
+        if (table_write(batch, more, 1) || (j->have && table_link(j->tail, batch[0])) ||
+            (v.exfat && bitmap_write(batch, more, 1)))
+            return -1;
+        if (!j->have)
+            j->first = batch[0];
+        j->tail = batch[more - 1];
+        j->have += more;
+    }
+    j->sector = end;
+    return 0;
+}
+
+static int stream_take(struct job *j, const uint8_t *data, uint32_t count)
+{
+    if (count > 0xffffffffu - j->size)
+        return fail("the file is too large");
+    if (!j->marked) {
+        if (j->info && j->free != NONE && fsinfo_write(NONE, j->next))
+            return -1;
+        j->marked = 1;
+    }
+    while (count) {
+        uint32_t held = j->size % SECTOR, room = STREAM_SECTORS * SECTOR - held;
+        uint32_t m = count < room ? count : room, all = held + m, rest = all % SECTOR;
+        copy(bulk, part, held);
+        copy(bulk + held, data, m);
+        copy(part, bulk + all - rest, rest);
+        if (all >= SECTOR && stream_put(j, all / SECTOR))
+            return -1;
+        j->size += m;
+        data += m;
+        count -= m;
+    }
+    return 0;
+}
+
+/* the last part of a sector, then the name: a new one, or the old file's, which is then freed */
+static int stream_finish(struct job *j, int *named)
+{
+    uint32_t need, base = j->v.base, held = j->size % SECTOR;
+
+    if (held) {
+        if (!j->marked) {
+            if (j->info && j->free != NONE && fsinfo_write(NONE, j->next))
+                return -1;
+            j->marked = 1;
+        }
+        clear(bulk, SECTOR);
+        copy(bulk, part, held);
+        if (stream_put(j, 1))
+            return -1;
+    }
+    if (stream_target(j, &need))
+        return -1;
+    if (v.base != base)
+        return fail("the stick has changed");
+
+    int replaced = hit.found;
+    if (!replaced) {
+        const char *name = j->path;
+        uint32_t n = 0;
+        for (const char *p = j->path; *p; p++)
+            if (*p == '/')
+                name = p + 1;
+        while (name[n])
+            n++;
+        if (v.exfat)
+            make_exfat(name, n, need - 2, j->first, j->size);
+        else if (make_fat(name, n, need - 1, j->first, j->size))
+            return -1;
+    }
+    *named = 1;
+    if (replaced ? replace(j->first, j->size) : add_entries(need, v.exfat))
+        return -1;
+    /* The file is in place. Trouble from here on costs only clusters */
+    if (replaced && free_old())
+        return 0;
+    /* the count is put back only if it is still as this job left it */
+    if (j->info && j->free <= v.clusters && j->have <= j->free && j->free - j->have + old.count <= v.clusters &&
+        fsinfo_read() && le(edit + 488, 4) == (j->marked ? NONE : j->free))
+        fsinfo_write(j->free - j->have + old.count, j->have ? j->tail : j->next);
+    return 0;
+}
+
+int h6_stream_begin(h6_job_t *job, write_raw_t raw, const char *path, char *err, uint32_t errlen)
+{
+    struct job *j = state(job);
+
+    begin(raw);
+    int r = busy();
+    if (!r) {
+        clear(job, sizeof *job);
+        j->raw = raw;
+        r = start_stream(j, path);
+        if (!r)
+            active = job;
+    }
+    return told(r ? -1 : 0, "could not create", err, errlen);
+}
+
+int h6_stream_write(h6_job_t *job, const void *data, uint32_t count, char *err, uint32_t errlen)
+{
+    struct job *j = state(job);
+
+    if (active != job || !j->stream) {
+        why = "nothing is being made";
+        return told(-1, 0, err, errlen);
+    }
+    if (stream_resume(j)) {
+        active = 0;
+        return told(-1, 0, err, errlen);
+    }
+    if (stream_take(j, data, count)) {
+        give_up(j);
+        return told(-1, "could not write the file", err, errlen);
+    }
+    return told(0, 0, err, errlen);
+}
+
+int h6_stream_end(h6_job_t *job, char *err, uint32_t errlen)
+{
+    struct job *j = state(job);
+    int named = 0;
+
+    if (active != job || !j->stream) {
+        why = "nothing is being made";
+        return told(-1, 0, err, errlen);
+    }
+    if (stream_resume(j)) {
+        active = 0;
+        return told(-1, 0, err, errlen);
+    }
+    if (stream_finish(j, &named)) {
+        /* if the folder may name the file by now, its clusters stay taken: at worst they are lost */
+        if (named)
+            active = 0;
+        else
+            give_up(j);
+        return told(-1, "could not make the file", err, errlen);
+    }
+    active = 0;
+    return told(0, 0, err, errlen);
+}
+
+int h6_job_active(void)
+{
+    return active != 0;
+}
+
+int h6_name_ok(const char *name, char *err, uint32_t errlen)
+{
+    uint32_t n;
+
+    why = 0;
+    return told(check_name(name, &n), "that name cannot be used", err, errlen);
 }

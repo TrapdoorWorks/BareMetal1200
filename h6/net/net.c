@@ -14,6 +14,7 @@
 #include "lwip/pbuf.h"
 #include "lwip/timeouts.h"
 #include "lwip/apps/sntp.h"
+#include "lwip/apps/mdns.h"
 #include "lwip/priv/tcp_priv.h"
 #include "netif/ethernet.h"
 
@@ -295,7 +296,7 @@ static err_t interface_init(struct netif *netif)
     netif->mtu = 1500;
     netif->hwaddr_len = ETH_HWADDR_LEN;
     net_eth_mac(netif->hwaddr);
-    netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
+    netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP;
     return ERR_OK;
 }
 
@@ -345,6 +346,7 @@ static void configure(const net_config_t *config)
     if (!cfg.hostname[0])
         memcpy(cfg.hostname, "a1200", 6);
     netif_set_hostname(&eth, cfg.hostname);
+    mdns_resp_rename_netif(&eth, cfg.hostname);        /* the same name, as name.local */
     sntp_servermode_dhcp(!cfg.ntp[0]);
     if (!cfg.lan)
         return;
@@ -379,6 +381,8 @@ void ns_init(const net_config_t *config, uint64_t seed, uint32_t now)
         net_sock_init();
         netif_add_noaddr(&eth, NULL, interface_init, ethernet_input);
         netif_set_default(&eth);
+        mdns_resp_init();
+        mdns_resp_add_netif(&eth, "a1200");
         started = 1;
     }
     configure(config);
@@ -457,6 +461,8 @@ static void receive(void)
     }
 }
 
+static uint32_t announced;              /* the address mDNS last spoke of */
+
 void ns_poll(uint32_t now)
 {
     net_port_lock();
@@ -475,6 +481,13 @@ void ns_poll(uint32_t now)
             dhcp_release_and_stop(&eth);
         set_address(0, 0, 0);
         netif_set_link_down(&eth);
+    }
+
+    /* a new address: say who is there */
+    if (ip4_addr_get_u32(netif_ip4_addr(&eth)) != announced) {
+        announced = ip4_addr_get_u32(netif_ip4_addr(&eth));
+        if (announced)
+            mdns_resp_announce(&eth);
     }
 
     receive();

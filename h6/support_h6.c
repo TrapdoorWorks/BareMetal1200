@@ -14,6 +14,7 @@
 
 #include "support.h"
 #include "screen_h6.h"
+#include "log_h6.h"
 
 extern uint16_t *framebuffer;
 extern uint32_t fb_width, fb_height;
@@ -31,6 +32,7 @@ static inline void waitSerOUT(void *io_base)
 
 static inline void putByte(void *io_base, char chr)
 {
+    h6_log_put(chr);                 /* kept for the network too, from the very start */
     if (serial_up)
     {
         waitSerOUT(io_base);

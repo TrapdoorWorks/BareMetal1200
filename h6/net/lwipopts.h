@@ -24,7 +24,7 @@
 
 #define MEMP_NUM_TCP_PCB                (NET_SOCKETS + NET_PENDING + NET_HALF_OPEN + 24)
 #define MEMP_NUM_TCP_PCB_LISTEN         NET_SOCKETS
-#define MEMP_NUM_UDP_PCB                (NET_SOCKETS + 6)       /* DHCP, DNS (4), SNTP */
+#define MEMP_NUM_UDP_PCB                (NET_SOCKETS + 7)       /* DHCP, DNS (4), SNTP, mDNS */
 #define MEMP_NUM_RAW_PCB                2
 #define MEMP_NUM_TCP_SEG                (NET_SOCKETS * TCP_SND_QUEUELEN)
 #define MEMP_NUM_PBUF                   128
@@ -98,7 +98,14 @@ void net_ntp_received(unsigned int unix_seconds, unsigned int microseconds);
 /* what goes out as our time is only ever used to recognise the answer: random, so that it cannot be guessed */
 unsigned int net_random(void);
 #define SNTP_GET_SYSTEM_TIME(sec, us)   do { (sec) = net_random(); (us) = net_random() % 1000000u; } while (0)
-#define MEMP_NUM_SYS_TIMEOUT            (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 4)
+#define MEMP_NUM_SYS_TIMEOUT            (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 16)    /* SNTP, and mDNS's several */
+
+/* ---- mDNS: name.local, answered without the router's help ---- */
+#define LWIP_IGMP                       1
+#define MEMP_NUM_IGMP_GROUP             4
+#define LWIP_MDNS_RESPONDER             1
+#define LWIP_NUM_NETIF_CLIENT_DATA      1
+#define MDNS_MAX_SERVICES               1
 
 /* ---- randomness and sequence numbers ---- */
 unsigned int net_random(void);
