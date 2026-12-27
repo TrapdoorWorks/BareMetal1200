@@ -43,7 +43,8 @@ Each step has to work before the next is worth starting.
 built from `manual/` (`scripts/mkmanual.py`, pandoc and WeasyPrint), to [Releases](../../releases). Emu68 writes its
 messages to the TV (and the serial port). `h6/` holds the port.
 Seen on a machine: Emu68 starts, prints on the TV and runs its 68000 emulation.
-The kit then runs `bars.hunk`, colour bars and a moving square (`m68k/`), also seen on a machine.
+The kit starts from a USB stick (below). The test programs in `m68k/` are built but not in the kit: copy one beside
+`start.cmd` to run it. `bars.hunk`, colour bars and a moving square, was seen on a machine.
 
 `start.cmd chips` runs a test that draws through the chip registers: colour bars in bitplanes, stripes from the copper and a
 square moved by the blitter. `start.cmd irq` runs one where the 68000 sleeps and three squares move, each from its own
@@ -57,8 +58,8 @@ A1200) reaches its insert-disk screen, in QEMU and on a machine. The stand-in RO
 The chips now run on a second core: 333,727 Dhrystones and 49 pictures a second on a machine.
 The Amiga has 2 MB of chip memory and, as a Zorro II board, 8 MB of fast memory (seen on a machine; SysInfo's
 processor score is the same with it, 207,315).
-With the files in a `baremetal` folder on a USB stick, only the boot loader has to be sent over FEL (`fel/uEnv-stick.txt`,
-`fel/stick-boot.txt`): Workbench came up this way on a machine, 2026-12-24.
+`start.cmd` with nothing after it takes the Kickstart from a `baremetal` folder on a USB stick (`fel/uEnv-stick.txt`).
+This form of it has not been tried on a machine.
 Kickstart ROMs are licensed
 software and are not part of this repository.
 

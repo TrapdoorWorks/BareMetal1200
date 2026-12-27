@@ -6,10 +6,7 @@ Run from the folder you unzipped the kit into, with THE A1200 already in FEL mod
 
 | Command | Runs |
 |---|---|
-| `start.cmd` | `bars.hunk`: colour bars and a moving square — the default test picture |
-| `start.cmd speed` | `speed.hunk`: a 68000 speed test, at 1.8 GHz (the boot loader otherwise runs at 888 MHz) |
-| `start.cmd chips` | a test that draws through the real chip registers: colour bars in bitplanes, copper stripes, a blitter-moved square |
-| `start.cmd irq` | the same idea as `chips`, but each of three moving squares is driven by its own hardware interrupt (vertical blank, CIA-A, CIA-B) instead of being polled |
+| `start.cmd` | BareMetal1200, with the Kickstart and configuration on your USB stick |
 | `start.cmd rom c:\path\to\kick.rom` | boots your own Kickstart ROM image (256 or 512 KB, not encrypted) |
 | `start.cmd rom c:\path\to\kick.rom disk.adf` | the same, with an 880 KB floppy disk image placed in DF0, write protected |
 
