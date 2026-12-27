@@ -888,9 +888,25 @@ static uint32_t meta_write(const char *path, const meta_t *m)
     *t++ = '\n';
     uint32_t n = (uint32_t)(t - (char *)text);
 
-    error = meta_there(side) ? change(DO_RESIZE, side, 0) : change(DO_CREATE, side, 0);
-    if (error)
-        return error;
+    /*
+     * One of the same length is written over where it is: emptying it and filling it again costs the stick several writes
+     * more, and a copy sets the date of each file after its flags
+     */
+    share_entry_t old;
+    static uint8_t had[META_MOST] __attribute__((aligned(64)));
+    if (share_lookup(&folder, side, &old) == 1 && !old.directory && old.size == n) {
+        if (share_read(&old, 0, had, n) == (int32_t)n) {
+            uint32_t i = 0;
+            while (i < n && had[i] == text[i])
+                i++;
+            if (i == n)
+                return 0;
+        }
+    } else {
+        error = meta_there(side) ? change(DO_RESIZE, side, 0) : change(DO_CREATE, side, 0);
+        if (error)
+            return error;
+    }
     full_path(full, side);
     error = (uint32_t)store->write(full, 0, text, n);
     changed();
