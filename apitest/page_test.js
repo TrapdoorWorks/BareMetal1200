@@ -189,19 +189,23 @@ async function press(label, which = 0, root = ids.view) {
     await press("Eject", 1);
     assert(calls[0].url === "/v1/drives/df1:remove");
 
-    /* the disk images: a disk in a drive is left alone */
+    /* the disk images: one list, a click marks a disk, and a disk in a drive is left alone */
     await press("Floppies");
-    assert(buttons("Copy...").length === 2 && buttons("Delete...").length === 2);
-    assert(buttons("Delete...")[0].disabled === false && buttons("Delete...")[1].disabled === true);
+    ["New...", "Copy...", "Rename...", "Delete..."].forEach((l) => assert(buttons(l).length === 1, l));
+    const rows = () => ids.view.all((e) => e.tag === "tr").slice(1);
+    assert(rows().length === 2 && rows()[0].className === "on" && !buttons("Delete...")[0].disabled);
+    rows()[1].onclick();
+    assert(rows()[1].className === "on" && buttons("Delete...")[0].disabled);
+    rows()[0].onclick();
     calls.length = 0;
-    await press("Rename...", 0);
+    await press("Rename...");
     assert(calls[0].url === "/v1/floppies/Game%20disk1.adf:rename?to=Copy");
+    calls.length = 0;
+    await press("Delete...");
+    assert(calls[0].method === "DELETE" && calls[0].url === "/v1/floppies/Game%20disk1.adf");
     calls.length = 0;
     await press("New...");
     assert(calls[0].url === "/v1/floppies/Copy:new");
-    calls.length = 0;
-    await press("Delete...", 0);
-    assert(calls[0].method === "DELETE" && calls[0].url === "/v1/floppies/Game%20disk1.adf");
 
     /* the hard drives' checkpoints: nothing to press while the Amiga runs */
     machine.hard = [{ name: "hd0", image: "harddrives/Work.vhd", checkpoint: "active", percent: 85, sizeMB: 256,

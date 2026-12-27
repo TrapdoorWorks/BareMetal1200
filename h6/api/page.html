@@ -669,13 +669,26 @@ function drawFiles() {
             return loadFiles().then(function () { return said; });
         }));
     };
-    var rows = files.hardfiles.map(function (path) {
-        var file = path.slice(path.indexOf("/") + 1);
-        /* the running Amiga's own are left alone, and those in folders are not managed from here */
-        var off = file.indexOf("/") >= 0 ||
-            (info.state !== "stopped" && hardDrives.some(function (d) { return d.image === path; }));
-        return make("div", { className: "row" }, [
-            make("span", { className: "name", textContent: file }),
+    var used = function (name) {
+        return hardDrives.filter(function (d) { return d.image === "harddrives/" + name; })
+            .map(function (d) { return d.name; }).join(" ");
+    };
+    var names = files.hardfiles.map(function (path) { return path.slice(path.indexOf("/") + 1); });
+    var list = fileList("hardfiles", names, used);
+    var file = marked.hardfiles;
+    /* the running Amiga's own are left alone, and those in folders are not managed from here */
+    var off = !file || file.indexOf("/") >= 0 || (info.state !== "stopped" && !!used(file));
+    return make("div", {}, [
+        names.length ? list : make("div", { className: "faint", textContent: "No hard files yet: New makes one" }),
+        make("div", { className: "bar actions" }, [
+            button("New...", function () {
+                var name = askFile("Name of the new hard file (it is blank: partition it with HDToolBox)", "");
+                if (name) {
+                    var full = name.replace(/\.(vhd|hdf)$/i, "") + newKind;
+                    marked.hardfiles = full;
+                    call("PUT", full, ":new?size=" + newSize, "", true);
+                }
+            }),
             button("Copy...", function () {
                 var to = askFile("Name of the copy", "");
                 if (to)
@@ -690,20 +703,14 @@ function drawFiles() {
                 if (window.confirm("Delete this hard file and all that is in it?\n" + file))
                     call("DELETE", file, "", "Deleted.");
             }, off)
-        ]);
-    });
-    return make("div", { className: "box" }, [
-        make("div", { className: "bar" }, [
-            button("New...", function () {
-                var name = askFile("Name of the new hard file (it is blank: partition it with HDToolBox)", "");
-                if (name)
-                    call("PUT", name.replace(/\.(vhd|hdf)$/i, "") + newKind, ":new?size=" + newSize, "", true);
-            }),
+        ]),
+        make("div", { className: "row" }, [
+            make("label", { textContent: "A new one is" }),
             select([["100", "100 MB"], ["250", "250 MB"], ["500", "500 MB"], ["1000", "1 GB"], ["2000", "2 GB"]], newSize,
                 function (value) { newSize = value; }),
             select([[".vhd", ".vhd"], [".hdf", ".hdf"]], newKind, function (value) { newKind = value; })
         ])
-    ].concat(rows.length ? rows : [make("div", { className: "faint", textContent: "No hard files yet: New makes one" })]));
+    ]);
 }
 
 function drawHardFiles() {
@@ -855,6 +862,24 @@ function drawMachineSettings() {
     ]);
 }
 
+var marked = { floppies: "", hardfiles: "" };
+
+/* the files of a page as a list: a click marks one, and the buttons below the list act on it */
+function fileList(kind, names, note) {
+    if (names.indexOf(marked[kind]) < 0)
+        marked[kind] = names[0] || "";
+    return make("table", {}, [make("tr", {}, ["Name", "Used"].map(function (t) { return make("th", { textContent: t }); }))].concat(
+        names.map(function (name) {
+            return make("tr", {
+                className: name === marked[kind] ? "on" : "",
+                onclick: function () {
+                    marked[kind] = name;
+                    draw();
+                }
+            }, [make("td", { textContent: name }), make("td", { textContent: note(name) })]);
+        })));
+}
+
 /* the disk images, as the screen's Floppies page has them */
 function drawFloppies() {
     var call = function (method, name, verb, done) {
@@ -862,45 +887,37 @@ function drawFloppies() {
             return done;
         }));
     };
-    var ask = function (question, start) {
-        var name = window.prompt(question, start || "");
-        if (name === null || name === "")
-            return "";
-        if (/[\/\\:*?"<>|]|[^ -~]|\.\.|^[. ]|[. ]$/.test(name)) {
-            say("that cannot be the name of a file");
-            return "";
-        }
-        return name;
+    var inside = function (file) {
+        return drives.map(function (drive, d) { return drive.image === "floppies/" + file ? "DF" + d : ""; }).join("");
     };
-    var rows = files.floppies.map(function (file) {
-        var inside = drives.map(function (drive, d) { return drive.image === "floppies/" + file ? "DF" + d : ""; }).join("");
-        var bare = file.replace(/\.adf$/i, "");
-        return make("div", { className: "row" }, [
-            make("span", { className: "name", textContent: file + (inside ? "  (in " + inside + ")" : "") }),
+    var list = fileList("floppies", files.floppies, inside);
+    var file = marked.floppies;
+    var off = !file || !!inside(file);
+    return make("section", {}, [
+        files.floppies.length ? list : make("div", { className: "faint", textContent: "No floppy images yet: New makes one" }),
+        make("div", { className: "bar actions" }, [
+            button("New...", function () {
+                var name = askFile("Name of the new disk (it will be formatted and empty)", "");
+                if (name) {
+                    marked.floppies = name.replace(/\.adf$/i, "") + ".adf";
+                    call("PUT", name, ":new", "Made.");
+                }
+            }),
             button("Copy...", function () {
-                var to = ask("Name of the copy", "");
+                var to = askFile("Name of the copy", "");
                 if (to)
                     call("PUT", file, ":copy?to=" + encodeURIComponent(to), "Copied.");
-            }, !!inside),
+            }, off),
             button("Rename...", function () {
-                var to = ask("New name", bare);
+                var to = askFile("New name", file.replace(/\.adf$/i, ""));
                 if (to)
                     call("PUT", file, ":rename?to=" + encodeURIComponent(to), "Renamed.");
-            }, !!inside),
+            }, off),
             button("Delete...", function () {
                 if (window.confirm("Delete this disk image and all that is on it?\n" + file))
                     call("DELETE", file, "", "Deleted.");
-            }, !!inside)
-        ]);
-    });
-    return make("section", {}, [
-        make("div", { className: "bar" }, [button("New...", function () {
-            var name = ask("Name of the new disk (it will be formatted and empty)", "");
-            if (name)
-                call("PUT", name, ":new", "Made.");
-        })]),
-        files.floppies.length ? make("div", { className: "box" }, rows)
-            : make("div", { className: "faint", textContent: "No floppy images yet: New makes one" })
+            }, off)
+        ])
     ]);
 }
 
