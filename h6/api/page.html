@@ -708,11 +708,8 @@ function drawMachine() {
     var line = function (label, press, what) {
         return make("div", { className: "row" }, [button(label, press), make("span", { className: "name", textContent: what })]);
     };
-    var amiga = info.state === "stopped"
-        ? line("Power on", function () { act(api("PUT", "/v1/machine:poweron"), "Started."); }, "Starts the Amiga.")
-        : line("Reset Amiga", function () { act(api("PUT", "/v1/machine:reset"), "Reset."); },
-               "Restarts the Amiga only, like Ctrl-Amiga-Amiga. This page stays connected.");
-    var box = make("div", { className: "box machine" }, [amiga,
+    /* starting and restarting the Amiga are the Configs page's */
+    var box = make("div", { className: "box machine" }, [
         line("Menu", function () { act(api("PUT", "/v1/machine:menu"), "Done."); },
              "Opens or closes the settings menu on the A1200's screen."),
         line("Restart A1200", reboot, "Restarts the whole machine, BareMetal1200 too. This page waits for it."),
