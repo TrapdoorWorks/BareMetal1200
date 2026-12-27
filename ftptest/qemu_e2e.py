@@ -43,6 +43,7 @@ files = {
     'harddrives/Spare.hdf': os.urandom(1 << 20),
     'roms/kick.rom': rom,
     'bin/Emu68.img': image,
+    'harddrives/Small.hdf': os.urandom(1 << 20),
     'shared/hello.txt': b'hello from the shared folder\n',
 }
 sh('truncate', '-s', '128M', 'stick.img')
@@ -378,6 +379,40 @@ try:
     a = api('PUT', '/v1/settings/timezone', b'-300')
     check('time zone saved', a[0] == 200 and b'"timezone":-300' in api('GET', '/v1/settings')[1], a)
     check('odd time zone refused', api('PUT', '/v1/settings/timezone', b'17')[0] == 400)
+    # disk images made, copied, renamed and deleted by the firmware
+    disks = lambda: json.loads(api('GET', '/v1/floppies')[1])['floppies']
+    a = api('PUT', '/v1/floppies/Fresh:new')
+    check('new disk', a[0] == 200 and 'Fresh.adf' in disks(), a)
+    a = api('PUT', '/v1/floppies/Fresh.adf:copy?to=Second')
+    check('copied disk', a[0] == 200 and 'Second.adf' in disks(), a)
+    a = api('PUT', '/v1/floppies/Second.adf:rename?to=Third')
+    check('renamed disk', a[0] == 200 and 'Third.adf' in disks() and 'Second.adf' not in disks(), a)
+    check('name in use refused', api('PUT', '/v1/floppies/Fresh:new')[0] == 409)
+    a = api('DELETE', '/v1/floppies/Third.adf')
+    check('deleted disk', a[0] == 200 and 'Third.adf' not in disks(), a)
+    check('no such disk', api('DELETE', '/v1/floppies/Third.adf')[0] == 404)
+    # a drive file made, copied, renamed and deleted: the long ones go on by themselves
+    hards = lambda: json.loads(api('GET', '/v1/hardfiles')[1])['hardfiles']
+    def written():
+        for _ in range(600):
+            j = json.loads(api('GET', '/v1/hardfiles:job')[1])
+            if not j['busy']:
+                return j['message']
+            time.sleep(.5)
+        return 'still busy'
+    a = api('PUT', '/v1/hardfiles/New.hdf:new?size=100')
+    m = written()
+    check('new drive file', a[0] == 200 and m == 'Done.' and 'harddrives/New.hdf' in hards(), (a, m, hards()))
+    time.sleep(1)
+    a = api('PUT', '/v1/hardfiles/Small.hdf:copy?to=Twin')
+    m = written()
+    check('copied drive file', a[0] == 200 and m == 'Done.' and 'harddrives/Twin.hdf' in hards(), (a, m))
+    time.sleep(1)
+    a = api('PUT', '/v1/hardfiles/Twin.hdf:rename?to=Other')
+    check('renamed drive file', a[0] == 200 and 'harddrives/Other.hdf' in hards(), a)
+    a = api('DELETE', '/v1/hardfiles/Other.hdf')
+    check('deleted drive file', a[0] == 200 and 'harddrives/Other.hdf' not in hards(), a)
+    a = api('DELETE', '/v1/hardfiles/New.hdf')
     check('menu opens', api('PUT', '/v1/machine:menu')[0] == 200)
     time.sleep(1)
     check('menu closes', api('PUT', '/v1/machine:menu')[0] == 200)

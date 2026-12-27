@@ -169,6 +169,11 @@ typedef struct {
     int (*linux_restart)(void *ctx, char *err);
     /* open or close the menu on the A1200's screen (h6_menu_toggle()) */
     int (*menu)(void *ctx, char *err);
+    /* a floppy's image, or with hard a drive file: what is "new", "copy", "rename" or "delete"; to is the other name of
+     * a copy or rename, else ""; mb the size of a new drive file */
+    int (*disk_file)(void *ctx, int hard, const char *what, const char *name, const char *to, uint32_t mb, char *err);
+    /* 1 while a drive file is being written, with percent; message (API_ERR_MAX) says how the last one ended */
+    int (*file_job)(void *ctx, int *percent, char *message);
 } api_machine_t;
 
 /* baremetal/api.txt */

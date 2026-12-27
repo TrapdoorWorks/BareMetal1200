@@ -56,6 +56,8 @@ async function fetch(url, options) {
     if (url === "/v1/settings")
         return answer(200, { timezone: -300, hostname: "a1200", ssid: "home", passphraseSet: true, api: true, ftp: false,
                              passwordSet: true, keySet: false, errors: [] });
+    if (url === "/v1/hardfiles:job")
+        return answer(200, { busy: false, percent: 0, message: "Done.", errors: [] });
     if (url === "/v1/configs")
         return answer(200, { configs: machine.configs, errors: [] });
     if (url === "/v1/drives")
@@ -173,7 +175,6 @@ async function press(label, which = 0, root = ids.view) {
 
     /* the drives on the Configs page: a list and an Eject to a drive, and no Floppies page */
     await press("Configs");
-    assert(buttons("Floppies").length === 0);
     const lists = () => ids.view.all((e) => e.tag === "select");
     assert(lists().length === 2 && buttons("Eject").length === 2);
     assert(buttons("Eject")[0].disabled && !buttons("Eject")[1].disabled);
@@ -188,6 +189,20 @@ async function press(label, which = 0, root = ids.view) {
     await press("Eject", 1);
     assert(calls[0].url === "/v1/drives/df1:remove");
 
+    /* the disk images: a disk in a drive is left alone */
+    await press("Floppies");
+    assert(buttons("Copy...").length === 2 && buttons("Delete...").length === 2);
+    assert(buttons("Delete...")[0].disabled === false && buttons("Delete...")[1].disabled === true);
+    calls.length = 0;
+    await press("Rename...", 0);
+    assert(calls[0].url === "/v1/floppies/Game%20disk1.adf:rename?to=Copy");
+    calls.length = 0;
+    await press("New...");
+    assert(calls[0].url === "/v1/floppies/Copy:new");
+    calls.length = 0;
+    await press("Delete...", 0);
+    assert(calls[0].method === "DELETE" && calls[0].url === "/v1/floppies/Game%20disk1.adf");
+
     /* the hard drives' checkpoints: nothing to press while the Amiga runs */
     machine.hard = [{ name: "hd0", image: "harddrives/Work.vhd", checkpoint: "active", percent: 85, sizeMB: 256,
                       warning: true, busy: false, progress: 0, error: "" }];
@@ -195,6 +210,9 @@ async function press(label, which = 0, root = ids.view) {
     await settle();
     await press("Hard files");
     assert(ids.view.textContent.includes("85% of 256 MB used. NEARLY FULL"));
+    calls.length = 0;
+    await press("New...");
+    assert(calls[0].url === "/v1/hardfiles/Copy.vhd:new?size=500");
     ["Checkpoint...", "Revert...", "Merge..."].forEach((l) => assert(buttons(l)[0].disabled, l + " is on"));
     machine.state = "stopped";
     await page.start("right");

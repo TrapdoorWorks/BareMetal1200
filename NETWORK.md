@@ -56,6 +56,15 @@ installed rather than updated). With an older one it starts Linux.
 The Machine tab takes an SSID and passphrase and keeps them encrypted in `baremetal/wifi.txt`. There is no Wi-Fi driver
 yet: nothing connects.
 
+## Disk images
+
+`PUT /v1/floppies/NAME:new` makes a formatted, empty disk; `:copy?to=NAME` and `:rename?to=NAME` copy and rename one,
+and `DELETE /v1/floppies/NAME` deletes it. A disk that is in a drive of the running Amiga is left alone.
+
+Drive files are the same below `/v1/hardfiles/`, with `:new?size=MB` (100, 250, 500, 1000 or 2000; `.vhd`, or `.hdf` if
+the name ends so). A new file or a copy takes a while: the A1200's screen shows it, and `GET /v1/hardfiles:job` says how
+far it is.
+
 ## The machine's settings
 
 `GET /v1/settings` answers with the time zone, name, Wi-Fi network and the Web/API and FTP switches; a passphrase or

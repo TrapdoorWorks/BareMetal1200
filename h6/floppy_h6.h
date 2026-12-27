@@ -35,6 +35,13 @@ typedef struct {
 void h6_settings_get(h6_settings_t *out);
 /* 0, -1 the value will not do, -2 not possible now; why in err */
 int h6_settings_set(const char *name, const char *value, char *err, uint32_t room);
+/* a disk image of baremetal/floppies, or with hard a drive file of baremetal/harddrives, as the screen's pages do it:
+ * what is "new", "copy", "rename" or "delete", to the other name of a copy or rename, mb the size of a new drive (100,
+ * 250, 500, 1000 or 2000). A floppy is done on return; a drive's new file or copy goes on, shown by the screen and
+ * told by h6_file_job(). 0, -1 the name or size will not do, -2 not now, -3 no such file; why in err */
+int h6_disk_file(int hard, const char *what, const char *name, const char *to, uint32_t mb, char *err, uint32_t room);
+/* 1 while a file is being written, with how far it is; the message is the screen's bottom line */
+int h6_file_job(int *percent, char *message, uint32_t room);
 /* at power on: a password in the clear in api.txt is replaced by its hash */
 void h6_menu_access_convert(void);
 

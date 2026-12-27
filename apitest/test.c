@@ -332,9 +332,24 @@ static int f_linux(void *ctx, char *err) { (void)ctx; (void)err; linux_asked++; 
 static int menus;
 static int f_menu(void *ctx, char *err) { (void)ctx; (void)err; menus++; return API_OK; }
 
+static char disk_call[256];
+static int f_disk_file(void *ctx, int hard, const char *what, const char *name, const char *to, uint32_t mb, char *err)
+{
+    (void)ctx; (void)err;
+    snprintf(disk_call, sizeof disk_call, "%s%s|%s|%s|%u", hard ? "hd " : "", what, name, to, (unsigned)mb);
+    return API_OK;
+}
+static int f_file_job(void *ctx, int *percent, char *message)
+{
+    (void)ctx;
+    *percent = 40;
+    message[0] = 0;
+    return 1;
+}
+
 static const api_machine_t machine = {
     .hd_info = f_hd_info, .checkpoint = f_checkpoint,
-    .settings_get = f_settings_get, .settings_set = f_settings_set, .linux_restart = f_linux, .menu = f_menu,
+    .settings_get = f_settings_get, .settings_set = f_settings_set, .linux_restart = f_linux, .menu = f_menu, .disk_file = f_disk_file, .file_job = f_file_job,
     .info = f_info, .busy = f_busy, .reset = f_reset, .reboot = f_reboot, .power = f_power,
     .drive_count = f_drive_count, .drive_info = f_drive_info, .drive_ready = f_drive_ready, .image_open = f_image_open,
     .image_read = f_image_read, .drive_insert = f_drive_insert, .drive_eject = f_drive_eject, .list = f_list,
@@ -691,6 +706,15 @@ static void test_calls(void)
     CHECK(got.status == 403 && strcmp(set_name, "ftp"));
     CHECK(call("PUT", "/v1/machine:linux") == 200 && linux_asked == 1);
     CHECK(call("PUT", "/v1/machine:menu") == 200 && menus == 1 && linux_asked == 1);
+    CHECK(call("PUT", "/v1/floppies/My%20Disk:new") == 200 && !strcmp(disk_call, "new|My Disk||500"));
+    CHECK(call("PUT", "/v1/floppies/a.adf:copy?to=b") == 200 && !strcmp(disk_call, "copy|a.adf|b|500"));
+    CHECK(call("PUT", "/v1/floppies/a.adf:rename?to=c") == 200 && !strcmp(disk_call, "rename|a.adf|c|500"));
+    CHECK(call("DELETE", "/v1/floppies/a.adf") == 200 && !strcmp(disk_call, "delete|a.adf||500"));
+    CHECK(call("DELETE", "/v1/floppies/..%2Fapi.txt") == 400 && !strcmp(disk_call, "delete|a.adf||500"));
+    CHECK(call("PUT", "/v1/floppies/a.adf:copy") == 400 && call("GET", "/v1/floppies/a.adf") == 404);
+    CHECK(call("PUT", "/v1/hardfiles/w.vhd:new?size=250") == 200 && !strcmp(disk_call, "hd new|w.vhd||250"));
+    CHECK(call("PUT", "/v1/hardfiles/w.vhd:new?size=big") == 400);
+    CHECK(call("GET", "/v1/hardfiles:job") == 200 && HAS("\"busy\":true,\"percent\":40"));
     CHECK(call("PUT", "/v1/machine:poweroff") == 200 && fake.stopped);
     CHECK(call("GET", "/v1/info") == 200 && HAS("\"state\":\"stopped\""));
     CHECK(call("PUT", "/v1/machine:poweron") == 200 && !fake.stopped);

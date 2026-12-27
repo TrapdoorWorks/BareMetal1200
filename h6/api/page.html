@@ -625,6 +625,87 @@ function watchHard() {
     }, 1000);
 }
 
+/* a name for a new or other file, or "" */
+function askFile(question, start) {
+    var name = window.prompt(question, start || "");
+    if (name === null || name === "")
+        return "";
+    if (/[\/\\:*?"<>|]|[^ -~]|\.\.|^[. ]|[. ]$/.test(name)) {
+        say("that cannot be the name of a file");
+        return "";
+    }
+    return name;
+}
+
+/* a drive's file takes a while to write: say how far it is until it is done */
+function watchFile() {
+    window.clearTimeout(hardTimer);
+    hardTimer = window.setTimeout(function () {
+        api("GET", "/v1/hardfiles:job").then(function (job) {
+            if (job.busy) {
+                say("Writing: " + job.percent + "%");
+                watchFile();
+                return;
+            }
+            say(job.message || "Done.");
+            return loadFiles().then(draw);
+        }).catch(function (error) {
+            say(error.message);
+            watchFile();
+        });
+    }, 1000);
+}
+
+var newSize = "500", newKind = ".vhd";
+
+/* the drive files in harddrives, as the screen's Hard files page lists them */
+function drawFiles() {
+    var call = function (method, name, verb, said, long) {
+        act(api(method, "/v1/hardfiles/" + encodeURIComponent(name) + verb).then(function () {
+            if (long) {
+                watchFile();
+                return "Writing...";
+            }
+            return loadFiles().then(function () { return said; });
+        }));
+    };
+    var rows = files.hardfiles.map(function (path) {
+        var file = path.slice(path.indexOf("/") + 1);
+        /* the running Amiga's own are left alone, and those in folders are not managed from here */
+        var off = file.indexOf("/") >= 0 ||
+            (info.state !== "stopped" && hardDrives.some(function (d) { return d.image === path; }));
+        return make("div", { className: "row" }, [
+            make("span", { className: "name", textContent: file }),
+            button("Copy...", function () {
+                var to = askFile("Name of the copy", "");
+                if (to)
+                    call("PUT", file, ":copy?to=" + encodeURIComponent(to), "Copied.", true);
+            }, off),
+            button("Rename...", function () {
+                var to = askFile("New name", file.replace(/\.[a-z]+$/i, ""));
+                if (to)
+                    call("PUT", file, ":rename?to=" + encodeURIComponent(to), "Renamed.");
+            }, off),
+            button("Delete...", function () {
+                if (window.confirm("Delete this hard file and all that is in it?\n" + file))
+                    call("DELETE", file, "", "Deleted.");
+            }, off)
+        ]);
+    });
+    return make("div", { className: "box" }, [
+        make("div", { className: "bar" }, [
+            button("New...", function () {
+                var name = askFile("Name of the new hard file (it is blank: partition it with HDToolBox)", "");
+                if (name)
+                    call("PUT", name.replace(/\.(vhd|hdf)$/i, "") + newKind, ":new?size=" + newSize, "", true);
+            }),
+            select([["100", "100 MB"], ["250", "250 MB"], ["500", "500 MB"], ["1000", "1 GB"], ["2000", "2 GB"]], newSize,
+                function (value) { newSize = value; }),
+            select([[".vhd", ".vhd"], [".hdf", ".hdf"]], newKind, function (value) { newKind = value; })
+        ])
+    ].concat(rows.length ? rows : [make("div", { className: "faint", textContent: "No hard files yet: New makes one" })]));
+}
+
 function drawHardFiles() {
     var off = info.state === "stopped";
     var busy = hardDrives.some(function (d) { return d.busy; });
@@ -664,7 +745,7 @@ function drawHardFiles() {
         off ? null : make("div", { className: "bar" }, [button("Stop", function () {
             act(api("PUT", "/v1/machine:poweroff"), "Stopped.");
         })])
-    ].concat(boxes.length ? boxes : [make("div", { className: "faint", textContent: "No hard drives in use" })]));
+    ].concat(boxes.length ? boxes : [make("div", { className: "faint", textContent: "No hard drives in use" })], [drawFiles()]));
 }
 
 function drawLog() {
@@ -696,8 +777,8 @@ function go(name) {
     page = name;
     edit = null;
     say("");
-    if (name === "Configs")
-        act(loadFiles());                   /* for the drives' lists: the stick may have new disks */
+    if (name === "Configs" || name === "Floppies" || name === "Hard files")
+        act(loadFiles());                   /* the stick may have new disks */
     else
         draw();
     pollLog();
@@ -774,6 +855,55 @@ function drawMachineSettings() {
     ]);
 }
 
+/* the disk images, as the screen's Floppies page has them */
+function drawFloppies() {
+    var call = function (method, name, verb, done) {
+        act(api(method, "/v1/floppies/" + encodeURIComponent(name) + verb).then(loadFiles).then(function () {
+            return done;
+        }));
+    };
+    var ask = function (question, start) {
+        var name = window.prompt(question, start || "");
+        if (name === null || name === "")
+            return "";
+        if (/[\/\\:*?"<>|]|[^ -~]|\.\.|^[. ]|[. ]$/.test(name)) {
+            say("that cannot be the name of a file");
+            return "";
+        }
+        return name;
+    };
+    var rows = files.floppies.map(function (file) {
+        var inside = drives.map(function (drive, d) { return drive.image === "floppies/" + file ? "DF" + d : ""; }).join("");
+        var bare = file.replace(/\.adf$/i, "");
+        return make("div", { className: "row" }, [
+            make("span", { className: "name", textContent: file + (inside ? "  (in " + inside + ")" : "") }),
+            button("Copy...", function () {
+                var to = ask("Name of the copy", "");
+                if (to)
+                    call("PUT", file, ":copy?to=" + encodeURIComponent(to), "Copied.");
+            }, !!inside),
+            button("Rename...", function () {
+                var to = ask("New name", bare);
+                if (to)
+                    call("PUT", file, ":rename?to=" + encodeURIComponent(to), "Renamed.");
+            }, !!inside),
+            button("Delete...", function () {
+                if (window.confirm("Delete this disk image and all that is on it?\n" + file))
+                    call("DELETE", file, "", "Deleted.");
+            }, !!inside)
+        ]);
+    });
+    return make("section", {}, [
+        make("div", { className: "bar" }, [button("New...", function () {
+            var name = ask("Name of the new disk (it will be formatted and empty)", "");
+            if (name)
+                call("PUT", name, ":new", "Made.");
+        })]),
+        files.floppies.length ? make("div", { className: "box" }, rows)
+            : make("div", { className: "faint", textContent: "No floppy images yet: New makes one" })
+    ]);
+}
+
 function draw() {
     var view = document.getElementById("view");
     var state = document.getElementById("state");
@@ -783,7 +913,7 @@ function draw() {
         return;
     state.appendChild(document.createTextNode(info.state === "stopped" ? "stopped" : "running " + info.config));
 
-    var names = ["Configs", "Hard files", "Machine"];
+    var names = ["Configs", "Hard files", "Floppies", "Machine"];
     if (info.capabilities.indexOf("log") >= 0)
         names.push("Log");
     /* a configuration's settings stand alone: OK or Cancel is the way back to the other pages */
@@ -793,7 +923,7 @@ function draw() {
         return;
     }
     view.appendChild(tabBar(names, page, go));
-    view.appendChild(page === "Log" ? drawLog()
+    view.appendChild(page === "Floppies" ? drawFloppies() : page === "Log" ? drawLog()
                      : page === "Hard files" ? drawHardFiles() : page === "Machine" ? drawMachine() : drawConfigs());
     watchHard();
 }

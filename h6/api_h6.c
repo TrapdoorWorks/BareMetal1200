@@ -517,7 +517,21 @@ static int m_menu(void *ctx, char *err)
     return h6_menu_toggle() ? refuse(err, "the Amiga is off: the menu stays on the screen", API_CONFLICT) : API_OK;
 }
 
+static int m_disk_file(void *ctx, int hard, const char *what, const char *name, const char *to, uint32_t mb, char *err)
+{
+    int r = h6_disk_file(hard, what, name, to, mb, err, API_ERR_MAX);
+
+    return !r ? API_OK : r == -1 ? API_BAD : r == -3 ? API_NOT_FOUND : API_CONFLICT;
+}
+
+static int m_file_job(void *ctx, int *percent, char *message)
+{
+    return h6_file_job(percent, message, API_ERR_MAX);
+}
+
 static const api_machine_t machine = {
+    .disk_file = m_disk_file,
+    .file_job = m_file_job,
     .menu = m_menu,
     .settings_get = m_settings_get,
     .settings_set = m_settings_set,

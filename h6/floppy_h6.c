@@ -1471,6 +1471,7 @@ static void hf_enter(int to)
 static volatile int want_hf_delete, want_hf_cancel;     /* want_hf_delete: the question asked was answered yes */
 static h6_job_t job;
 static int job_on, job_shown;
+static int job_opened;                  /* the menu is up for a job asked for elsewhere, and goes when it is done */
 static int cp_job;                      /* with job_on: HF_CHECKPOINT or HF_MERGE, 0 for a file job */
 static char cp_path[H6_CONFIG_PATH_MAX + 1];            /* the drive it is of, or the last one was */
 static char cp_error[H6_CONFIG_ERR_MAX];                /* why the last one failed, "" if it did not */
@@ -1997,6 +1998,152 @@ static void hf_delete(void)
     hf_scan();
 }
 
+/* a name a file can have, as the screen's typing would give it: its length, or 0 */
+static int disk_name(const char *name)
+{
+    int n = 0;
+
+    for (; name[n]; n++) {
+        char c = name[n];
+        if (c < 32 || c > 126 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' ||
+            c == '>' || c == '|' || n >= H6_WIFI_PASS_MOST - 4)
+            return 0;
+    }
+    return !n || name[0] == '.' || name[0] == ' ' || name[n - 1] == '.' || name[n - 1] == ' ' ? 0 : n;
+}
+
+/* the list's entry of that name, a floppy's with or without ".adf", or -1 */
+static int disk_at(const char *name)
+{
+    for (int i = 0; i < hf_count; i++) {
+        const char *a = hf[i].name, *b = name;
+        while (*a && lower((uint8_t)*a) == lower((uint8_t)*b))
+            a++, b++;
+        if (!*b && (!*a || (hf_adf && lower((uint8_t)a[0]) == '.' && lower((uint8_t)a[1]) == 'a' &&
+                            lower((uint8_t)a[2]) == 'd' && lower((uint8_t)a[3]) == 'f' && !a[4])))
+            return i;
+    }
+    return -1;
+}
+
+static void type_name(const char *name, int n)
+{
+    for (typed_length = 0; typed_length < n; typed_length++)
+        typed[typed_length] = name[typed_length];
+    typed[n] = 0;
+}
+
+int h6_disk_file(int hard, const char *what, const char *name, const char *to, uint32_t mb, char *err, uint32_t room)
+{
+    int copy = same_text(what, "copy"), rename = same_text(what, "rename"), new = same_text(what, "new");
+
+    if (!usb_h6_disk_sectors())
+        return settings_no(err, room, "there is no stick", -2);
+    if (naming || hf_asking || job_on)
+        return settings_no(err, room, "the A1200's screen is busy with a file", -2);
+    const char *typing = new ? name : to;
+    int n = new || copy || rename ? disk_name(typing) : 0;
+    if ((new || copy || rename) && !n)
+        return settings_no(err, room, "that cannot be the name of a file", -1);
+    int size = 0;
+    while (size < HF_SIZES && hf_sizes[size] != mb)
+        size++;
+    if (new && hard && size == HF_SIZES)
+        return settings_no(err, room, "a new drive is 100, 250, 500, 1000 or 2000 MB", -1);
+
+    /* the screen page's list and actions, whatever page the screen is on */
+    int was_adf = hf_adf, r = 0, at = -1;
+    hf_adf = !hard;
+    hf_scan();
+    note_line[0] = 0;
+    if (new) {
+        static char full[HF_NAME + 8];
+        int length = 0;
+        while (name[length])
+            length++;
+        hf_hdf = length > 4 && name[length - 4] == '.' && lower((uint8_t)name[length - 3]) == 'h' &&
+                 lower((uint8_t)name[length - 2]) == 'd' && lower((uint8_t)name[length - 1]) == 'f';
+        type_name(name, n);
+        hf_typed_name(full, sizeof full, !hard ? ".adf" : hf_hdf ? ".hdf" : ".vhd");
+        if (disk_at(full) >= 0)
+            r = settings_no(err, room, "there is one with that name already", -2);
+        hf_count = 0;               /* beside no other: in the folder itself */
+        hf_chosen = 0;
+        if (hard)
+            hf_size = size;
+    } else {
+        at = disk_at(name);
+        if (at < 0)
+            r = settings_no(err, room, hard ? "no such drive file" : "no such disk", -3);
+        else if (hf[at].live)
+            r = settings_no(err, room, hard ? "the running Amiga has it open: stop it first"
+                                            : "it is in a drive of the running Amiga: eject it first", -2);
+        else if (hf[at].keep)
+            r = settings_no(err, room, "it has a checkpoint: merge or revert that first", -2);
+        else
+            hf_chosen = at;
+    }
+
+    int going = 0;
+    if (!r) {
+        if (same_text(what, "delete")) {
+            hf_delete();
+        } else {
+            type_name(typing, n);
+            hf_named(new ? NAME_HF_NEW : copy ? NAME_HF_COPY : NAME_HF_RENAME);
+            if (job_on && !hard) {
+                /* a floppy's disk is small: it is written here and now */
+                int step;
+                while ((step = h6_job_step(&job, note_line, sizeof note_line)) == 1)
+                    ;
+                job_on = 0;
+                if (!step)
+                    say_note(usb_h6_disk_flush() ? "the stick did not take the flush" : "Done.");
+            }
+            going = job_on;
+        }
+        if (!going && !same_text(note_line, "Done.") && !same_text(note_line, "Renamed.") &&
+            !same_text(note_line, "Deleted."))
+            r = settings_no(err, room, note_line[0] ? note_line : "it could not be done", -2);
+    }
+
+    if (going) {
+        /* a drive's file takes a while: the screen shows it, as when it is asked for there */
+        note_line[0] = 0;
+        job_opened = !up;
+        if (up)
+            page = 0, hf_count = 0;
+        else
+            want_open = 1;
+    } else {
+        /* the screen's own list again */
+        hf_adf = was_adf;
+        if (page == 0 || page == 3)
+            want_hf_scan = 1;
+    }
+    want_lists = 1;
+    want_draw = 1;
+    return r;
+}
+
+int h6_file_job(int *percent, char *message, uint32_t room)
+{
+    int busy = job_on && !cp_job;
+    uint32_t i = 0;
+
+    *percent = 0;
+    if (busy) {
+        uint32_t size = h6_job_size(&job) >> 10, done = h6_job_done(&job) >> 10;
+        if (size)
+            *percent = (int)((uint64_t)done * 100 / size);
+    }
+    for (; !busy && note_line[i] && i + 1 < room; i++)
+        message[i] = note_line[i];
+    if (room)
+        message[i] = 0;
+    return busy;
+}
+
 /* what the page asked for, and a piece of a copy or a new file each time round */
 static void hf_work(void)
 {
@@ -2066,6 +2213,9 @@ static void hf_work(void)
         }
         hf_scan();
         want_draw = 1;
+        if (job_opened)
+            want_close = 1;
+        job_opened = 0;
     }
 }
 
@@ -3923,6 +4073,9 @@ static int menu_poll(volatile uint32_t *tv)
         page = 2;                       /* Configs, the first tab */
         if (cp_job) {                   /* but a checkpoint action shows how far it is */
             hf_enter(0);
+        } else if (job_on) {            /* and a file being written; its list comes when it is done */
+            page = 0;
+            hf_count = 0;
         }
         drawn = 0;
         fresh = 1;

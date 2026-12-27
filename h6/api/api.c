@@ -16,6 +16,8 @@
  *   PUT  /v1/drives/dfN:mount?image=NAME, :remove[?discard=1]
  *   PUT  /v1/drives/hdN:checkpoint[?size=MB], :revert, :merge         only with the Amiga off
  *   GET  /v1/floppies, /v1/roms, /v1/hardfiles, /v1/shared
+ *   PUT  /v1/floppies/NAME:new, :copy?to=NAME, :rename?to=NAME; DELETE /v1/floppies/NAME
+ *   the same below /v1/hardfiles/, :new?size=MB; GET /v1/hardfiles:job while a file is written
  *   GET  /v1/configs
  *   GET, PUT, DELETE /v1/configs/NAME
  *   PUT  /v1/configs/NAME:start, :default[?clear=1], :rename?to=NAME
@@ -729,6 +731,62 @@ static void call_config(api_t *a, const char *rest)
     reply(a, 404, "no such call");
 }
 
+/* GET /v1/hardfiles:job: how far the file being written is */
+static void call_job(api_t *a)
+{
+    char message[API_ERR_MAX];
+    int percent = 0;
+    json_t j = json(a);
+
+    message[0] = 0;
+    int busy = a->machine->file_job(a->ctx, &percent, message);
+    raw(&j, busy ? "{\"busy\":true,\"percent\":" : "{\"busy\":false,\"percent\":");
+    number(&j, (uint32_t)percent);
+    raw(&j, ",\"message\":");
+    string(&j, message);
+    send_json(a, &j);
+}
+
+/* /v1/floppies/NAME and NAME:verb, and the same below /v1/hardfiles/ */
+static void call_disk(api_t *a, int hard, const char *rest)
+{
+    uint32_t mb = 500;
+    char name[API_NAME_MAX + 1], to[API_NAME_MAX + 1], err[API_ERR_MAX];
+    uint32_t n = 0;
+    const char *verb = 0, *what = 0;
+    int method = a->http.method;
+
+    while (rest[n] && rest[n] != ':')
+        n++;
+    if (rest[n] == ':')
+        verb = rest + n + 1;
+    if (plain_name(rest, n, name)) {
+        reply(a, 400, "that is not the name of a file");
+        return;
+    }
+    err[0] = to[0] = 0;
+    if (!verb && method == HTTP_DELETE)
+        what = "delete";
+    else if (verb && method == HTTP_PUT && equal(verb, "new")) {
+        what = "new";
+        if (query_number(a->http.query, "size", &mb) < 0) {
+            reply(a, 400, "size= must be a number of MB");
+            return;
+        }
+    }
+    else if (verb && method == HTTP_PUT && (equal(verb, "copy") || equal(verb, "rename"))) {
+        what = verb[0] == 'c' ? "copy" : "rename";
+        if (query_name(a->http.query, "to", to)) {
+            reply(a, 400, "to= must be a name");
+            return;
+        }
+    }
+    if (!what)
+        reply(a, 404, "no such call");
+    else if (!screen_busy(a))
+        result(a, a->machine->disk_file(a->ctx, hard, what, name, to, mb, err), err);
+}
+
 static void call_machine(api_t *a, const char *verb)
 {
     char err[API_ERR_MAX];
@@ -922,6 +980,12 @@ static void dispatch(api_t *a, uint32_t now_ms)
         call_settings(a);
     else if ((rest = after(path, "/v1/settings/")) != 0)
         call_setting(a, rest);
+    else if ((rest = after(path, "/v1/floppies/")) != 0)
+        call_disk(a, 0, rest);
+    else if ((rest = after(path, "/v1/hardfiles/")) != 0)
+        call_disk(a, 1, rest);
+    else if (get && equal(path, "/v1/hardfiles:job"))
+        call_job(a);
     else if ((rest = after(path, "/v1/configs/")) != 0)
         call_config(a, rest);
     else if ((rest = after(path, "/v1/drives/")) != 0)
