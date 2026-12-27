@@ -21,5 +21,17 @@ uint32_t h6_stick_open_entry(int unit, stick_raw_t raw, const share_entry_t *ent
 /* neither unit holds a file any more: before taking another set */
 void h6_stick_close(void);
 
+/*
+ * Whole files, footers and all, for a drive's checkpoint (checkpoint_h6.c). Slots 0 and 1 are the drive units' own, so a
+ * drive taken by h6_stick_open_entry() can be read and written here up to its footer, and 2 and 3 are their side files.
+ * No file may share sectors with one in another slot. Nothing is asked of the content
+ */
+#define H6_STICK_SLOTS          4
+#define H6_STICK_SIDE(unit)     (H6_STICK_DRIVES + (unit))
+/* the file's length in sectors, or 0 */
+uint32_t h6_stick_file_open(int slot, stick_raw_t raw, const share_entry_t *entry);
+void h6_stick_file_close(int slot);
+int h6_stick_file_rw(int slot, uint32_t lba, uint32_t count, void *data, int write);
+
 /* sectors of a unit's file: 0, or -1. Writes go to the stick before it returns */
 int h6_stick_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write);

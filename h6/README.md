@@ -82,6 +82,14 @@ that actually runs, at the next reset. With no usable configuration the machine 
   names) as files on the stick. The filesystem is read exactly once, to locate the file's sectors; after that, reads
   and writes go straight to those sectors, so the file can never grow, move or be corrupted by a filesystem bug.
   Feeds `ide_h6.c`.
+- **`checkpoint_h6.c`/`diffvhd_h6.c`** — a checkpoint of a fixed VHD: `NAME.avhd` beside `NAME.vhd`, a differencing
+  VHD of fixed size that takes all writes while it is there, so the drive can be reverted to how it was or the changes
+  merged into it. Take, Revert and Merge are on the settings screen's Hard files page, the web page, the API
+  (`PUT /v1/drives/hd0:checkpoint`) and the MCP server, all only with the Amiga off. The drive and its side file count
+  as in use: neither FTP nor the screen deletes, renames or copies them. A side file that does not fit its drive keeps
+  the drive from being attached; a merge that a power cut stopped is finished at the next start. Linux and Amiberry
+  see the drive without the checkpoint's changes, and must not write it while there is one. Also builds on a PC
+  (`cptest/`).
 - **`adf_h6.c`** — the same read-once/write-direct approach for floppy images (`.adf` files), with extra
   before-every-write checks that the volume and the exact sectors about to be touched still hold what they held when
   opened; a stick that changed underneath, or a file that moved, is left alone rather than risking corruption. Saves

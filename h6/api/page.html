@@ -82,6 +82,9 @@ var password = "";
 var info = null;
 var configs = [];
 var drives = [];
+var hardDrives = [];
+var hardTimer = 0;
+var cpSize = "256";
 var files = { roms: [], hardfiles: [], shared: [], floppies: [] };
 var chosen = "";            /* the marked configuration */
 var chosenConfig = null;    /* its settings as the stick has them */
@@ -172,6 +175,7 @@ function refresh() {
         return api("GET", "/v1/drives");
     }).then(function (data) {
         drives = data.drives;
+        hardDrives = data.hardDrives || [];
         var names = configs.map(function (c) { return c.name; });
         if (names.indexOf(chosen) < 0)
             chosen = names.indexOf(info.config) >= 0 ? info.config : names[0] || "";
@@ -604,6 +608,79 @@ function drawFloppies() {
     ]);
 }
 
+/* what is beside a hard drive, as the screen words it */
+function checkpointText(drive) {
+    if (drive.checkpoint === "unusable")
+        return "not usable, so the drive is not attached: " + drive.error;
+    if (drive.busy)
+        return "working, " + drive.progress + "%";
+    if (drive.checkpoint === "merging")
+        return "a merge is unfinished: Merge finishes it";
+    if (drive.checkpoint === "active")
+        return drive.percent + "% of " + drive.sizeMB + " MB used" +
+            (drive.warning ? ". NEARLY FULL: merge or revert soon" : "");
+    return "none";
+}
+
+/* look again while one is being taken or merged */
+function watchHard() {
+    window.clearTimeout(hardTimer);
+    if (page !== "Hard files" || !hardDrives.some(function (d) { return d.busy; }))
+        return;
+    hardTimer = window.setTimeout(function () {
+        refresh().then(function () {
+            var failed = hardDrives.filter(function (d) { return d.error && d.checkpoint !== "unusable"; })[0];
+            say(failed ? failed.error : hardDrives.some(function (d) { return d.busy; }) ? "Working..." : "Done.");
+            draw();
+        }).catch(function (error) {
+            say(error.message);
+            watchHard();
+        });
+    }, 1000);
+}
+
+function drawHardFiles() {
+    var off = info.state === "stopped";
+    var busy = hardDrives.some(function (d) { return d.busy; });
+    var call = function (drive, verb, question, done) {
+        return function () {
+            if (window.confirm(question + "\n" + drive.image))
+                act(api("PUT", "/v1/drives/" + drive.name + ":" + verb), done);
+        };
+    };
+    var boxes = hardDrives.map(function (drive) {
+        var vhd = /\.vhd$/i.test(drive.image);
+        var there = drive.checkpoint === "active";
+        var size = select([["64", "64 MB"], ["256", "256 MB"], ["1024", "1 GB"], ["2048", "2 GB"]], cpSize,
+            function (value) { cpSize = value; });
+        return make("div", { className: "box" }, [
+            make("div", { className: "row" }, [make("label", { textContent: drive.name }),
+                                               make("span", { className: "name", textContent: drive.image })]),
+            make("div", { className: "row" }, [make("label", { textContent: "Checkpoint" }),
+                                               make("span", { className: "name", textContent: checkpointText(drive) })]),
+            vhd ? make("div", { className: "bar" }, [
+                size,
+                button("Checkpoint...", function () {
+                    if (window.confirm("Take a checkpoint of this hard file?\n" + drive.image))
+                        act(api("PUT", "/v1/drives/" + drive.name + ":checkpoint?size=" + cpSize), "Working...");
+                }, !off || busy || drive.checkpoint !== "none"),
+                button("Revert...", call(drive, "revert",
+                    "Throw away everything written since the checkpoint? This cannot be undone.", "Reverted."),
+                    !off || busy || !there),
+                button("Merge...", call(drive, "merge",
+                    "Write the changes into the hard file for good? This cannot be undone.", "Working..."),
+                    !off || busy || !(there || drive.checkpoint === "merging"))
+            ]) : make("div", { className: "faint", textContent: "Only a fixed .vhd can have a checkpoint" })
+        ]);
+    });
+    return make("section", {}, [
+        off ? null : make("div", { className: "faint", textContent: "Checkpoints are taken, reverted and merged with the Amiga off." }),
+        off ? null : make("div", { className: "bar" }, [button("Stop", function () {
+            act(api("PUT", "/v1/machine:poweroff"), "Stopped.");
+        })])
+    ].concat(boxes.length ? boxes : [make("div", { className: "faint", textContent: "No hard drives in use" })]));
+}
+
 function drawLog() {
     var pre = make("pre", { id: "log", textContent: logText });
     return make("section", {}, [pre]);
@@ -654,11 +731,13 @@ function draw() {
         state.appendChild(button("Reset", function () { act(api("PUT", "/v1/machine:reset"), "Reset."); }));
     state.appendChild(button("Reboot", reboot));
 
-    var names = ["Configs", "Floppies"];
+    var names = ["Configs", "Hard files", "Floppies"];
     if (info.capabilities.indexOf("log") >= 0)
         names.push("Log");
     view.appendChild(tabBar(names, page, go));
-    view.appendChild(page === "Floppies" ? drawFloppies() : page === "Log" ? drawLog() : drawConfigs());
+    view.appendChild(page === "Floppies" ? drawFloppies() : page === "Log" ? drawLog()
+                     : page === "Hard files" ? drawHardFiles() : drawConfigs());
+    watchHard();
 }
 
 function login() {

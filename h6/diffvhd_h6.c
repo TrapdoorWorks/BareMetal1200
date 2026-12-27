@@ -451,6 +451,20 @@ int h6_diff_open(h6_diff_t *d, const h6_diff_file_t *side, const h6_diff_file_t 
     return 0;
 }
 
+int h6_diff_peek(h6_diff_t *d, const h6_diff_file_t *side, const h6_diff_file_t *parent)
+{
+    d->open = 0;
+    int err = load(d, side, parent);
+    if (!err)
+        d->open = 1;
+    return err;
+}
+
+int h6_diff_reverting(const h6_diff_t *d)
+{
+    return d->open && d->state == REVERTING;
+}
+
 uint32_t h6_diff_sectors(const h6_diff_t *d)
 {
     return d->open ? d->disk : 0;

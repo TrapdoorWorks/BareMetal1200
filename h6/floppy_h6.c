@@ -25,6 +25,7 @@
 #include "chip_h6.h"
 #include "gui_font.h"
 #include "share_h6.h"
+#include "checkpoint_h6.h"
 #include "setup_h6.h"
 #include "write_h6.h"
 #include "store_h6.h"
@@ -158,7 +159,7 @@ static int fresh;                       /* just opened: the picture behind is st
 
 /* what can be clicked, as the popup was last drawn */
 enum { PAGE, CLOSE, CONFIG, ROW,
-       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER, ZONE, MACHINE };
+       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER, ZONE, MACHINE, CP_SIZE };
 static struct spot { int16_t x, y, w, h, what, which; } spots[96];
 static int spot_count;
 
@@ -1198,7 +1199,8 @@ static void press_configs(uint8_t k)
 #define HF_MOST     192
 #define HF_NAME     104                 /* what the stick writer takes */
 #define HF_FOLDER   "baremetal/harddrives/"      /* the longer of the two */
-enum { HF_NEW, HF_COPY, HF_RENAME, HF_DELETE, HF_ACTIONS };
+/* from HF_CHECKPOINT on: a hard file's checkpoint (checkpoint_h6.c), only with the Amiga off */
+enum { HF_NEW, HF_COPY, HF_RENAME, HF_DELETE, HF_CHECKPOINT, HF_REVERT, HF_MERGE, HF_ACTIONS };
 enum { NAME_HF_NEW = 4, NAME_HF_COPY, NAME_HF_RENAME };
 static const uint32_t hf_sizes[] = { 100, 250, 500, 1000, 2000 };          /* MB */
 static const char *const hf_size_names[] = { "100 MB", "250 MB", "500 MB", "1 GB", "2 GB" };
@@ -1208,6 +1210,8 @@ static struct hardfile {
     uint32_t mb;
     char used[64];                      /* the configurations that name it */
     uint8_t live;                       /* and whether the running Amiga has it */
+    uint8_t keep;                       /* it has a checkpoint or is one: not to be copied, renamed or deleted */
+    h6_cp_info_t cp;
 } hf[HF_MOST];
 static int hf_hdf;                          /* a new file is a .vhd, or with this a .hdf */
 static int hf_count, hf_chosen, hf_asking, hf_size = 2;
@@ -1239,9 +1243,23 @@ static void hf_enter(int to)
     note_line[0] = 0;
     want_hf_scan = 1;
 }
-static volatile int want_hf_delete, want_hf_cancel;
+static volatile int want_hf_delete, want_hf_cancel;     /* want_hf_delete: the question asked was answered yes */
 static h6_job_t job;
 static int job_on, job_shown;
+static int cp_job;                      /* with job_on: HF_CHECKPOINT or HF_MERGE, 0 for a file job */
+static char cp_path[H6_CONFIG_PATH_MAX + 1];            /* the drive it is of, or the last one was */
+static char cp_error[H6_CONFIG_ERR_MAX];                /* why the last one failed, "" if it did not */
+static const uint32_t cp_sizes[] = { 64, 256, 1024, 2048 };            /* MB */
+static const char *const cp_size_names[] = { "64 MB", "256 MB", "1 GB", "2 GB" };
+#define CP_SIZES    4
+static int cp_size = 1;
+static char cp_note[H6_CONFIG_ERR_MAX];                 /* what the marked configuration's drives have */
+static int menu_wrote;                  /* the menu has written the stick: Shared: must look again */
+
+/* start_h6.c's lets go of the drives' files */
+__attribute__((weak)) void h6_drives_release(void)
+{
+}
 static int before(const char *a, const char *b);
 static int write_file(const char *name, const char *suffix, const char *text, int length);
 
@@ -1309,8 +1327,25 @@ static void hf_list(const share_entry_t *folder, const char *prefix, int depth)
         for (int k = 0; k <= n; k++)
             hf[i].name[k] = name[k];
         hf[i].mb = (uint32_t)(entry.size >> (hf_adf ? 10 : 20));
-        hf[i].used[0] = hf[i].live = 0;
+        hf[i].used[0] = hf[i].live = hf[i].keep = 0;
+        hf[i].cp = (h6_cp_info_t){ H6_CP_NONE, 0, 0, "" };
     }
+}
+
+static int name_ends(const char *name, const char *end)
+{
+    int n = 0, m = 0;
+
+    while (name[n])
+        n++;
+    while (end[m])
+        m++;
+    if (n < m)
+        return 0;
+    for (int i = 0; i < m; i++)
+        if (lower((uint8_t)name[n - m + i]) != end[i])
+            return 0;
+    return 1;
 }
 
 static void hf_scan(void)
@@ -1345,6 +1380,19 @@ static void hf_scan(void)
         for (int i = 0; i < hf_count; i++)
             for (int d = 0; d < units; d++)
                 hf[i].live |= names_file(in_path[d], hf[i].name);
+    /* last: these open the stick anew */
+    for (int i = 0; !hf_adf && i < hf_count; i++) {
+        static char path[sizeof "harddrives/" + HF_NAME];
+        int vhd = name_ends(hf[i].name, ".vhd");
+        if (!vhd && !name_ends(hf[i].name, ".avhd"))
+            continue;
+        path[0] = 0;
+        put_text(path, sizeof path, "harddrives/");
+        put_text(path, sizeof path, hf[i].name);
+        if (vhd)
+            h6_cp_info(path, &hf[i].cp);
+        hf[i].keep = (uint8_t)h6_cp_protected(path);
+    }
     if (hf_chosen >= hf_count)
         hf_chosen = hf_count ? hf_count - 1 : 0;
     want_lists = 1;
@@ -1353,7 +1401,20 @@ static void hf_scan(void)
 /* what the running Amiga has open must stay as it is, and none of this works without a stick to hold it on */
 static int hf_can(int what)
 {
-    return usb_h6_disk_sectors() && (what == HF_NEW || (hf_count && !hf[hf_chosen].live));
+    if (!usb_h6_disk_sectors())
+        return 0;
+    if (what == HF_NEW)
+        return 1;
+    if (!hf_count)
+        return 0;
+    const struct hardfile *h = &hf[hf_chosen];
+    if (what < HF_CHECKPOINT)
+        return !h->live && !h->keep;
+    if (hf_adf || !h6_machine_stopped() || !name_ends(h->name, ".vhd"))
+        return 0;
+    return what == HF_CHECKPOINT ? h->cp.state == H6_CP_NONE
+         : what == HF_REVERT ? h->cp.state == H6_CP_ACTIVE
+         : h->cp.state == H6_CP_ACTIVE || h->cp.state == H6_CP_MERGING;
 }
 
 static void hf_act(int what)
@@ -1362,8 +1423,9 @@ static void hf_act(int what)
     if (job_on || !hf_can(what))
         return;
     note_line[0] = 0;
-    if (what == HF_DELETE) {
-        hf_asking = 1;
+    if (what >= HF_DELETE) {
+        hf_asking = what;               /* a question first */
+        cp_size = 1;
         return;
     }
     naming = what == HF_NEW ? NAME_HF_NEW : what == HF_COPY ? NAME_HF_COPY : NAME_HF_RENAME;
@@ -1386,10 +1448,12 @@ static void press_hardfiles(uint8_t k)
 
     want_draw = 1;
     if (job_on) {
-        if (k == KEY_ESCAPE)
+        if (k == KEY_ESCAPE && cp_job != HF_MERGE)
             want_hf_cancel = 1;
     } else if (hf_asking) {
-        if (k == KEY_RETURN || k == KEY_ENTER)
+        if (hf_asking == HF_CHECKPOINT && (k == KEY_LEFT || k == KEY_RIGHT))
+            cp_size = (cp_size + (k == KEY_LEFT ? CP_SIZES - 1 : 1)) % CP_SIZES;
+        else if (k == KEY_RETURN || k == KEY_ENTER)
             want_hf_delete = 1;
         else if (k == KEY_ESCAPE)
             hf_asking = 0;
@@ -1491,6 +1555,132 @@ static void hf_follow(const char *was, const char *now)
     }
 }
 
+/* something of the checkpoint's was written, or may have been */
+static void cp_wrote(void)
+{
+    menu_wrote = 1;
+    h6_wrote();
+}
+
+static void cp_failed(void)
+{
+    int i = 0;
+
+    for (; note_line[i] && i + 1 < H6_CONFIG_ERR_MAX; i++)
+        cp_error[i] = note_line[i];
+    cp_error[i] = 0;
+}
+
+/*
+ * Take (mb), revert or merge the checkpoint of the drive at path. 0: done, or begun and hf_work() goes on with it; -1
+ * not, with why in note_line. Only with the Amiga off
+ */
+static int cp_start(int what, const char *path, uint32_t mb)
+{
+    static uint64_t serial;
+    uint8_t id[16];
+    uint64_t now, hz;
+    int r = -1;
+
+    note_line[0] = 0;
+    if (!h6_machine_stopped()) {
+        say_note("the Amiga is running: stop it first");
+        return -1;
+    }
+    if (job_on) {
+        say_note("a file is still being made");
+        return -1;
+    }
+    int n = 0;
+    for (; path[n] && n < H6_CONFIG_PATH_MAX; n++)
+        cp_path[n] = path[n];
+    cp_path[n] = 0;
+    cp_error[0] = 0;
+    h6_drives_release();
+    if (what == HF_CHECKPOINT) {
+        /* sixteen bytes that differ from one checkpoint to the next: the time, this machine and a count, stirred */
+        ticks(&now, &hz);
+        uint64_t x = now ^ wifi_seed ^ ++serial << 48;
+        for (int i = 0; i < 16; i++) {
+            if (!(i & 7))
+                x += 0x9e3779b97f4a7c15ull;
+            uint64_t z = (x ^ x >> 30) * 0xbf58476d1ce4e5b9ull;
+            z = (z ^ z >> 27) * 0x94d049bb133111ebull;
+            id[i] = (uint8_t)((z ^ z >> 31) >> 8 * (i & 7));
+        }
+        /* the clock counts from 1978, a VHD from 2000 */
+        uint32_t since = h6_clock_seconds();
+        r = h6_cp_take(cp_path, mb, id, since > 694224000u ? since - 694224000u : 0, note_line, sizeof note_line);
+    } else if (what == HF_REVERT) {
+        r = h6_cp_revert(cp_path, note_line, sizeof note_line);
+    } else if (what == HF_MERGE) {
+        r = h6_cp_merge(cp_path, note_line, sizeof note_line);
+    }
+    cp_wrote();
+    if (r)
+        ;                               /* refused: the caller says why */
+    else if (what == HF_REVERT)
+        say_note("Reverted.");
+    else {
+        job_on = 1;
+        cp_job = what;
+        job_shown = 0;
+    }
+    return r;
+}
+
+/* a piece of the checkpoint action under way */
+static void cp_work(void)
+{
+    int r = h6_cp_step(note_line, sizeof note_line);
+
+    cp_wrote();
+    if (r == 1) {
+        if (++job_shown % 4 == 0)
+            want_draw = 1;
+        return;
+    }
+    if (r)
+        cp_failed();
+    else
+        say_note(cp_job == HF_MERGE ? "Merged." : "Checkpoint taken.");
+    job_on = cp_job = 0;
+    if (page == 0)
+        want_hf_scan = 1;
+    want_draw = 1;
+}
+
+/* NAME.vhd may not be made where a NAME.avhd lies: the new drive would be taken for the one it belonged to */
+static int name_has_checkpoint(const char *name)
+{
+    static char path[sizeof "harddrives/" + HF_NAME + 8];
+    h6_cp_info_t cp;
+
+    if (hf_adf)
+        return 0;
+    path[0] = 0;
+    put_text(path, sizeof path, "harddrives/");
+    put_text(path, sizeof path, name);
+    h6_cp_info(path, &cp);
+    return cp.state != H6_CP_NONE;
+}
+
+/* asked again at the last moment: what the list showed may be old */
+static int checkpointed(const char *name)
+{
+    static char path[sizeof "harddrives/" + HF_NAME + 8];
+
+    if (hf_adf)
+        return 0;
+    path[0] = 0;
+    put_text(path, sizeof path, "harddrives/");
+    put_text(path, sizeof path, name);
+    if (!h6_cp_protected(path))
+        return 0;
+    say_note("It has a checkpoint: merge or revert that first");
+    return 1;
+}
+
 static void hf_named(int what)
 {
     static char path[sizeof HF_FOLDER + HF_NAME + 8], file[HF_NAME + 8], was[HF_NAME + 1];
@@ -1522,6 +1712,14 @@ static void hf_named(int what)
         }
     }
     note_line[0] = 0;
+    if ((what != NAME_HF_NEW && hf_count && checkpointed(hf[hf_chosen].name)))
+        return;
+    if (name_has_checkpoint(full)) {
+        say_note("there is a checkpoint file for that name");
+        return;
+    }
+    if (share_open(raw_read))
+        return;
     if (what == NAME_HF_NEW) {
         hf_path(path, sizeof path, full);
         if (hf_adf ? h6_create_adf_begin(&job, stick_rw, path, h6_clock_seconds(), note_line, sizeof note_line)
@@ -1562,6 +1760,8 @@ static void hf_delete(void)
     if (!hf_count || !usb_h6_disk_sectors() || share_open(raw_read))
         return;
     note_line[0] = 0;
+    if (checkpointed(hf[hf_chosen].name) || share_open(raw_read))
+        return;
     hf_path(path, sizeof path, hf[hf_chosen].name);
     if (h6_delete_file(stick_rw, path, note_line, sizeof note_line))
         return;
@@ -1593,19 +1793,40 @@ static void hf_work(void)
         want_draw = 1;
     }
     if (want_hf_delete) {
+        int what = hf_asking;
         want_hf_delete = hf_asking = 0;
-        hf_delete();
+        if (what == HF_DELETE) {
+            hf_delete();
+        } else if (what > HF_DELETE && hf_count && hf_can(what)) {
+            static char path[sizeof "harddrives/" + HF_NAME];
+            path[0] = 0;
+            put_text(path, sizeof path, "harddrives/");
+            put_text(path, sizeof path, hf[hf_chosen].name);
+            cp_start(what, path, cp_sizes[cp_size]);
+            if (!job_on)
+                hf_scan();
+        }
         want_draw = 1;
     }
     if (want_hf_cancel) {
         want_hf_cancel = 0;
-        if (job_on) {
-            h6_job_cancel(&job);
+        if (job_on && cp_job != HF_MERGE) {     /* a merge is not to be left half done */
+            if (cp_job) {
+                h6_cp_cancel();
+                cp_wrote();
+                cp_job = 0;
+            } else {
+                h6_job_cancel(&job);
+            }
             job_on = 0;
             say_note("Cancelled.");
             hf_scan();
             want_draw = 1;
         }
+    }
+    if (cp_job) {
+        cp_work();
+        return;
     }
     if (job_on) {
         int r = h6_job_step(&job, note_line, sizeof note_line);
@@ -2027,6 +2248,8 @@ static void do_stick_setup(void)
 
 static int strip_shown(void);
 
+static void cp_look(const h6_config_t *c);
+
 static void load_chosen(void)
 {
     if (!config_count || !usb_h6_disk_sectors() || share_open(raw_read))
@@ -2039,6 +2262,7 @@ static void load_chosen(void)
     /* the drives of the running Amiga show what is in them, which may have been changed over the network */
     if (strip_shown())
         take_disks();
+    cp_look(&edit);
 }
 
 /* the configurations on the stick, the one in use marked */
@@ -2057,7 +2281,6 @@ static void scan_configs(void)
         say_note(h6_setup_error());
 }
 
-static int menu_wrote;                  /* the menu has written the stick: Shared: must look again */
 
 static int stick_rw(uint32_t lba, uint32_t n, void *data, int write)
 {
@@ -2786,6 +3009,8 @@ static void draw_configs(volatile uint32_t *tv)
     }
     if (note_line[0] && !settings)
         text(tv, left, foot, BOX_W - 48, note_line, 0, INK, PANEL);
+    else if (cp_note[0] && !settings)
+        text(tv, left, foot, BOX_W - 48, cp_note, 0, INK, PANEL);
     else
         text(tv, left, foot, BOX_W - 48, strip_shown() ? "0 to 3 change a floppy; Return opens Settings; the side button twice goes straight to DF0" :
              "Up and Down pick, Right to the actions, Return opens Settings, Tab next page",
@@ -2823,9 +3048,62 @@ static void draw_configs(volatile uint32_t *tv)
     }
 }
 
+static void put_number(char *to, int room, uint32_t v)
+{
+    char digits[11];
+    int i = sizeof digits - 1;
+
+    digits[i] = 0;
+    do
+        digits[--i] = (char)('0' + v % 10);
+    while (v /= 10);
+    put_text(to, room, digits + i);
+}
+
+/* a drive's checkpoint in a line */
+static void cp_line(char *to, int room, const h6_cp_info_t *cp)
+{
+    to[0] = 0;
+    if (cp->state == H6_CP_UNUSABLE) {
+        put_text(to, room, "Checkpoint not usable, so the drive is not attached: ");
+        put_text(to, room, cp->why);
+        put_text(to, room, ".");
+    } else if (cp->state == H6_CP_MERGING) {
+        put_text(to, room, "A merge is unfinished: Merge finishes it.");
+    } else {
+        put_text(to, room, "Checkpoint: ");
+        put_number(to, room, cp->percent);
+        put_text(to, room, "% of ");
+        put_number(to, room, cp->mb);
+        put_text(to, room, cp->percent >= H6_CP_WARN ? " MB used. NEARLY FULL: merge or revert soon." : " MB used.");
+    }
+}
+
+/* what the drives of the settings shown have beside them */
+static void cp_look(const h6_config_t *c)
+{
+    static char line[128];
+    h6_cp_info_t cp;
+
+    cp_note[0] = 0;
+    for (int u = 1; u >= 0; u--) {
+        const char *path = u ? c->harddrive1 : c->harddrive;
+        if (!path[0])
+            continue;
+        h6_cp_info(path, &cp);
+        if (cp.state == H6_CP_NONE)
+            continue;
+        cp_line(line, sizeof line, &cp);
+        cp_note[0] = 0;
+        put_text(cp_note, sizeof cp_note, u ? "Device 1. " : "Device 0. ");
+        put_text(cp_note, sizeof cp_note, line);
+    }
+}
+
 static void draw_hardfiles(volatile uint32_t *tv)
 {
-    static const char *const actions[HF_ACTIONS] = { "New...", "Copy...", "Rename...", "Delete..." };
+    static const char *const actions[HF_ACTIONS] = { "New...", "Copy...", "Rename...", "Delete...", "Checkpoint...",
+                                                     "Revert...", "Merge..." };
     int top_y = BOX_Y + TITLE_H + 50;
     int foot = BOX_Y + BOX_H - 34;
     int left = BOX_X + 24, left_w = BOX_W - SIDE_W - 60;
@@ -2855,20 +3133,31 @@ static void draw_hardfiles(volatile uint32_t *tv)
         fill(tv, left + 4, at, left_w - 8, ROW_H, face);
         text(tv, left + 36, at, 330, h->name, 0, INK, face);
         text(tv, left + 380, at, 110, size, 0, INK, face);
-        text(tv, left + 500, at, left_w - 520, h->used, 0, h->live ? INK : FAINT, face);
+        if (h->cp.state != H6_CP_NONE) {
+            text(tv, left + 500, at, 110, "checkpoint", 0, INK, face);
+            text(tv, left + 612, at, left_w - 632, h->used, 0, h->live ? INK : FAINT, face);
+        } else {
+            text(tv, left + 500, at, left_w - 520, h->used, 0, h->live ? INK : FAINT, face);
+        }
         spot(left + 4, at, left_w - 8, ROW_H, HF_PICK, first + i);
     }
     if (!usb_h6_disk_sectors())
         text(tv, left + 36, top_y + 32, left_w - 60, "Plug in a USB drive to add or change these", 0, FAINT, FIELD);
     else if (!hf_count)
         text(tv, left + 36, top_y + 32, left_w - 60, hf_adf ? "No floppy images yet: New makes one" : "No hard files yet: New makes one", 0, FAINT, FIELD);
-    if (hf_count && hf[hf_chosen].live)
+    if (hf_count && hf[hf_chosen].cp.state != H6_CP_NONE) {
+        static char line[128];
+        cp_line(line, sizeof line, &hf[hf_chosen].cp);
+        if (!h6_machine_stopped())
+            put_text(line, sizeof line, " Stop the Amiga to revert or merge.");
+        text(tv, left, top_y + 30 + rows * ROW_H + 18, left_w, line, 0, INK, PANEL);
+    } else if (hf_count && hf[hf_chosen].live)
         text(tv, left, top_y + 30 + rows * ROW_H + 18, left_w,
              hf_adf ? "This one is in a drive of the running Amiga: eject it to copy, rename or delete."
                     : "The running Amiga has this one open: Stop it to copy, rename or delete.", 0, FAINT, PANEL);
 
-    for (int i = 0; i < HF_ACTIONS; i++) {
-        int at = top_y + i * 40;
+    for (int i = 0; i < (hf_adf ? HF_CHECKPOINT : HF_ACTIONS); i++) {
+        int at = top_y + i * 40 + (i >= HF_CHECKPOINT ? 24 : 0);
         if (hf_can(i)) {
             button(tv, side, at, SIDE_W, actions[i], hf_cursor == i + 1, HF_ACT, i);
         } else {
@@ -2887,11 +3176,36 @@ static void draw_hardfiles(volatile uint32_t *tv)
     box(tv, x, at, 560, 220, PANEL, 0);
     fill(tv, x + 2, at + 2, 556, 3, ACCENT);
     if (job_on) {
-        uint32_t size = h6_job_size(&job), done = h6_job_done(&job);
-        int w = size >> 10 ? (int)((uint64_t)(done >> 10) * 520 / (size >> 10)) : 0;
-        text(tv, x + 20, at + 24, 520, "Writing to the stick...", 1, INK, PANEL);
+        uint32_t size, done;
+        if (cp_job) {
+            h6_cp_progress(&done, &size);
+        } else {
+            size = h6_job_size(&job) >> 10;
+            done = h6_job_done(&job) >> 10;
+        }
+        int w = size ? (int)((uint64_t)done * 520 / size) : 0;
+        text(tv, x + 20, at + 24, 520, cp_job == HF_MERGE ? "Merging the checkpoint into the drive..."
+                                      : "Writing to the stick...", 1, INK, PANEL);
         box(tv, x + 20, at + 70, 520, 26, FIELD, 1);
-        fill(tv, x + 20, at + 70, w, 26, ACCENT);
+        fill(tv, x + 20, at + 70, w > 520 ? 520 : w, 26, ACCENT);
+        if (cp_job != HF_MERGE)
+            button(tv, x + 420, at + 170, 120, "Cancel", 0, NO, 0);
+        else
+            text(tv, x + 20, at + 110, 520, "The Amiga cannot be started until this is done.", 0, FAINT, PANEL);
+    } else if (hf_asking > HF_DELETE) {
+        text(tv, x + 20, at + 24, 520, hf_asking == HF_CHECKPOINT ? "Take a checkpoint of this hard file?"
+             : hf_asking == HF_REVERT ? "Throw away everything written since the checkpoint?"
+             : "Write the changes into the hard file for good?", 1, INK, PANEL);
+        text(tv, x + 20, at + 58, 520, hf[hf_chosen].name, 0, INK, PANEL);
+        if (hf_asking == HF_CHECKPOINT) {
+            text(tv, x + 20, at + 92, 520, "Room for changes (Left and Right):", 0, FAINT, PANEL);
+            for (int i = 0; i < CP_SIZES; i++)
+                button(tv, x + 20 + i * 104, at + 120, 96, cp_size_names[i], cp_size == i, CP_SIZE, i);
+        } else {
+            text(tv, x + 20, at + 92, 520, "This cannot be undone.", 0, FAINT, PANEL);
+        }
+        button(tv, x + 290, at + 170, 120, hf_asking == HF_CHECKPOINT ? "Take" : hf_asking == HF_REVERT ? "Revert"
+               : "Merge", 1, YES, 0);
         button(tv, x + 420, at + 170, 120, "Cancel", 0, NO, 0);
     } else if (hf_asking) {
         text(tv, x + 20, at + 24, 520, hf_adf ? "Delete this disk image and all that is on it?" : "Delete this hard file and all that is in it?", 1, INK, PANEL);
@@ -3290,6 +3604,9 @@ static void click(void)
         case HF_SIZE:
             hf_size = s->which;
             break;
+        case CP_SIZE:
+            cp_size = s->which;
+            break;
         case ZONE:
             machine_cursor = 0;
             want_zone = s->which ? 1 : -1;
@@ -3314,7 +3631,7 @@ static void click(void)
                 want_named = 1;
             break;
         case NO:
-            if (job_on)
+            if (job_on && cp_job != HF_MERGE)
                 want_hf_cancel = 1;
             naming = asking = hf_asking = setup_asking = 0;
             break;
@@ -3342,6 +3659,9 @@ static int menu_poll(volatile uint32_t *tv)
         scan_configs();
         want_lists = 1;
         page = 2;                       /* Configs, the first tab */
+        if (cp_job) {                   /* but a checkpoint action shows how far it is */
+            hf_enter(0);
+        }
         drawn = 0;
         fresh = 1;
         want_restart = want_close = want_use = clicked = 0;
@@ -3361,6 +3681,11 @@ static int menu_poll(volatile uint32_t *tv)
     uint32_t sectors = usb_h6_disk_sectors();
     if (sectors != stick_sectors) {
         stick_sectors = sectors;
+        if (cp_job) {                   /* its files were on the stick that was */
+            h6_cp_cancel();
+            job_on = cp_job = 0;
+            say_note("The stick was taken out.");
+        }
         if (!sectors && !h6_machine_stopped()) {
             h6_machine_stop();
             h6_menu_open();              /* show why, rather than leaving a black screen */
@@ -3498,6 +3823,8 @@ static int menu_poll(volatile uint32_t *tv)
             h6_machine_stop();
         want_draw = 1;
     }
+    if (want_use && cp_job)
+        want_use = 0;                   /* not with a drive's files half way */
     if (want_use) {
         want_use = 0;
         if (!h6_setup_use(&edit, edit_name, note_line, sizeof note_line))
@@ -3871,10 +4198,94 @@ void h6_menu_stop(void)
 /* as Start, with the configuration already chosen (setup_h6.c): from cold if stopped, and the screen away */
 void h6_menu_start(void)
 {
+    if (cp_job)
+        return;
     want_open = 0;
     if (h6_machine_stopped())
         h6_machine_start();
     if (up)
         want_close = 1, want_restart = 0;
     h6_reset_request();
+}
+
+/* the drive of unit 0 or 1 as the next start would have it: its path, or 0 */
+static const char *hd_path(int unit)
+{
+    share_entry_t file;
+
+    if (unit < 0 || unit > 1)
+        return 0;
+    if (h6_setup_active()) {
+        const char *path = unit ? h6_setup()->harddrive1 : h6_setup()->harddrive;
+        return path[0] ? path : 0;
+    }
+    /* without a configuration: drive.vhd on the stick, if it is the one start_h6.c takes */
+    if (unit || !usb_h6_disk_sectors() || share_open(raw_read) || h6_config_file("drive.hdf", &file) == 1 ||
+        h6_config_file("drive.vhd", &file) != 1)
+        return 0;
+    return "drive.vhd";
+}
+
+int h6_menu_hd(int unit, h6_menu_hd_t *out)
+{
+    const char *path = hd_path(unit);
+    uint32_t percent;
+    int n = 0;
+
+    if (!path)
+        return 0;
+    for (; path[n] && n < H6_CONFIG_PATH_MAX; n++)
+        out->image[n] = path[n];
+    out->image[n] = 0;
+    h6_cp_info(out->image, &out->cp);
+    /* the running drive's own count */
+    if (!h6_machine_stopped() && h6_cp_attached(unit, &percent))
+        out->cp.percent = (uint8_t)percent;
+    int same = same_text(out->image, cp_path);
+    out->busy = cp_job && same;
+    out->progress = 0;
+    if (out->busy) {
+        uint32_t done, total;
+        h6_cp_progress(&done, &total);
+        out->progress = total ? (uint8_t)((uint64_t)done * 100 / total) : 0;
+    }
+    out->error = same ? cp_error : "";
+    return 1;
+}
+
+int h6_menu_checkpoint(int unit, int action, uint32_t mb, char *err, uint32_t errlen)
+{
+    static char path[H6_CONFIG_PATH_MAX + 1];
+    const char *of = hd_path(unit);
+    int n = 0;
+
+    if (!of)
+        return say_why(err, errlen, "there is no such hard drive", H6_MENU_NOT_FOUND);
+    for (; of[n] && n < H6_CONFIG_PATH_MAX; n++)
+        path[n] = of[n];
+    path[n] = 0;
+    if (!usb_h6_disk_sectors())
+        return NO_STICK(err, errlen);
+    if (!h6_machine_stopped())
+        return say_why(err, errlen, "the Amiga is running: power it off first", H6_MENU_CONFLICT);
+    int what = action == H6_MENU_TAKE ? HF_CHECKPOINT : action == H6_MENU_REVERT ? HF_REVERT : HF_MERGE;
+    if (cp_start(what, path, mb ? mb : H6_CP_MB_DEFAULT)) {
+        int r = say_why(err, errlen, note_line, H6_MENU_CONFLICT);
+        note_line[0] = 0;
+        return r;
+    }
+    /* the screen shows it: its progress, or what the drives now have */
+    if (up) {
+        if (settings)
+            shut_settings(1);           /* nothing was edited there: h6_menu_busy() */
+        drop = -1;
+        if (job_on)
+            hf_enter(0);
+        else if (page == 2)
+            load_chosen();
+        else if (page == 0)
+            want_hf_scan = 1;
+        want_draw = 1;
+    }
+    return H6_MENU_OK;
 }

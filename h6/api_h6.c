@@ -314,6 +314,30 @@ static int m_list(void *ctx, int what, char *to, uint32_t room, char *err)
     return count;
 }
 
+static int m_hd_info(void *ctx, int unit, api_hd_t *out)
+{
+    static h6_menu_hd_t hd;
+    static const char *const states[] = { "none", "active", "merging", "unusable" };
+
+    if (!h6_menu_hd(unit, &hd))
+        return 0;
+    latin1(out->image, hd.image, sizeof out->image);
+    out->checkpoint = states[hd.cp.state];
+    out->percent = hd.cp.percent;
+    out->size_mb = hd.cp.mb;
+    out->warning = hd.cp.state == H6_CP_ACTIVE && hd.cp.percent >= H6_CP_WARN;
+    out->busy = hd.busy;
+    out->progress = hd.progress;
+    copy_text(out->error, hd.cp.why[0] ? hd.cp.why : hd.error, sizeof out->error);
+    return 1;
+}
+
+static int m_checkpoint(void *ctx, int unit, int action, uint32_t mb, char *err)
+{
+    return h6_menu_checkpoint(unit, action == API_CP_TAKE ? H6_MENU_TAKE : action == API_CP_REVERT ? H6_MENU_REVERT
+                              : H6_MENU_MERGE, mb, err, API_ERR_MAX);
+}
+
 static int m_config_default(void *ctx, char *name)
 {
     char why[H6_CONFIG_ERR_MAX];
@@ -469,6 +493,8 @@ static const api_machine_t machine = {
     .drive_insert = m_drive_insert,
     .drive_eject = m_drive_eject,
     .list = m_list,
+    .hd_info = m_hd_info,
+    .checkpoint = m_checkpoint,
     .config_default = m_config_default,
     .config_read = m_config_read,
     .config_write = m_config_write,

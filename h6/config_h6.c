@@ -514,6 +514,21 @@ static int check_floppy(const char *key, const char *path, char *err, uint32_t e
     return 0;
 }
 
+/* is there a NAME.avhd beside this NAME.vhd (checkpoint_h6.c) */
+static int has_checkpoint(const char *path)
+{
+    char side[H6_CONFIG_PATH_MAX + 2];
+    share_entry_t file;
+    uint32_t n = length(path);
+
+    if (n < 4 || n > H6_CONFIG_PATH_MAX || path[n - 4] != '.' || (path[n - 3] | 32) != 'v' || (path[n - 2] | 32) != 'h' ||
+        (path[n - 1] | 32) != 'd')
+        return 0;
+    put(side, path, n - 3);
+    put(side + n - 3, "avhd", 4);
+    return h6_config_file(side, &file) == 1 && !file.directory;
+}
+
 /* the same demands as h6_stick_open_entry() makes (stick_h6.c); key: which drive's line */
 static int check_drive(const char *key, const char *path, char *err, uint32_t errlen)
 {
@@ -535,6 +550,9 @@ static int check_drive(const char *key, const char *path, char *err, uint32_t er
             goto sparse;
         sectors--;
     }
+    /* a drive with a checkpoint was one the machine took, and what it holds now is in both files */
+    if (sectors != (uint32_t)(file.size / SECTOR) && has_checkpoint(path))
+        return 0;
     for (uint32_t s = 0; s < 16 && s < sectors; s++) {
         if (share_read(&file, (uint64_t)s * SECTOR, block, SECTOR) != SECTOR)
             goto unreadable;

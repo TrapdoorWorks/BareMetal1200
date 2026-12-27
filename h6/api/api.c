@@ -8,8 +8,9 @@
  *   GET  /                            the web page (no password)
  *   GET  /v1/info
  *   PUT  /v1/machine:reset, :reboot, :poweroff, :poweron
- *   GET  /v1/drives
+ *   GET  /v1/drives                   the floppy drives, and under "hardDrives" hd0 and hd1 with their checkpoints
  *   PUT  /v1/drives/dfN:mount?image=NAME, :remove[?discard=1]
+ *   PUT  /v1/drives/hdN:checkpoint[?size=MB], :revert, :merge         only with the Amiga off
  *   GET  /v1/floppies, /v1/roms, /v1/hardfiles, /v1/shared
  *   GET  /v1/configs
  *   GET, PUT, DELETE /v1/configs/NAME
@@ -402,10 +403,27 @@ static void call_info(api_t *a)
     string(&j, info.config);
     raw(&j, ",\"state\":");
     string(&j, info.stopped ? "stopped" : "running");
-    raw(&j, ",\"capabilities\":[\"info\",\"reset\",\"reboot\",\"power\",\"drives\",\"floppies\",\"configs\"");
+    raw(&j, ",\"capabilities\":[\"info\",\"reset\",\"reboot\",\"power\",\"drives\",\"floppies\",\"configs\",\"checkpoint\"");
     if (a->settings.developer)
         raw(&j, ",\"log\",\"status\",\"readmem\"");
     raw(&j, "]");
+    /* a nearly full checkpoint is said here too: writes to that drive will soon fail */
+    int said = 0;
+    for (int unit = 0; unit < 2; unit++) {
+        api_hd_t hd;
+
+        hd.warning = 0;
+        hd.percent = 0;
+        if (!a->machine->hd_info(a->ctx, unit, &hd) || !hd.warning)
+            continue;
+        raw(&j, said++ ? ",\"hd" : ",\"warnings\":[\"hd");
+        number(&j, (uint32_t)unit);
+        raw(&j, ": the checkpoint is ");
+        number(&j, hd.percent);
+        raw(&j, "% full\"");
+    }
+    if (said)
+        raw(&j, "]");
     send_json(a, &j);
 }
 
@@ -428,6 +446,36 @@ static void call_drives(api_t *a)
         string(&j, drive.image);
         raw(&j, drive.writable ? ",\"writable\":true" : ",\"writable\":false");
         raw(&j, drive.busy ? ",\"busy\":true}" : ",\"busy\":false}");
+    }
+    raw(&j, "],\"hardDrives\":[");
+    for (int unit = 0, listed = 0; unit < 2; unit++) {
+        api_hd_t hd;
+        char name[4] = { 'h', 'd', (char)('0' + unit), 0 };
+
+        hd.image[0] = hd.error[0] = 0;
+        hd.checkpoint = "none";
+        hd.percent = hd.size_mb = hd.progress = 0;
+        hd.warning = hd.busy = 0;
+        if (!a->machine->hd_info(a->ctx, unit, &hd))
+            continue;
+        hd.image[API_PATH_MAX] = hd.error[API_ERR_MAX - 1] = 0;
+        raw(&j, listed++ ? ",{\"name\":" : "{\"name\":");
+        string(&j, name);
+        raw(&j, ",\"image\":");
+        string(&j, hd.image);
+        raw(&j, ",\"checkpoint\":");
+        string(&j, hd.checkpoint);
+        raw(&j, ",\"percent\":");
+        number(&j, hd.percent);
+        raw(&j, ",\"sizeMB\":");
+        number(&j, hd.size_mb);
+        raw(&j, hd.warning ? ",\"warning\":true" : ",\"warning\":false");
+        raw(&j, hd.busy ? ",\"busy\":true" : ",\"busy\":false");
+        raw(&j, ",\"progress\":");
+        number(&j, hd.progress);
+        raw(&j, ",\"error\":");
+        string(&j, hd.error);
+        raw(&j, "}");
     }
     raw(&j, "]");
     send_json(a, &j);
@@ -488,12 +536,12 @@ static void call_list(api_t *a, int what, const char *key)
     send_json(a, &j);
 }
 
-/* 1, and the answer made, when the settings screen is in the way */
+/* 1, and the answer made, when the settings screen or an upload is in the way */
 static int screen_busy(api_t *a)
 {
     if (!a->machine->busy(a->ctx))
         return 0;
-    reply(a, 409, "the settings screen is in use");
+    reply(a, 409, "the settings screen or an FTP upload is in use");
     return 1;
 }
 
@@ -605,8 +653,36 @@ static void call_remove(api_t *a, int drive)
     result(a, r, err);
 }
 
+static void call_hd(api_t *a, const char *rest)
+{
+    char err[API_ERR_MAX];
+    int action = -1;
+    uint32_t mb = 0;
+
+    if (rest[2] >= '0' && rest[2] <= '1' && rest[3] == ':' && a->http.method == HTTP_PUT)
+        action = equal(rest + 4, "checkpoint") ? API_CP_TAKE : equal(rest + 4, "revert") ? API_CP_REVERT
+               : equal(rest + 4, "merge") ? API_CP_MERGE : -1;
+    if (action < 0) {
+        reply(a, 404, "no such call");
+        return;
+    }
+    int size = action == API_CP_TAKE ? query_number(a->http.query, "size", &mb) : 0;
+    if (size < 0 || (size && (mb < 4 || mb > 4095))) {
+        reply(a, 400, "size= must be 4 to 4095, in MB");
+        return;
+    }
+    if (screen_busy(a))
+        return;
+    err[0] = 0;
+    result(a, a->machine->checkpoint(a->ctx, rest[2] - '0', action, mb, err), err);
+}
+
 static void call_drive(api_t *a, const char *rest)
 {
+    if (rest[0] == 'h' && rest[1] == 'd') {
+        call_hd(a, rest);
+        return;
+    }
     if (rest[0] != 'd' || rest[1] != 'f' || rest[2] < '0' || rest[2] > '3' || rest[3] != ':' || a->http.method != HTTP_PUT) {
         reply(a, 404, "no such call");
         return;

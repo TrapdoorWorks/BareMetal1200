@@ -34,6 +34,7 @@
 #include "store_h6.h"
 #include "bsd_h6.h"
 #include "api_h6.h"
+#include "checkpoint_h6.h"
 
 /* The screen: set up by the boot loader, and passed by Emu68 to the program it runs. Zero without a picture. */
 uint16_t *framebuffer;
@@ -345,7 +346,7 @@ void h6_wrote(void)
 
 static int drive_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write)
 {
-    int result = h6_stick_rw(unit, lba, count, data, write);
+    int result = h6_cp_rw(unit, lba, count, data, write);    /* h6_stick_rw() without a checkpoint */
     /* a run of clicks, longer for more: here and not only at the stick, as much is read ahead and held */
     for (uint32_t i = 0; i < 3 + count / 4 && i < 10; i++)
         h6_audio_disk();
@@ -396,8 +397,12 @@ static int holds(const char *path, const char *used)
 /* ftp_h6.c: what FTP must not change */
 int h6_ftp_in_use(const char *path)
 {
+    static char side[H6_CONFIG_PATH_MAX + 2];
+
     for (int u = 0; u < H6_STICK_DRIVES; u++)
-        if (holds(path, attached[u]))
+        if (holds(path, attached[u]) ||
+            /* nor may a checkpoint be put beside a drive that is attached without one */
+            (h6_cp_side_path(attached[u], side, sizeof side) && holds(path, side)))
             return 1;
     for (int d = 0; d < 4; d++) {
         const char *disk = h6_menu_disk(d);
@@ -406,7 +411,8 @@ int h6_ftp_in_use(const char *path)
             (holds("floppies/df1.adf", disk) && holds(path, "df1.adf")))
             return 1;
     }
-    return 0;
+    /* a drive with a checkpoint, attached or not, the checkpoint itself, and a folder with one */
+    return usb_h6_disk_sectors() && h6_cp_protected(path);
 }
 
 int h6_ftp_screen_busy(void) { return h6_menu_busy(); }
@@ -425,13 +431,60 @@ static void ftp_start_h6(void)
         kprintf("[H6] FTP on, port 21\n");
 }
 
+/* for the checkpoints' looking and file system writes, which are not the Amiga's drive at work */
+static int files_raw(uint32_t lba, uint32_t count, void *data, int write)
+{
+    return usb_h6_disk(lba, count, data, write);
+}
+
+/* a checkpoint action has let go of the drives: they are to be taken again before the Amiga next runs */
+static int drives_dirty;
+
+/*
+ * floppy_h6.c, with the Amiga off and before a checkpoint is taken, reverted or merged: no drive holds any file. The
+ * port goes first, so that nothing the 68000 still had under way reaches the stick. attached[] stays, for FTP
+ */
+void h6_drives_release(void)
+{
+    if (!attached[0][0] && !attached[1][0] && !drives_dirty)
+        return;                             /* nothing from the stick: perhaps a drive from the ROM file, in memory */
+    h6_ide_detach();
+    h6_cp_close();
+    drives_dirty = 1;
+}
+
+/*
+ * baremetal/drive.vhd has a checkpoint: as h6_stick_open() chooses, drive.hdf if it can be had, else drive.vhd with its
+ * checkpoint, and nothing if that cannot be used. The sectors of unit 0, or 0
+ */
+static uint32_t checkpointed_from_stick(void)
+{
+    share_entry_t file;
+    uint32_t sectors = 0;
+
+    if (h6_config_file("drive.hdf", &file) == 1 && !file.directory)
+        sectors = h6_stick_open_entry(0, stick_raw, &file);
+    if (!sectors && h6_config_file("drive.vhd", &file) == 1 && !file.directory)
+        sectors = h6_cp_attach(0, "drive.vhd", &file);
+    return sectors;
+}
+
 /* without a drive in the ROM file, the one on the stick */
 static void drive_from_stick(void)
 {
+    h6_cp_info_t checkpoint;
+
+    drives_dirty = 0;
     if (!usb_h6_disk_sectors())
         return;
 
-    uint32_t sectors = h6_stick_open(stick_raw);
+    h6_cp_close();
+    h6_cp_info("drive.vhd", &checkpoint);
+    uint32_t sectors;
+    if (checkpoint.state == H6_CP_NONE)
+        sectors = h6_stick_open(stick_raw);
+    else
+        sectors = share_open(h6_setup_raw) ? 0 : checkpointed_from_stick();
     if (!sectors) {
         kprintf("[H6] no baremetal/drive.hdf or fixed drive.vhd on the stick\n");
         return;
@@ -440,6 +493,9 @@ static void drive_from_stick(void)
     attached_as(0, "drive.hdf");
     attached_as(1, "drive.vhd");
     kprintf("[H6] hard drive from the stick, %d MB\n", (int)(sectors / 2048));
+    uint32_t percent;
+    if (h6_cp_attached(0, &percent))
+        kprintf("[H6] Device 0 has a checkpoint, %d%% full\n", (int)percent);
 }
 
 /* sound goes out with the picture: only where the boot loader started HDMI */
@@ -657,6 +713,7 @@ void platform_post_init()
             seed = seed * 131 + id[i];
         h6_write_seed(seed ^ counter_now(&hz));
     }
+    h6_cp_init(stick_raw, files_raw, usb_h6_disk_flush);
     network_start();
     h6_api_start();
     ftp_start_h6();
@@ -696,6 +753,36 @@ static void rom_put(const uint8_t *p, uint32_t size)
         rom[i] = p[i % size];
 }
 
+/* the hard drives a configuration names; share_open() done */
+static void drives_apply(void)
+{
+    const h6_config_t *config = h6_setup();
+    share_entry_t file;
+
+    drives_dirty = 0;
+    h6_ide_detach();
+    h6_cp_close();
+    attached_as(0, "");
+    attached_as(1, "");
+    for (int unit = 0; unit < H6_IDE_DRIVES; unit++) {
+        const char *path = unit ? config->harddrive1 : config->harddrive;
+        uint32_t sectors = 0;
+        if (!path[0])
+            continue;
+        if (h6_config_file(path, &file) == 1)
+            sectors = h6_cp_attach(unit, path, &file);
+        if (sectors) {
+            h6_ide_attach_disk(unit, sectors, drive_rw);
+            attached_as(unit, path);
+            kprintf("[H6] Device %d from the stick, %d MB\n", unit, (int)(sectors / 2048));
+            uint32_t percent;
+            if (h6_cp_attached(unit, &percent))
+                kprintf("[H6] Device %d has a checkpoint, %d%% full\n", unit, (int)percent);
+        } else
+            kprintf("[H6] Device %d's hard drive cannot be used\n", unit);
+    }
+}
+
 /* the Kickstart, the hard drive and the disks a configuration names, from the stick */
 static void setup_apply(void)
 {
@@ -711,24 +798,7 @@ static void setup_apply(void)
     else
         kprintf("[H6] the Kickstart could not be read\n");
 
-    h6_ide_detach();
-    h6_stick_close();
-    attached_as(0, "");
-    attached_as(1, "");
-    for (int unit = 0; unit < H6_IDE_DRIVES; unit++) {
-        const char *path = unit ? config->harddrive1 : config->harddrive;
-        uint32_t sectors = 0;
-        if (!path[0])
-            continue;
-        if (h6_config_file(path, &file) == 1)
-            sectors = h6_stick_open_entry(unit, stick_raw, &file);
-        if (sectors) {
-            h6_ide_attach_disk(unit, sectors, drive_rw);
-            attached_as(unit, path);
-            kprintf("[H6] Device %d from the stick, %d MB\n", unit, (int)(sectors / 2048));
-        } else
-            kprintf("[H6] Device %d's hard drive cannot be used\n", unit);
-    }
+    drives_apply();
 
     h6_floppy_drives(config->floppydrives);
     /* all files let go of first, so that one can move from a drive to another and stay writable */
@@ -811,16 +881,32 @@ static void setup_devices(void)
     /* the images the Amiga has as drives are not to be changed through the folder */
     h6_dosdir_keep(0);
     if (h6_setup_active()) {
+        static char side[H6_CONFIG_PATH_MAX + 2];
         keep_file(config->harddrive);
         keep_file(config->harddrive1);
+        if (h6_cp_side_path(config->harddrive, side, sizeof side))
+            keep_file(side);
+        if (h6_cp_side_path(config->harddrive1, side, sizeof side))
+            keep_file(side);
+        /* a shared folder with another drive's checkpoint in it: the Amiga is to change nothing there */
+        if (folder[0] && usb_h6_disk_sectors() && h6_cp_protected(config->shared))
+            h6_dosdir_keep_all();
     }
 }
 
 /* from the reset, with the chips held: the configuration chosen in the popup, as if the machine had been switched on */
 void h6_setup_reset(void)
 {
-    if (!h6_setup_take())
+    if (!h6_setup_take()) {
+        /* about to run again after a checkpoint action, with nothing chosen anew */
+        if (drives_dirty && !h6_machine_stopped()) {
+            if (!h6_setup_active())
+                drive_from_stick();
+            else if (!share_open(h6_setup_raw))
+                drives_apply();
+        }
         return;
+    }
     /* another Kickstart must find nothing left of the last one */
     uint64_t *ram = (uint64_t *)(0xffffff9000000000UL + chip_phys);
     for (uint32_t i = 0; i < H6_CHIP_SIZE / 8; i++)

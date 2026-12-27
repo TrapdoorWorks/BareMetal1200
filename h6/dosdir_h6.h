@@ -36,6 +36,8 @@ void h6_dosdir_boot(int bootable, int priority);
  * 1, or 0 if there is no room for it, and then nothing on the volume can be changed until h6_dosdir_keep(0)
  */
 int h6_dosdir_keep(const char *path);
+/* nothing on the volume can be changed until h6_dosdir_keep(0) */
+void h6_dosdir_keep_all(void);
 /*
  * Does the Amiga have a lock or an open file on path (from the stick's root, Latin-1) or on something in it? Another
  * writer of the stick must then leave it alone

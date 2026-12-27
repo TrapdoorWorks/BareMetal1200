@@ -33,6 +33,16 @@ user name, the password from `api.txt`. Windows' own `ftp.exe` does not work (it
 - A hard drive or disk in use is refused.
 - `SITE REBOOT` restarts the A1200.
 
+## Hard drive checkpoints (VHD only)
+
+With the Amiga off, the settings screen's Hard files tab, the web page or the API can take a checkpoint of a drive,
+go back to it (Revert) or keep the changes (Merge). Changes go into `NAME.avhd` beside the drive.
+
+**While a drive has a checkpoint, do not let Linux or Amiberry write its .vhd**: they see the drive without the newer
+changes, and writing it can corrupt the drive when the checkpoint is merged or used again.
+
+While a file is being uploaded over FTP, changes from the web page and API are refused.
+
 ## Restarting from the network
 
 A restart comes back into BareMetal1200 only with a boot loader that knows how (trapdoor-linux, a version after 1.3.0,

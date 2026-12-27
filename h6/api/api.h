@@ -62,6 +62,19 @@ typedef struct {
     int busy;                           /* something is not on the stick yet, or the motor turns */
 } api_drive_t;
 
+typedef struct {
+    char image[API_PATH_MAX + 1];       /* below baremetal/, Latin-1 */
+    const char *checkpoint;             /* "none", "active", "merging" or "unusable" */
+    uint32_t percent, size_mb;          /* of the checkpoint file */
+    int warning;                        /* it is nearly full */
+    int busy;                           /* a checkpoint is being taken or merged */
+    uint32_t progress;                  /* of that, 0..100 */
+    char error[API_ERR_MAX];            /* why it cannot be used, or why the last action failed */
+} api_hd_t;
+
+/* what checkpoint() is asked for */
+enum { API_CP_TAKE, API_CP_REVERT, API_CP_MERGE };
+
 /* what list() is asked for */
 enum {
     API_LIST_CONFIGS,                   /* names without ".cfg", as h6_config_list() */
@@ -124,6 +137,12 @@ typedef struct {
     int (*config_start)(void *ctx, const char *name, char *err);
     /* name it in default.txt, or with name 0 delete default.txt */
     int (*config_set_default)(void *ctx, const char *name, char *err);
+
+    /* hard drive 0 or 1: 1 and out, or 0 with no such drive */
+    int (*hd_info)(void *ctx, int unit, api_hd_t *out);
+    /* take (size_mb, 0 the usual), revert or merge the drive's checkpoint. API_CONFLICT unless the Amiga is off. Take
+     * and merge may go on after this returns: hd_info() tells */
+    int (*checkpoint)(void *ctx, int unit, int action, uint32_t size_mb, char *err);
 
     /* developer=on only */
     /* the serial log from position `from`: up to room bytes into to, how many; *first is the position of the first of

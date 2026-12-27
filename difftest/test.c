@@ -472,6 +472,7 @@ static void test_cut_revert(void)
     snapshot();
     uint8_t *changed = malloc((size_t)DISK * 512);
     memcpy(changed, model, (size_t)DISK * 512);
+    long half = 0;
     for (long k = 0;; k++) {
         restore();
         open_ok();
@@ -479,6 +480,17 @@ static void test_cut_revert(void)
         int err = h6_diff_revert(&d);
         int cut = dead;
         power_on();
+        /* a look at what is there writes nothing and says whether a revert is half done */
+        if (cut) {
+            uint32_t before = side.writes, of_parent = parent.writes;
+            h6_diff_file_t s = as_file(&side), p = as_file(&parent);
+            check(!h6_diff_peek(&d, &s, &p), "peek after a cut revert");
+            check(side.writes == before && parent.writes == of_parent, "peek wrote");
+            if (h6_diff_reverting(&d)) {
+                check(h6_diff_write(&d, 0, 1, buffer) != 0, "written though a revert is half done");
+                half++;
+            }
+        }
         /* cut again while the open carries it through */
         for (long j = 0; cut && j < 4; j++) {
             budget = j;
@@ -502,7 +514,8 @@ static void test_cut_revert(void)
         cuts++;
     }
     free(changed);
-    printf("power cuts in revert: ok\n");
+    check(half > 0, "no cut left a revert half done");
+    printf("power cuts in revert: ok (%ld looked at half done)\n", half);
 }
 
 static void test_cut_merge(void)

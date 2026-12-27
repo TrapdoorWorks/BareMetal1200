@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 const string = (description) => ({ type: 'string', description });
 const integer = (description) => ({ type: 'integer', description });
 const drive = string('df0, df1, df2 or df3');
+const hard = string('hd0 or hd1');
 
 function one(value, pattern, what) {
   if (typeof value !== 'string' || !pattern.test(value)) throw new Error(`bad ${what}`);
@@ -14,6 +15,7 @@ function one(value, pattern, what) {
 }
 const q = encodeURIComponent;
 const df = (a) => one(a.drive, /^df[0-3]$/, 'drive');
+const hd = (a) => one(a.drive, /^hd[01]$/, 'drive');
 const named = (a) => q(one(a.name, /^(?!\.\.)[^/\\]+$/, 'name'));
 const count = (value, fallback) => (Number.isInteger(value) && value >= 0 ? value : fallback);
 
@@ -23,7 +25,14 @@ export const tools = {
   a1200_reset: ['Reset the Amiga (memory, hard drive and DF0 are kept)', {}, () => ['PUT', '/v1/machine:reset']],
   a1200_power_off: ['Stop the Amiga on the settings screen; unsaved work is lost', {}, () => ['PUT', '/v1/machine:poweroff']],
   a1200_power_on: ['Start the Amiga from cold', {}, () => ['PUT', '/v1/machine:poweron']],
-  a1200_drives: ['What is in the floppy drives', {}, () => ['GET', '/v1/drives']],
+  a1200_drives: ['What is in the floppy drives, and each hard drive with its checkpoint', {}, () => ['GET', '/v1/drives']],
+  a1200_checkpoint: ['Take a checkpoint of a hard drive (a fixed VHD): later writes go to a side file. The Amiga must be powered off; poll a1200_drives until not busy',
+    { drive: hard, size: integer('room for changes in MB, 4 to 4095; 256 if left out') },
+    (a) => ['PUT', `/v1/drives/${hd(a)}:checkpoint${Number.isInteger(a.size) ? `?size=${a.size}` : ''}`], ['size']],
+  a1200_revert: ['Throw away everything written to a hard drive since its checkpoint; cannot be undone. The Amiga must be powered off',
+    { drive: hard }, (a) => ['PUT', `/v1/drives/${hd(a)}:revert`]],
+  a1200_merge: ['Write a checkpoint into the hard drive for good; cannot be undone. The Amiga must be powered off; poll a1200_drives until not busy',
+    { drive: hard }, (a) => ['PUT', `/v1/drives/${hd(a)}:merge`]],
   a1200_floppies: ['The floppy images that can be inserted', {}, () => ['GET', '/v1/floppies']],
   a1200_insert: ['Put a floppy image in a drive', { drive, image: string('a file name from a1200_floppies') },
     (a) => ['PUT', `/v1/drives/${df(a)}:mount?image=${q(one(a.image, /^(?!\.\.)[^/\\]+$/, 'image'))}`]],

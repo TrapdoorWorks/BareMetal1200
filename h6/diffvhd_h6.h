@@ -87,6 +87,13 @@ int h6_diff_create(h6_diff_t *d, const h6_diff_file_t *side, const h6_diff_file_
  */
 int h6_diff_open(h6_diff_t *d, const h6_diff_file_t *side, const h6_diff_file_t *parent);
 
+/*
+ * The same, but nothing is written, for saying what is there: a revert that was interrupted stays so (h6_diff_reverting)
+ * and writing is then refused. What is opened this way is for h6_diff_usage, _merging and _read only
+ */
+int h6_diff_peek(h6_diff_t *d, const h6_diff_file_t *side, const h6_diff_file_t *parent);
+int h6_diff_reverting(const h6_diff_t *d);
+
 /* sectors of the drive */
 uint32_t h6_diff_sectors(const h6_diff_t *d);
 

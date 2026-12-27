@@ -42,6 +42,7 @@ const calls = [];
 const machine = {
     drives: [{ name: "df0", image: "floppies/Game disk1.adf", writable: true, busy: false },
              { name: "df1", image: "", writable: false, busy: false }],
+    hard: undefined,
     configs: [{ name: "A1200 <b>", default: true, running: true }],
     text: "# mine\r\nkickstart=roms/kick31.rom\r\nfloppyclick=on\r\ndf0=floppies/Game disk1.adf\r\nsharedboot=no\r\n"
 };
@@ -51,11 +52,11 @@ async function fetch(url, options) {
     if (options.headers["X-Password"] !== "right")
         return answer(403, { errors: ["wrong or missing password"] });
     if (url === "/v1/info")
-        return answer(200, { config: "A1200 <b>", state: "running", capabilities: ["info"], errors: [] });
+        return answer(200, { config: "A1200 <b>", state: machine.state || "running", capabilities: ["info"], errors: [] });
     if (url === "/v1/configs")
         return answer(200, { configs: machine.configs, errors: [] });
     if (url === "/v1/drives")
-        return answer(200, { drives: machine.drives.map((d) => ({ ...d })), errors: [] });
+        return answer(200, { drives: machine.drives.map((d) => ({ ...d })), hardDrives: machine.hard, errors: [] });
     if (url === "/v1/floppies")
         return answer(200, { floppies: ["Game disk1.adf", "Game disk2.adf"], errors: [] });
     if (url === "/v1/roms")
@@ -146,6 +147,32 @@ async function press(label, which = 0, root = ids.view) {
     calls.length = 0;
     await press("DF0", 1);      /* the first disk is in DF1: its button is off */
     assert(calls[0].url === "/v1/drives/df0:mount?image=Game%20disk2.adf");
+
+    /* the hard drives' checkpoints: nothing to press while the Amiga runs */
+    machine.hard = [{ name: "hd0", image: "harddrives/Work.vhd", checkpoint: "active", percent: 85, sizeMB: 256,
+                      warning: true, busy: false, progress: 0, error: "" }];
+    await page.start("right");
+    await settle();
+    await press("Hard files");
+    assert(ids.view.textContent.includes("85% of 256 MB used. NEARLY FULL"));
+    ["Checkpoint...", "Revert...", "Merge..."].forEach((l) => assert(buttons(l)[0].disabled, l + " is on"));
+    machine.state = "stopped";
+    await page.start("right");
+    await settle();
+    assert(buttons("Checkpoint...")[0].disabled);
+    calls.length = 0;
+    window.confirm = () => false;
+    await press("Merge...");
+    assert(calls.length === 0);
+    window.confirm = () => true;
+    await press("Revert...");
+    assert(calls[0].method === "PUT" && calls[0].url === "/v1/drives/hd0:revert");
+    machine.hard[0].checkpoint = "none";
+    await page.start("right");
+    await settle();
+    calls.length = 0;
+    await press("Checkpoint...");
+    assert(calls[0].url === "/v1/drives/hd0:checkpoint?size=256");
 
     console.log("page.html's script: ok");
 })().catch((e) => { console.error(e); process.exit(1); });

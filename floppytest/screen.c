@@ -31,6 +31,7 @@
 /* ---- the stick ---- */
 static struct file { char path[64]; uint8_t data[4096]; uint32_t size; int there; } files[8];
 static int stick_in = 1, write_fails, renamed;
+static int drives_there, off;           /* a harddrives folder with two files; the Amiga is off */
 
 static struct file *find(const char *path, int make)
 {
@@ -56,6 +57,10 @@ int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out
         out->directory = 1;
         return 1;
     }
+    if (drives_there && !strcmp(path, "baremetal/harddrives")) {
+        out->directory = 1;
+        return 1;
+    }
     struct file *f = find(path, 0);
     if (!f)
         return 0;
@@ -68,8 +73,18 @@ int32_t share_read(const share_entry_t *file, uint64_t offset, void *data, uint3
     memcpy(data, files[file->cluster].data + offset, count);
     return (int32_t)count;
 }
-int share_dir_open(const share_entry_t *dir, share_dir_t *at) { (void)dir; (void)at; return -1; }
-int share_dir_next(share_dir_t *at, share_entry_t *out) { (void)at; (void)out; return -1; }
+static int listed;
+int share_dir_open(const share_entry_t *dir, share_dir_t *at) { (void)dir; (void)at; listed = 0; return drives_there ? 0 : -1; }
+int share_dir_next(share_dir_t *at, share_entry_t *out)
+{
+    (void)at;
+    if (listed >= 2)
+        return 0;
+    memset(out, 0, sizeof *out);
+    strcpy(out->name, listed++ ? "Work.vhd" : "Other.hdf");
+    out->size = 8 << 20;
+    return 1;
+}
 int h6_write_file(write_raw_t raw, const char *path, const void *data, uint32_t size, char *err, uint32_t errlen)
 {
     (void)raw;
@@ -132,7 +147,51 @@ void h6_audio_step(void) {}
 void h6_audio_disk(void) {}
 void h6_machine_stop(void) {}
 void h6_machine_start(void) {}
-int h6_machine_stopped(void) { return 0; }
+int h6_machine_stopped(void) { return off; }
+
+/* ---- the checkpoints: what was asked for, and a state that follows ---- */
+static struct { int state, percent, takes, reverts, merges, cancels, steps, released; uint32_t mb; char path[64]; } cp;
+void h6_drives_release(void) { cp.released++; }
+void h6_cp_info(const char *path, h6_cp_info_t *out)
+{
+    memset(out, 0, sizeof *out);
+    out->why = "";
+    if (strstr(path, "Work.vhd")) {
+        out->state = (uint8_t)cp.state;
+        out->percent = (uint8_t)cp.percent;
+        out->mb = cp.mb;
+    }
+}
+int h6_cp_protected(const char *path) { return cp.state != H6_CP_NONE && strstr(path, "Work.") != NULL; }
+int h6_cp_attached(int unit, uint32_t *percent) { (void)unit; (void)percent; return 0; }
+int h6_cp_take(const char *path, uint32_t mb, const uint8_t i[16], uint32_t seconds, char *err, uint32_t errlen)
+{
+    (void)i; (void)seconds; (void)err; (void)errlen;
+    cp.takes++;
+    cp.mb = mb;
+    cp.steps = 3;
+    snprintf(cp.path, sizeof cp.path, "%s", path);
+    return 0;
+}
+int h6_cp_revert(const char *path, char *err, uint32_t errlen) { (void)path; (void)err; (void)errlen; cp.reverts++; cp.percent = 0; return 0; }
+int h6_cp_merge(const char *path, char *err, uint32_t errlen)
+{
+    (void)path; (void)err; (void)errlen;
+    cp.merges++;
+    cp.state = H6_CP_MERGING;
+    cp.steps = 50;
+    return 0;
+}
+int h6_cp_step(char *err, uint32_t errlen)
+{
+    (void)err; (void)errlen;
+    if (--cp.steps > 0)
+        return 1;
+    cp.state = cp.state == H6_CP_MERGING ? H6_CP_NONE : H6_CP_ACTIVE;
+    return 0;
+}
+void h6_cp_cancel(void) { cp.cancels++; }
+void h6_cp_progress(uint32_t *done, uint32_t *total) { *done = 1; *total = 2; }
 void h6_reset_request(void) {}
 void h6_wrote(void) {}
 int h6_config_parse(h6_config_t *c, const void *t, uint32_t n, char *e, uint32_t l) { (void)c; (void)t; (void)n; (void)e; (void)l; return -1; }
@@ -162,7 +221,7 @@ static void key(uint8_t usage, int shift)
     poll();
 }
 
-enum { RETURN = 0x28, ESC = 0x29, BACKSPACE = 0x2a, TAB = 0x2b, DEL = 0x4c, LEFT = 0x50, DOWN = 0x51, UP = 0x52 };
+enum { RETURN = 0x28, ESC = 0x29, BACKSPACE = 0x2a, TAB = 0x2b, DEL = 0x4c, LEFT = 0x50, DOWN = 0x51, UP = 0x52, RIGHT = 0x4f };
 
 /* text on a US keyboard */
 static void type_text(const char *t)
@@ -370,6 +429,82 @@ int main(int argc, char **argv)
     key(DOWN, 0), key(RETURN, 0), type_text("abc"), key(RETURN, 0);
     CHECK(!strcmp(h6_menu_hostname(), "a1200"));
     picture("no-stick");
+
+    /* ---- a hard file's checkpoint, on the Hard files page ---- */
+    stick_in = 1;
+    drives_there = 1;
+    poll();
+    h6_menu_close();
+    poll();
+    h6_menu_open();
+    poll();
+    click(292, 112);            /* its tab */
+    picture("hard-running");
+    key(DOWN, 0);               /* Work.vhd: the list is by name */
+    /* the Amiga runs: nothing below Delete can be reached */
+    key(RIGHT, 0);
+    for (int i = 0; i < 8; i++)
+        key(DOWN, 0);
+    key(RETURN, 0);
+    key(RETURN, 0);
+    poll();
+    CHECK(!cp.takes && !cp.reverts && !cp.merges);
+    key(ESC, 0);
+
+    off = 1;
+    h6_menu_close(), poll(), h6_menu_open(), poll();
+    click(292, 112);
+    key(DOWN, 0);
+    key(RIGHT, 0);
+    for (int i = 0; i < 8; i++)
+        key(DOWN, 0);           /* the last that can be chosen: Checkpoint */
+    key(RETURN, 0);
+    picture("hard-ask");
+    CHECK(!cp.takes);           /* a question first */
+    key(RIGHT, 0);
+    key(ESC, 0);
+    CHECK(!cp.takes);
+    key(RETURN, 0);
+    key(RIGHT, 0);              /* 256 MB to 1 GB */
+    key(RETURN, 0);
+    CHECK(cp.takes == 1 && cp.mb == 1024 && cp.released == 1 && !strcmp(cp.path, "harddrives/Work.vhd"));
+    picture("hard-taking");
+    for (int i = 0; i < 6; i++)
+        poll();
+    CHECK(cp.state == H6_CP_ACTIVE && !h6_menu_busy());
+    cp.percent = 85;
+    h6_menu_close(), poll(), h6_menu_open(), poll();
+    click(292, 112);
+    key(DOWN, 0);
+    picture("hard-checkpoint");
+
+    /* with a checkpoint: no copy, rename or delete; Down from New goes to Revert, then Merge */
+    key(RIGHT, 0);
+    key(DOWN, 0);
+    key(RETURN, 0);
+    picture("hard-revert-ask");
+    key(RETURN, 0);
+    CHECK(cp.reverts == 1 && !cp.merges);
+    key(0x4c, 0);               /* the Delete key */
+    key(RETURN, 0);
+    key(ESC, 0);
+    h6_menu_close(), poll(), h6_menu_open(), poll();
+    click(292, 112);
+    key(DOWN, 0);
+    key(RIGHT, 0);
+    key(DOWN, 0), key(DOWN, 0);
+    key(RETURN, 0);
+    picture("hard-merge-ask");
+    key(RETURN, 0);
+    CHECK(cp.merges == 1 && h6_menu_busy());
+    key(ESC, 0);                /* a merge is not given up */
+    h6_menu_close();
+    poll();
+    picture("hard-merging");
+    CHECK(!cp.cancels);
+    for (int i = 0; i < 60; i++)
+        poll();
+    CHECK(cp.state == H6_CP_NONE && !h6_menu_busy());
 
     puts(failed ? "screen: FAILED" : "screen: OK");
     return failed;

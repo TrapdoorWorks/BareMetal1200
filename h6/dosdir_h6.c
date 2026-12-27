@@ -1347,6 +1347,11 @@ int h6_dosdir_keep(const char *path)
     return 1;
 }
 
+void h6_dosdir_keep_all(void)
+{
+    keep_all = 1;
+}
+
 int h6_dosdir_busy(const char *path)
 {
     char full[2 * PATH_MOST];

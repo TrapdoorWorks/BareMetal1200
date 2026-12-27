@@ -1,6 +1,7 @@
 /* Floppy disk images from the USB stick, chosen from a list on the TV: see floppy_h6.c */
 #include <stdint.h>
 
+#include "checkpoint_h6.h"
 #include "config_h6.h"
 #include "share_h6.h"
 
@@ -67,3 +68,21 @@ int h6_menu_config_default(const char *name, char *err, uint32_t errlen);       
 
 void h6_menu_stop(void);
 void h6_menu_start(void);
+
+/*
+ * The hard drives' checkpoints (checkpoint_h6.c). A drive: unit 0 or 1 of the configuration in use
+ */
+typedef struct {
+    char image[H6_CONFIG_PATH_MAX + 1];     /* below baremetal/, UTF-8 */
+    h6_cp_info_t cp;
+    uint8_t busy, progress;                 /* 1 while it is being taken or merged, and how far, 0..100 */
+    const char *error;                      /* why the last action on it failed, or "" */
+} h6_menu_hd_t;
+/* 1 and out, or 0 with no such drive */
+int h6_menu_hd(int unit, h6_menu_hd_t *out);
+enum { H6_MENU_TAKE, H6_MENU_REVERT, H6_MENU_MERGE };
+/* mb: the size of a new checkpoint, 0 the usual. Only with the Amiga off. Take and merge go on after the answer */
+int h6_menu_checkpoint(int unit, int action, uint32_t mb, char *err, uint32_t errlen);
+
+/* defined by start_h6.c: the drives let go of their files, before an action (floppy_h6.c's own does nothing) */
+void h6_drives_release(void);

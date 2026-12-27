@@ -25,7 +25,8 @@ static struct unit {
     struct extent extent[EXTENTS];
     int extents;
     uint32_t sectors;                   /* 0: holds no file */
-} units[H6_STICK_DRIVES];
+    uint32_t length;                    /* of the whole file, a VHD's footer included */
+} units[H6_STICK_SLOTS];                /* the two drives, then their checkpoints' side files */
 
 static struct {
     int unit;                           /* whose sectors these are */
@@ -358,6 +359,15 @@ static int shares(const struct unit *a, const struct unit *b)
     return 0;
 }
 
+/* does the file just mapped into this slot share sectors with a file another slot holds */
+static int overlaps(int slot)
+{
+    for (int i = 0; i < H6_STICK_SLOTS; i++)
+        if (i != slot && units[i].sectors && shares(&units[slot], &units[i]))
+            return 1;
+    return 0;
+}
+
 /* sector lba of a unit's file as it is on the stick now, past the cache: 0, or -1 */
 static int file_sector(const struct unit *u, uint32_t lba, uint8_t *to)
 {
@@ -401,8 +411,9 @@ static uint32_t take(int unit, const struct found *f)
     if (file.size == 0xffffffff || file.size < 1024 || file.size % SECTOR || file.valid != file.size)
         return 0;
     uint32_t sectors = file.size / SECTOR;
-    if (!map(u, &file, sectors) || (units[!unit].sectors && shares(u, &units[!unit])))
+    if (!map(u, &file, sectors) || overlaps(unit))
         return 0;
+    u->length = sectors;
 
     /* a fixed VHD is the drive and a footer; anything else must be the drive itself, with its rigid disk block, or a
      * blank one that has none yet */
@@ -435,7 +446,7 @@ static void forget(int unit)
 
 void h6_stick_close(void)
 {
-    for (int i = 0; i < H6_STICK_DRIVES; i++)
+    for (int i = 0; i < H6_STICK_SLOTS; i++)
         forget(i);
 }
 
@@ -443,6 +454,7 @@ static int start(int unit, stick_raw_t raw)
 {
     stick = raw;
     forget(unit);
+    forget(H6_STICK_SIDE(unit));
     fat_at = 0;
     return find_volume();
 }
@@ -482,6 +494,34 @@ uint32_t h6_stick_open_entry(int unit, stick_raw_t raw, const share_entry_t *ent
     return take(unit, &file);
 }
 
+uint32_t h6_stick_file_open(int slot, stick_raw_t raw, const share_entry_t *entry)
+{
+    struct found file = { 0 };
+
+    if (slot < 0 || slot >= H6_STICK_SLOTS)
+        return 0;
+    stick = raw;
+    forget(slot);
+    fat_at = 0;
+    if (!find_volume() || entry->directory || entry->size >= 0xffffffffu || entry->size < SECTOR ||
+        entry->size % SECTOR || entry->valid != entry->size)
+        return 0;
+    file.cluster = entry->cluster;
+    file.contiguous = entry->contiguous;
+    file.size = file.valid = (uint32_t)entry->size;
+    uint32_t sectors = file.size / SECTOR;
+    if (!map(&units[slot], &file, sectors) || overlaps(slot))
+        return 0;
+    units[slot].sectors = units[slot].length = sectors;
+    return sectors;
+}
+
+void h6_stick_file_close(int slot)
+{
+    if (slot >= 0 && slot < H6_STICK_SLOTS)
+        forget(slot);
+}
+
 static void copy(uint8_t *to, const uint8_t *from, uint32_t n)
 {
     while (n--)
@@ -518,10 +558,9 @@ static int read_sector(int unit, uint32_t lba, uint8_t *to)
     return 0;
 }
 
-int h6_stick_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write)
+/* count sectors of a slot's file from lba, which lie within it */
+static int slot_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write)
 {
-    if (unit < 0 || unit >= H6_STICK_DRIVES || lba >= units[unit].sectors || count > units[unit].sectors - lba)
-        return -1;
     const struct extent *extent = units[unit].extent;
 
     if (!write) {
@@ -553,4 +592,19 @@ int h6_stick_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write
         count -= n;
     }
     return 0;
+}
+
+int h6_stick_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write)
+{
+    if (unit < 0 || unit >= H6_STICK_DRIVES || lba >= units[unit].sectors || count > units[unit].sectors - lba)
+        return -1;
+    return slot_rw(unit, lba, count, data, write);
+}
+
+int h6_stick_file_rw(int slot, uint32_t lba, uint32_t count, void *data, int write)
+{
+    if (slot < 0 || slot >= H6_STICK_SLOTS || !units[slot].sectors || lba >= units[slot].length ||
+        count > units[slot].length - lba)
+        return -1;
+    return slot_rw(slot, lba, count, data, write);
 }

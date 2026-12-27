@@ -33,6 +33,8 @@ typedef struct {
     int inserted_right;
     uint32_t max_read;
     int list_many;                      /* so many long names instead */
+    int cp_calls, cp_unit, cp_action;
+    uint32_t cp_mb;
 } fake_t;
 
 static fake_t fake;
@@ -281,7 +283,35 @@ static int f_mem_read(void *ctx, uint32_t address, void *to, uint32_t length)
     return 0;
 }
 
+static int f_hd_info(void *ctx, int unit, api_hd_t *out)
+{
+    (void)ctx;
+    CHECK(unit == 0 || unit == 1);
+    if (unit)
+        return 0;
+    strcpy(out->image, "harddrives/Caf\xe9.vhd");
+    out->checkpoint = "active";
+    out->percent = 85;
+    out->size_mb = 256;
+    out->warning = 1;
+    return 1;
+}
+static int f_checkpoint(void *ctx, int unit, int action, uint32_t mb, char *err)
+{
+    (void)ctx;
+    fake.cp_calls++;
+    fake.cp_unit = unit;
+    fake.cp_action = action;
+    fake.cp_mb = mb;
+    if (!fake.stopped) {
+        strcpy(err, "the Amiga is running: power it off first");
+        return API_CONFLICT;
+    }
+    return API_OK;
+}
+
 static const api_machine_t machine = {
+    .hd_info = f_hd_info, .checkpoint = f_checkpoint,
     .info = f_info, .busy = f_busy, .reset = f_reset, .reboot = f_reboot, .power = f_power,
     .drive_count = f_drive_count, .drive_info = f_drive_info, .drive_ready = f_drive_ready, .image_open = f_image_open,
     .image_read = f_image_read, .drive_insert = f_drive_insert, .drive_eject = f_drive_eject, .list = f_list,
@@ -776,6 +806,40 @@ static void test_drives(void)
     CHECK(call("PUT", "/v1/drives/df1:mount?image=Big.adf") == 409);
 }
 
+static void test_hard(void)
+{
+    fake_reset();
+    start("password=" PASS);
+
+    CHECK(call("GET", "/v1/drives") == 200 && HAS("\"hardDrives\":[{\"name\":\"hd0\",\"image\":\"harddrives/Caf"));
+    CHECK(HAS("\"checkpoint\":\"active\",\"percent\":85,\"sizeMB\":256,\"warning\":true,\"busy\":false"));
+    CHECK(!HAS("hd1"));
+    CHECK(call("GET", "/v1/info") == 200 && HAS("\"checkpoint\""));
+    CHECK(HAS("\"warnings\":[\"hd0: the checkpoint is 85% full\"]"));
+
+    fake.stopped = 0;
+    CHECK(call("PUT", "/v1/drives/hd0:checkpoint") == 409 && HAS("power it off"));
+    fake.stopped = 1;
+    CHECK(call("PUT", "/v1/drives/hd0:checkpoint") == 200 && fake.cp_action == API_CP_TAKE && fake.cp_mb == 0);
+    CHECK(call("PUT", "/v1/drives/hd1:checkpoint?size=64") == 200 && fake.cp_unit == 1 && fake.cp_mb == 64);
+    CHECK(call("PUT", "/v1/drives/hd0:revert") == 200 && fake.cp_action == API_CP_REVERT && fake.cp_unit == 0);
+    CHECK(call("PUT", "/v1/drives/hd0:merge") == 200 && fake.cp_action == API_CP_MERGE);
+
+    int calls = fake.cp_calls;
+    CHECK(call("PUT", "/v1/drives/hd0:checkpoint?size=3") == 400);
+    CHECK(call("PUT", "/v1/drives/hd0:checkpoint?size=4096") == 400);
+    CHECK(call("PUT", "/v1/drives/hd0:checkpoint?size=lots") == 400);
+    CHECK(call("PUT", "/v1/drives/hd2:merge") == 404);
+    CHECK(call("PUT", "/v1/drives/hd0:shake") == 404);
+    CHECK(call("PUT", "/v1/drives/hd0") == 404);
+    CHECK(call("GET", "/v1/drives/hd0:merge") == 404);
+    CHECK(call("PUT", "/v1/drives/hd0:mount?image=Game.adf") == 404);
+    fake.busy = 1;
+    CHECK(call("PUT", "/v1/drives/hd0:merge") == 409);
+    fake.busy = 0;
+    CHECK(fake.cp_calls == calls);
+}
+
 static void test_developer(void)
 {
     fake_reset();
@@ -1030,6 +1094,7 @@ int main(int argc, char **argv)
     test_http();
     test_calls();
     test_drives();
+    test_hard();
     test_developer();
     test_connection();
     test_reboot();

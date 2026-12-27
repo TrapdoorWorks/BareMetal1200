@@ -1,7 +1,8 @@
 # difftest: the drive checkpoint layer on a PC
 
 `h6/diffvhd_h6.c` keeps a checkpoint of a hard drive: a differencing VHD in a side file of fixed length, over a fixed
-VHD that is not touched until the checkpoint is merged. It is not yet part of the machine.
+VHD that is not touched until the checkpoint is merged. The machine uses it through `h6/checkpoint_h6.c`, which
+has its own test (`cptest/`).
 
 ## run.sh (Linux or WSL)
 
