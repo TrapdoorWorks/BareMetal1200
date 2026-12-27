@@ -76,4 +76,10 @@ void h6_store_changed(void);
 /* while held (a write_h6.c job is making a file), every change is refused with H6_STORE_BUSY */
 void h6_store_hold(int hold);
 
+/*
+ * How many write commands the stick has had, from anyone. With it, FSInfo's free count is written back at the flush and
+ * not after each change; without it, at once. After h6_store()
+ */
+void h6_store_writes(uint32_t (*count)(void));
+
 #endif

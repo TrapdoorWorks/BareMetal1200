@@ -112,6 +112,22 @@ static struct {                 /* kept for h6_store_t.space */
     unsigned shift;
 } room_left;
 static uint32_t hint;           /* where to look for a free cluster */
+/*
+ * FAT32's count of free clusters in FSInfo is marked unknown before clusters are taken or freed. Writing it back after
+ * each file costs two writes a file, so it waits for the flush. due: that count, or NONE. It is only worth anything if
+ * nobody else has written the stick since, which writes_now() (a count of all write commands to it) tells
+ */
+static uint32_t due = NONE;
+static uint32_t (*writes_now)(void);
+static uint32_t writes_seen;
+
+static void others(void)
+{
+    if (writes_now && writes_now() != writes_seen) {
+        due = NONE;
+        writes_seen = writes_now();
+    }
+}
 
 static uint8_t set[SET_MOST * 32], renamed[SET_MOST * 32], was[SET_MOST * 32];
 static uint16_t longname[20 * 13];
@@ -225,8 +241,14 @@ static int put(uint32_t lba, uint32_t count, void *data)
     mirror_lba = NONE;
     if (lba < v.base || lba - v.base >= v.length || count > v.length - (lba - v.base))
         return damaged();
-    if (disk(lba, count, data, 1))
+    others();
+    int failed = disk(lba, count, data, 1);
+    if (writes_now)
+        writes_seen = writes_now();
+    if (failed) {
+        due = NONE;
         return damaged();
+    }
     return 0;
 }
 
@@ -719,6 +741,14 @@ static int info_begin(void)
         return 0;
     info.free = le(edit + 488, 4);
     info.next = le(edit + 492, 4);
+    others();
+    if (info.free == NONE && due != NONE) {     /* marked already, and the count not yet written back */
+        info.free = due;
+        info.known = 1;
+        due = NONE;
+        return 0;
+    }
+    due = NONE;
     if (info.free == NONE || info.free > v.clusters)
         return 0;
     info.known = 1;
@@ -737,8 +767,12 @@ static void info_end(int64_t taken)
     }
     if (info.known) {
         int64_t free = (int64_t)info.free - taken;
-        if (free >= 0 && free <= v.clusters)
-            fsinfo_write((uint32_t)free, hint);
+        if (free >= 0 && free <= v.clusters) {
+            if (writes_now)
+                due = (uint32_t)free;
+            else
+                fsinfo_write((uint32_t)free, hint);
+        }
     }
 }
 
@@ -1305,6 +1339,7 @@ static int mount(void)
         volume_id = sum;
         file.ok = room_left.known = 0;
         hint = 0;
+        due = NONE;
     }
     if (open_root())
         return -1;
@@ -2311,6 +2346,9 @@ static int measure(void)
     uint32_t free = NONE;
     if (fsinfo_read() && le(edit + 488, 4) <= v.clusters)
         free = le(edit + 488, 4);
+    others();
+    if (free == NONE)
+        free = due;
     if (free == NONE && count_free(&free))
         return -1;
     room_left.known = 1;
@@ -2424,8 +2462,21 @@ static int s_space(uint64_t *size, uint64_t *free)
     return 0;
 }
 
+/* write back the count that is due, if the stick is still as it was left */
+static void settle(void)
+{
+    others();
+    if (due == NONE || !disk || held)
+        return;
+    begin();
+    if (!mount() && due != NONE && fsinfo_read() && le(edit + 488, 4) == NONE)
+        (void)fsinfo_write(due, hint);
+    due = NONE;
+}
+
 static int s_flush(void)
 {
+    settle();
     /* many sticks refuse the command and have nothing to store: that is no error to report to the Amiga */
     if (flusher)
         (void)flusher();
@@ -2441,6 +2492,7 @@ const h6_store_t *h6_store(h6_store_raw_t raw, int (*flush)(void), uint32_t (*cl
     flusher = flush;
     clock_now = clock;
     held = 0;
+    writes_now = 0;
     h6_store_changed();
     return &calls;
 }
@@ -2451,11 +2503,21 @@ void h6_store_changed(void)
     room_left.known = 0;
     volume_id = 0;
     hint = 0;
+    due = NONE;
+}
+
+void h6_store_writes(uint32_t (*count)(void))
+{
+    writes_now = count;
+    writes_seen = count ? count() : 0;
+    due = NONE;
 }
 
 void h6_store_hold(int hold)
 {
     if (held && !hold)
         h6_store_changed();             /* what was held for has written the stick */
+    if (hold && !held)
+        settle();                       /* before the other writer starts */
     held = hold;
 }
