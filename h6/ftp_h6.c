@@ -429,6 +429,18 @@ static uint32_t timing(void)
         put_number(&at, worst);
         put_text(&at, "\r\n");
     }
+    put_text(&at, "packet requests stick_reads stick_writes\r\n");
+    uint32_t kind, requests, reads, writes;
+    for (int i = 0; h6_perf_packets(i, &kind, &requests, &reads, &writes); i++) {
+        put_number(&at, kind);
+        put_text(&at, " ");
+        put_number(&at, requests);
+        put_text(&at, " ");
+        put_number(&at, reads);
+        put_text(&at, " ");
+        put_number(&at, writes);
+        put_text(&at, "\r\n");
+    }
     return at;
 }
 

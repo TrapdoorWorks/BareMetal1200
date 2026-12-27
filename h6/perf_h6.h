@@ -21,4 +21,14 @@ void h6_perf_add(int job, uint64_t ticks);
 const char *h6_perf_get(int job, uint32_t ticks_per_second, uint32_t *runs, uint32_t *average, uint32_t *worst);
 void h6_perf_reset(void);
 
+/*
+ * What the folder drive's packets cost the stick: one request of a packet of this kind (a dp_Type, 0 for the delayed
+ * save) made so many read and write commands. With the chips held
+ */
+#define H6_PERF_KINDS 32
+uint32_t h6_perf_runs(int job);
+void h6_perf_packet(uint32_t kind, uint32_t reads, uint32_t writes);
+/* the i-th kind seen: 1, or 0 when there are no more */
+int h6_perf_packets(int i, uint32_t *kind, uint32_t *requests, uint32_t *reads, uint32_t *writes);
+
 #endif

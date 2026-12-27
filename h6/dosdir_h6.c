@@ -796,6 +796,8 @@ static uint32_t change(int what, const char *path, uint32_t x)
 #define UNSTORED_MS     5000u       /* and no later than this after a change, however busy the Amiga is */
 
 static int unstored, touched, timing;
+#define NONE_YET        0xffffffffu
+static uint32_t last_kind = NONE_YET;       /* of the packet just worked on */
 static uint32_t unstored_since, touched_at;
 
 /* a change is done: the stick stores it in a while (h6_dosdir_poll) */
@@ -1581,7 +1583,17 @@ static void request_at(uint32_t address)
         if (volumes[i].request == address)
             found = &volumes[i];
     V = found ? found : &volumes[0];
+    last_kind = get32(p + 8);
     answer(request, packet, p);
+}
+
+int h6_dosdir_kind(uint32_t *kind)
+{
+    if (last_kind == NONE_YET)
+        return 0;
+    *kind = last_kind;
+    last_kind = NONE_YET;
+    return 1;
 }
 
 /* ---- the board ------------------------------------------------------------------------------------------------- */

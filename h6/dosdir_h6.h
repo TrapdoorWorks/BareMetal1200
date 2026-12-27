@@ -11,6 +11,9 @@
 #include "share_h6.h"
 #include "store_h6.h"
 
+/* the dp_Type of the packet the last register write worked on: 1, or 0 where there was none since the last call */
+int h6_dosdir_kind(uint32_t *kind);
+
 #define H6_DOSDIR_VOLUMES 3     /* Shared: (SH0:), and Device 0 and 1 where they are folders (DH0:, DH1:) */
 
 extern const uint8_t h6_dosdir_nibbles[0x30];   /* what the board says at autoconfig */

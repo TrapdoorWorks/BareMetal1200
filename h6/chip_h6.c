@@ -598,7 +598,10 @@ int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far)
     /* the directory drive reads the stick: keep the other users of the stick out */
     if (aga && h6_dosdir_address(far)) {
         enter();
+        uint32_t reads = h6_perf_runs(H6_PERF_STICK_READ), writes = h6_perf_runs(H6_PERF_STICK_WRITE), kind;
         h6_dosdir_write(far, value, size);
+        if (h6_dosdir_kind(&kind))
+            h6_perf_packet(kind, h6_perf_runs(H6_PERF_STICK_READ) - reads, h6_perf_runs(H6_PERF_STICK_WRITE) - writes);
         leave();
         return 1;
     }
