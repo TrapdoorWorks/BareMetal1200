@@ -767,19 +767,38 @@ static int fs_rename(const char *from, const char *to, const char **why)
         return r;
     if (b.exists && !same(a.full, b.full))
         return refuse(why, 550, "That name is taken");
+    /* a folder may go to another folder; a file's rename stays where it is */
+    uint32_t cut = (uint32_t)(last_part(a.full) - a.full), to_cut = (uint32_t)(last_part(b.full) - b.full);
+    int moved = cut != to_cut;
+    for (uint32_t i = 0; !moved && i < cut; i++) {
+        char x = a.full[i], y = b.full[i];
+        moved = (x >= 'A' && x <= 'Z' ? x + 32 : x) != (y >= 'A' && y <= 'Z' ? y + 32 : y);
+    }
+    if (moved && !a.entry.directory)
+        return refuse(why, 553, "A file's rename stays in its folder");
+    if (moved) {
+        uint32_t i = 0;
+        for (; a.full[i]; i++) {
+            char x = a.full[i], y = b.full[i];
+            if ((x >= 'A' && x <= 'Z' ? x + 32 : x) != (y >= 'A' && y <= 'Z' ? y + 32 : y))
+                break;
+        }
+        if (!a.full[i] && b.full[i] == '/')
+            return refuse(why, 550, "A folder cannot go into itself");
+    }
     /* the new name as it was asked for, whatever its case on the stick */
     char name[FULL_MOST + 1];
     if (latin1(last_part(to), name, sizeof name) || h6_name_ok(name, reason, sizeof reason))
         return refuse(why, 553, "That name cannot be used");
     if (a.entry.directory) {
         static char full[FULL_MOST + 1];
-        uint32_t cut = (uint32_t)(last_part(a.full) - a.full), n = length_of(name);
+        uint32_t n = length_of(name);
         if (a.entry.readonly)
             return refuse(why, 550, "It is read-only");
-        if (cut + n > FULL_MOST)
+        if (to_cut + n > FULL_MOST)
             return refuse(why, 553, "The path is too long");
-        copy(full, a.full, cut);
-        copy(full + cut, name, n + 1);
+        copy(full, b.full, to_cut);
+        copy(full + to_cut, name, n + 1);
         r = stored(store->rename(a.full, full), why);
         store->flush();
     } else {

@@ -189,22 +189,6 @@ static int resolve(const char *cwd, const char *arg, char *out)
     return 0;
 }
 
-static int same_folder(const char *a, const char *b)
-{
-    uint32_t na = length_of(a), nb = length_of(b);
-
-    while (na && a[na - 1] != '/')
-        na--;
-    while (nb && b[nb - 1] != '/')
-        nb--;
-    if (na != nb)
-        return 0;
-    while (na--)
-        if (upper(a[na]) != upper(b[na]))
-            return 0;
-    return 1;
-}
-
 /* ---- connections ---- */
 
 static void data_close(ftp_t *f, int reset)
@@ -523,8 +507,6 @@ static void on_path(ftp_t *f, const char *command, const char *arg)
     } else {                                /* RNTO */
         if (!f->rename_given)
             say(f, 503, "RNFR first");
-        else if (!same_folder(f->from, path))
-            say(f, 553, "A rename stays in its folder");
         else {
             r = f->fs->rename(f->from, path, &why);
             say(f, r ? r : 250, r ? why : "Renamed");
