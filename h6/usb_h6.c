@@ -904,7 +904,7 @@ static void stick_ready(void)
  * A folder's file takes dozens of reads of the same few sectors (boot sector, tables, folders) each time it changes.
  * Short reads are kept here; every write to the stick goes through usb_h6_disk() and updates them, so they stay right
  */
-#define KEPT_SECTORS    512
+#define KEPT_SECTORS    4096    /* 2 MB: with 512, copying many files kept pushing out what the next one needed */
 #define KEPT_MOST       32      /* longer reads are file data: not kept */
 static uint8_t kept_data[KEPT_SECTORS][512];
 static uint32_t kept_lba[KEPT_SECTORS];         /* the sector's number + 1, 0 for none */
