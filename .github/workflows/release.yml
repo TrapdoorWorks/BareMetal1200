@@ -104,7 +104,7 @@ jobs:
           [ "$PRE" = "true" ] && FLAGS="--prerelease"
           gh release create "v$V" emu68-h6-fel-$V.zip emu68-h6-fel-$V-manual.pdf SHA256SUMS.txt \
             --title "BareMetal1200 $V" $FLAGS \
-            --notes "Unzip emu68-h6-fel-$V.zip onto a PC, connect HDMI, put THE A1200 in FEL mode and run start.cmd. Nothing is written to the NAND. Read emu68-h6-fel-$V-manual.pdf for the full user guide. You supply your own Kickstart ROM."
+            --notes "For Windows. Unzip emu68-h6-fel-$V.zip onto a PC, connect HDMI and a USB cable to THE A1200, put it in FEL mode, then run start.cmd — no Kickstart ROM needed, it boots a test picture. Nothing is written to the NAND. start.cmd rom runs your own Kickstart instead; you supply that ROM yourself. Read emu68-h6-fel-$V-manual.pdf for the full user guide."
       # the VERSION file names the last release, so that the builds after it carry its number; not for a pre-release
       - name: Record the version
         if: ${{ !inputs.prerelease && !contains(needs.version.outputs.version, '-') }}
