@@ -167,6 +167,8 @@ typedef struct {
     int (*settings_set)(void *ctx, const char *name, const char *value, char *err);
     /* restart the A1200 into Linux, as carefully as reboot */
     int (*linux_restart)(void *ctx, char *err);
+    /* open or close the menu on the A1200's screen (h6_menu_toggle()) */
+    int (*menu)(void *ctx, char *err);
 } api_machine_t;
 
 /* baremetal/api.txt */

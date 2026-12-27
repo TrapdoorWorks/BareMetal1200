@@ -512,7 +512,13 @@ static int m_linux(void *ctx, char *err)
     return API_OK;
 }
 
+static int m_menu(void *ctx, char *err)
+{
+    return h6_menu_toggle() ? refuse(err, "the Amiga is off: the menu stays on the screen", API_CONFLICT) : API_OK;
+}
+
 static const api_machine_t machine = {
+    .menu = m_menu,
     .settings_get = m_settings_get,
     .settings_set = m_settings_set,
     .linux_restart = m_linux,

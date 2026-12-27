@@ -23,6 +23,10 @@ th, td { text-align: left; padding: .5rem; overflow-wrap: anywhere; }
 th { background: #181a1f; color: #9aa0aa; font-weight: normal; }
 tr.on td { background: #137c86; }
 .bar { display: flex; flex-wrap: wrap; gap: .4rem; margin: .6rem 0; }
+/* on a phone the configuration's buttons stand two to a line, all the same width */
+@media (max-width: 36rem) { .actions { display: grid; grid-template-columns: 1fr 1fr; } }
+.modal { border: 2px solid #137c86; margin: .8rem; }
+.modal > .title { background: #137c86; padding: .5rem .8rem; }
 .box { background: #1c1f24; padding: .6rem; margin: .6rem 0; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .35rem 0; }
 .row > label { flex: 0 0 10rem; color: #9aa0aa; }
@@ -524,7 +528,7 @@ function drawConfigs() {
             make("td", { textContent: config.default ? "yes" : "" })
         ]);
     })));
-    var actions = make("div", { className: "bar" }, [
+    var actions = make("div", { className: "bar actions" }, [
         button(c && c.running ? "Restart" : "Start", function () {
             act(api("PUT", configPath(chosen, "start")), "Started.");
         }, none),
@@ -576,7 +580,7 @@ function drawConfigs() {
     ]);
 }
 
-/* a drive to a line: the list beside it is the disk in it, and choosing another puts that one in */
+/* the list of a drive's disks: the one in it is chosen */
 function diskList(d, change) {
     var image = drives[d].image;
     /* a disk that is in another drive is not offered */
@@ -588,20 +592,6 @@ function diskList(d, change) {
         disks.unshift(image);
     var pick = select([["", "(empty)"]].concat(disks.map(function (path) { return [path, diskName(path)]; })), image || "", change);
     return pick;
-}
-
-function drawFloppies() {
-    var rows = drives.map(function (drive, d) {
-        return make("div", { className: "row" }, [
-            make("label", { textContent: "DF" + d }),
-            diskList(d, function (path) { act(changeDisk(d, path), path ? "Inserted." : "Ejected."); }),
-            button("Eject", function () { act(changeDisk(d, ""), "Ejected."); }, !drive.image)
-        ]);
-    });
-    return make("section", {}, [
-        make("div", { className: "box drives" }, rows),
-        files.floppies.length ? null : make("div", { className: "faint", textContent: "No floppy images in baremetal/floppies" })
-    ]);
 }
 
 /* what is beside a hard drive, as the screen words it */
@@ -706,8 +696,8 @@ function go(name) {
     page = name;
     edit = null;
     say("");
-    if (name === "Floppies")
-        act(loadFiles());
+    if (name === "Configs")
+        act(loadFiles());                   /* for the drives' lists: the stick may have new disks */
     else
         draw();
     pollLog();
@@ -723,6 +713,8 @@ function drawMachine() {
         : line("Reset Amiga", function () { act(api("PUT", "/v1/machine:reset"), "Reset."); },
                "Restarts the Amiga only, like Ctrl-Amiga-Amiga. This page stays connected.");
     var box = make("div", { className: "box machine" }, [amiga,
+        line("Menu", function () { act(api("PUT", "/v1/machine:menu"), "Done."); },
+             "Opens or closes the settings menu on the A1200's screen."),
         line("Restart A1200", reboot, "Restarts the whole machine, BareMetal1200 too. This page waits for it."),
         line("Restart into Linux", function () {
             if (window.confirm("Restart into Linux?\nThis page stops working until BareMetal1200 is started again."))
@@ -794,11 +786,17 @@ function draw() {
         return;
     state.appendChild(document.createTextNode(info.state === "stopped" ? "stopped" : "running " + info.config));
 
-    var names = ["Configs", "Hard files", "Floppies", "Machine"];
+    var names = ["Configs", "Hard files", "Machine"];
     if (info.capabilities.indexOf("log") >= 0)
         names.push("Log");
+    /* a configuration's settings stand alone: OK or Cancel is the way back to the other pages */
+    if (edit) {
+        view.appendChild(make("div", { className: "modal" }, [
+            make("div", { className: "title", textContent: "Settings: " + chosen }), drawSettings()]));
+        return;
+    }
     view.appendChild(tabBar(names, page, go));
-    view.appendChild(page === "Floppies" ? drawFloppies() : page === "Log" ? drawLog()
+    view.appendChild(page === "Log" ? drawLog()
                      : page === "Hard files" ? drawHardFiles() : page === "Machine" ? drawMachine() : drawConfigs());
     watchHard();
 }
@@ -830,7 +828,7 @@ function start(entered) {
         try { window.sessionStorage.setItem("password", password); } catch (e) { /* kept in memory only */ }
         say("");
         draw();
-        /* for Next disk */
+        /* for the drives' lists and Next disk */
         return loadFiles().then(draw);
     }).catch(function (error) {
         say(error.message);

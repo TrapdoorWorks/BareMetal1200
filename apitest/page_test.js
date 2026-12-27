@@ -115,6 +115,8 @@ async function press(label, which = 0, root = ids.view) {
     /* settings: the tabs, Cancel discards, OK saves and puts the disks in */
     await press("Settings...");
     ["System", "Drives", "Sound", "Network", "OK", "Cancel", "Apply"].forEach((l) => assert(buttons(l).length === 1, l));
+    /* nothing but the settings while they are open */
+    ["Configs", "Hard files", "Machine"].forEach((l) => assert(buttons(l).length === 0, l));
     page.settings().video = "ntsc";
     calls.length = 0;
     await press("Cancel");
@@ -161,13 +163,17 @@ async function press(label, which = 0, root = ids.view) {
     await press("off");
     assert(calls[0].url === "/v1/settings/ftp" && calls[0].body === "on");
     calls.length = 0;
+    await press("Menu");
+    assert(calls[0].url === "/v1/machine:menu");
+    calls.length = 0;
     await press("Restart into Linux");
     assert(calls[0].url === "/v1/machine:linux");
     await save("Password", "right");
     assert(calls[0].url === "/v1/settings/password" && calls[0].body === "right");
 
-    /* a list and an Eject to a drive; choosing a disk puts it in */
-    await press("Floppies");
+    /* the drives on the Configs page: a list and an Eject to a drive, and no Floppies page */
+    await press("Configs");
+    assert(buttons("Floppies").length === 0);
     const lists = () => ids.view.all((e) => e.tag === "select");
     assert(lists().length === 2 && buttons("Eject").length === 2);
     assert(buttons("Eject")[0].disabled && !buttons("Eject")[1].disabled);

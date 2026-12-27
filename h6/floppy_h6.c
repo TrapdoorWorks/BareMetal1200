@@ -3902,6 +3902,17 @@ void h6_menu_open(void)
     want_open = 1;
 }
 
+int h6_menu_toggle(void)
+{
+    if (up && h6_machine_stopped())
+        return -1;                  /* only starting the Amiga closes it then */
+    if (up || want_open)
+        want_close = 1, want_restart = 0, want_open = 0;
+    else
+        want_open = 1;
+    return 0;
+}
+
 static int menu_poll(volatile uint32_t *tv)
 {
     if (want_open && tv) {

@@ -10,6 +10,8 @@ struct aga;
 /* at power on: baremetal/df0.adf and df1.adf on the stick, if there, go into those drives */
 void h6_floppy_boot(void);
 void h6_menu_open(void);
+/* open it, or close it if it is open: 0, or -1 while the Amiga is off and it has to stay */
+int h6_menu_toggle(void);
 int h6_menu_showing(void);
 
 /*

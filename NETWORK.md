@@ -60,7 +60,8 @@ yet: nothing connects.
 
 `GET /v1/settings` answers with the time zone, name, Wi-Fi network and the Web/API and FTP switches; a passphrase or
 password is never given out. `PUT /v1/settings/NAME` sets `timezone` (minutes from UTC), `hostname`, `ssid`,
-`passphrase`, `api`, `ftp` or `password`, with the value as the body. `PUT /v1/machine:linux` restarts into Linux.
+`passphrase`, `api`, `ftp` or `password`, with the value as the body. `PUT /v1/machine:linux` restarts into Linux, and `PUT /v1/machine:menu` opens or closes the menu
+on the A1200's screen.
 
 ## A key for a program on your PC
 

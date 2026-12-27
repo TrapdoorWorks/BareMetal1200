@@ -329,9 +329,12 @@ static int f_settings_set(void *ctx, const char *name, const char *value, char *
 }
 static int f_linux(void *ctx, char *err) { (void)ctx; (void)err; linux_asked++; return API_OK; }
 
+static int menus;
+static int f_menu(void *ctx, char *err) { (void)ctx; (void)err; menus++; return API_OK; }
+
 static const api_machine_t machine = {
     .hd_info = f_hd_info, .checkpoint = f_checkpoint,
-    .settings_get = f_settings_get, .settings_set = f_settings_set, .linux_restart = f_linux,
+    .settings_get = f_settings_get, .settings_set = f_settings_set, .linux_restart = f_linux, .menu = f_menu,
     .info = f_info, .busy = f_busy, .reset = f_reset, .reboot = f_reboot, .power = f_power,
     .drive_count = f_drive_count, .drive_info = f_drive_info, .drive_ready = f_drive_ready, .image_open = f_image_open,
     .image_read = f_image_read, .drive_insert = f_drive_insert, .drive_eject = f_drive_eject, .list = f_list,
@@ -687,6 +690,7 @@ static void test_calls(void)
     send_with("PUT", "/v1/settings/ftp", "wrong password", "on");
     CHECK(got.status == 403 && strcmp(set_name, "ftp"));
     CHECK(call("PUT", "/v1/machine:linux") == 200 && linux_asked == 1);
+    CHECK(call("PUT", "/v1/machine:menu") == 200 && menus == 1 && linux_asked == 1);
     CHECK(call("PUT", "/v1/machine:poweroff") == 200 && fake.stopped);
     CHECK(call("GET", "/v1/info") == 200 && HAS("\"state\":\"stopped\""));
     CHECK(call("PUT", "/v1/machine:poweron") == 200 && !fake.stopped);

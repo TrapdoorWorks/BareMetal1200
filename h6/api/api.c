@@ -10,6 +10,7 @@
  *   GET  /v1/settings                 what the screen's Machine tab has
  *   PUT  /v1/settings/NAME            timezone, hostname, ssid, passphrase, api, ftp, password; the body is the value
  *   PUT  /v1/machine:linux            restart into Linux
+ *   PUT  /v1/machine:menu             open or close the menu on the screen
  *   PUT  /v1/machine:reset, :reboot, :poweroff, :poweron
  *   GET  /v1/drives                   the floppy drives, and under "hardDrives" hd0 and hd1 with their checkpoints
  *   PUT  /v1/drives/dfN:mount?image=NAME, :remove[?discard=1]
@@ -737,10 +738,10 @@ static void call_machine(api_t *a, const char *verb)
         reply(a, 501, "not in this version");
         return;
     }
-    if (a->http.method == HTTP_PUT && equal(verb, "linux")) {
+    if (a->http.method == HTTP_PUT && (equal(verb, "linux") || equal(verb, "menu"))) {
         if (!screen_busy(a)) {
             err[0] = 0;
-            result(a, a->machine->linux_restart(a->ctx, err), err);
+            result(a, verb[0] == 'l' ? a->machine->linux_restart(a->ctx, err) : a->machine->menu(a->ctx, err), err);
         }
         return;
     }
