@@ -1,0 +1,113 @@
+name: Release
+
+# Run it from the Actions tab: choose what to bump, or type a version. It builds everything, then tags and publishes.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "What to increase (ignored when a version is typed below)"
+        type: choice
+        options: [build, minor, major]
+        default: build
+      version:
+        description: "Or an exact version, for example 1.2.0 or 1.0.0-rc2 (leave empty to use the bump)"
+        type: string
+        required: false
+      prerelease:
+        description: "Mark the GitHub release as a pre-release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: work out the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Work out the version
+        id: ver
+        env:
+          BUMP: ${{ inputs.bump }}
+          TYPED: ${{ inputs.version }}
+        run: |
+          set -e
+          LAST=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+          if [ -n "$TYPED" ]; then
+            V=${TYPED#v}
+          elif [ -z "$LAST" ]; then
+            V=$(cat VERSION)              # the first release is the one the VERSION file names
+          else
+            IFS=. read -r MA MI BU <<< "${LAST#v}"
+            case "$BUMP" in
+              major) MA=$((MA+1)); MI=0; BU=0 ;;
+              minor) MI=$((MI+1)); BU=0 ;;
+              *)     BU=$((BU+1)) ;;
+            esac
+            V=$MA.$MI.$BU
+          fi
+          if ! echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
+            echo "Not a valid version: $V" >&2; exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
+            echo "Tag v$V already exists" >&2; exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Releasing $V (previous: ${LAST:-none})" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: [version]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  publish:
+    name: tag and publish
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.name }}
+          path: fel-kit
+      - name: Tag and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.version }}
+          PRE: ${{ inputs.prerelease }}
+        run: |
+          set -e
+          (cd fel-kit && zip -r "../emu68-h6-fel-$V.zip" .)
+          sha256sum emu68-h6-fel-$V.zip > SHA256SUMS.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$V" -m "BareMetal1200 $V"
+          git push origin "v$V"
+          FLAGS=""
+          [ "$PRE" = "true" ] && FLAGS="--prerelease"
+          gh release create "v$V" emu68-h6-fel-$V.zip SHA256SUMS.txt \
+            --title "BareMetal1200 $V" $FLAGS \
+            --notes "Unzip onto a PC, connect HDMI, put THE A1200 in FEL mode and run start.cmd. Nothing is written to the NAND. See README.md for what each start.cmd option does. You supply your own Kickstart ROM."
+      # the VERSION file names the last release, so that the builds after it carry its number; not for a pre-release
+      - name: Record the version
+        if: ${{ !inputs.prerelease && !contains(needs.version.outputs.version, '-') }}
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          set -e
+          git fetch -q origin main && git checkout -q -B main origin/main
+          echo "$V" > VERSION
+          git diff --quiet VERSION && exit 0
+          git commit -q -m "VERSION $V" VERSION
+          git push -q origin main

@@ -5,10 +5,20 @@ on:
   push:
     paths: ['h6/**', 'hdmi/**', 'm68k/**', 'fel/**', 'Emu68', 'aga', '.gitmodules', 'build.sh', 'fel/start.cmd', 'fel/uEnv-emu68*.txt', '.github/workflows/build.yml']
   workflow_dispatch:
+  workflow_call:                 # release.yml builds through this, with the version it is releasing
+    inputs:
+      version:
+        type: string
+        default: ''
+    outputs:
+      name:
+        value: ${{ jobs.emu68.outputs.name }}
 
 jobs:
   emu68:
     runs-on: ubuntu-26.04
+    outputs:
+      name: ${{ steps.version.outputs.name }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,8 +56,17 @@ jobs:
           cp out/Emu68.img out/*.hunk out/testrom.rom out/testdisk.adf fel/start.cmd fel/uEnv-emu68*.txt fel-kit/
           cp out/hdmi/u-boot-fel.bin fel-kit/
           for f in thea1200.dtb sunxi-fel.exe; do cp "$(find dl/pc -name $f | head -1)" fel-kit/; done
+      - name: Version
+        id: version
+        env:
+          RELEASE: ${{ inputs.version }}
+        run: |
+          # a release has exactly its version; any other build says which commit it is
+          v=${RELEASE:-$(cat VERSION)+${GITHUB_SHA::7}}
+          echo "$v" > fel-kit/VERSION.txt
+          echo "name=emu68-h6-fel-${v/+/-}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
-          name: emu68-h6-fel
+          name: ${{ steps.version.outputs.name }}
           path: fel-kit/
           if-no-files-found: error
