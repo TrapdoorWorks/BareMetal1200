@@ -13,6 +13,8 @@ extern const uint8_t h6_bsd_nibbles[0x30];      /* what the board says at autoco
 
 /* the Amiga was reset (or is being switched on): everything is closed, the board is not placed */
 void h6_bsd_reset(void);
+/* whether the configuration about to take hold offers the board at all; on (the default) until told otherwise */
+void h6_bsd_allow_network(int allow);
 int h6_bsd_present(void);
 void h6_bsd_placed(uint32_t address);
 int h6_bsd_address(uint64_t far);

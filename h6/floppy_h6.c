@@ -123,7 +123,7 @@ static int naming;                      /* a name is being typed, one of NAME_*:
 enum { NAME_NEW = 1, NAME_COPY, NAME_RENAME };
 static char typed[TYPED_MOST + 1];
 static int typed_length;
-enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SETTINGS };
+enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SET_NETWORK, SETTINGS };
 enum { TAB_SYSTEM, TAB_DRIVES, TAB_SOUND, TAB_NETWORK, DETAILS };
 static const char *const detail_names[DETAILS] = { "System", "Drives", "Sound", "Network" };
 enum { ACT_START, ACT_STOP, ACT_SETTINGS, ACT_DEFAULT, ACT_COPY, ACT_RENAME, ACT_DELETE, ACT_NEW, ACT_CLOSE, ACTIONS };
@@ -131,9 +131,9 @@ static const uint8_t detail_rows[DETAILS][8] = {
     { SET_KICKSTART, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_DRIVES, SET_PORT0, SET_PORT1, SET_CPU },
     { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_BOOT, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
     { SET_STEREO, SET_CLICK, SET_HDSOUND },
-    { 0 },
+    { SET_NETWORK },
 };
-static const int detail_count[DETAILS] = { 8, 4, 3, 0 };      /* plus the floppy drives there are */
+static const int detail_count[DETAILS] = { 8, 4, 3, 1 };      /* plus the floppy drives there are */
 
 typedef struct {
     char path[CHOICES][H6_CONFIG_PATH_MAX + 1];         /* below baremetal/, UTF-8, as a configuration has it */
@@ -418,6 +418,7 @@ static int options(int setting)
 }
 
 static int drop_rows(void);
+static void network_status(char out[96]);
 
 /* ---- the volume sliders: heard as they move, when the configuration is the running one ---- */
 
@@ -498,6 +499,8 @@ static void open_list(int setting)
         drop_at = edit.ntsc;
     } else if (setting == SET_CPU) {
         drop_at = edit.cpuspeed;
+    } else if (setting == SET_NETWORK) {
+        drop_at = !edit.network;
     } else {
         drop_at = !(setting == SET_GRAPHICS ? edit.graphicscard : edit.fastmem);
     }
@@ -554,6 +557,8 @@ static void choose(int i)
         edit.cpuspeed = (uint8_t)i;
     } else if (drop == SET_GRAPHICS) {
         edit.graphicscard = !i;
+    } else if (drop == SET_NETWORK) {
+        edit.network = !i;
     } else {
         edit.fastmem = i ? 0 : 8;
     }
@@ -2199,6 +2204,8 @@ static const char *value_of(int setting)
 
     if (setting == SET_GRAPHICS)
         return edit.graphicscard ? "uaegfx" : "off";
+    if (setting == SET_NETWORK)
+        return edit.network ? "on" : "off";
     if (setting == SET_FASTMEM)
         return edit.fastmem ? "8 MB" : "none";
     if (setting == SET_STEREO) {
@@ -2222,7 +2229,7 @@ static const char *value_of(int setting)
 /* the labels of the settings */
 static const char *const labels[SETTINGS] = {
     "Kickstart", "Device 0", "Device 1", "Shared folder", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
-    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "Boot from Shared", "CPU speed"
+    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "Boot from Shared", "CPU speed", "Network"
 };
 
 /* a box that shows what will be settable one day */
@@ -2295,6 +2302,8 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
                 value = option ? "NTSC, 60 Hz" : "PAL, 50 Hz";
             } else if (drop == SET_GRAPHICS) {
                 value = option ? "off" : "uaegfx";
+            } else if (drop == SET_NETWORK) {
+                value = option ? "off" : "on";
             } else if (drop == SET_FASTMEM) {
                 value = option ? "none" : "8 MB";
             }
@@ -2374,8 +2383,9 @@ static void draw_settings(volatile uint32_t *tv)
         spot(right + 176, y, right_w - 192, 30, ROW, i);
     }
     if (detail == TAB_NETWORK) {
-        off_row(tv, right + 16, y, right_w - 32, "Network", "None");
-        text(tv, right + 16, y + 48, right_w - 32, "Not available yet: there is no network driver.", 0, FAINT, FIELD);
+        char status[96];
+        network_status(status);
+        text(tv, right + 16, y + 8, right_w - 32, status, 0, FAINT, FIELD);
     }
 
     y = top + 30 + 330 + 8;

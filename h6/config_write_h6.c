@@ -93,7 +93,7 @@ static int same(const h6_config_t *a, const h6_config_t *b)
            equal(a->df1, b->df1) && equal(a->df2, b->df2) && equal(a->df3, b->df3) &&
            a->floppydrives == b->floppydrives && a->ntsc == b->ntsc && equal(a->shared, b->shared) && a->graphicscard == b->graphicscard &&
            a->sharedboot == b->sharedboot && a->fastmem == b->fastmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1 &&
-           a->cpuspeed == b->cpuspeed;
+           a->cpuspeed == b->cpuspeed && a->network == b->network;
 }
 
 int h6_config_same(const h6_config_t *a, const h6_config_t *b)
@@ -145,6 +145,7 @@ int h6_config_format(const h6_config_t *c, char *text, uint32_t room)
         add_line(&t, "sharedboot", value);
     }
     add_line(&t, "graphicscard", c->graphicscard ? "on" : "off");
+    add_line(&t, "network", c->network ? "on" : "off");
     add_number(&t, "fastmem", c->fastmem);
     add_number(&t, "stereo", c->stereo);
     add_number(&t, "floppyclick", c->floppyclick);

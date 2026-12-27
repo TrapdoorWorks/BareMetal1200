@@ -198,6 +198,7 @@ static int dirty, waiters;
 static uint32_t looked;                     /* when every waiter was last looked at */
 
 static int present;
+static int network_allowed = 1;             /* h6_bsd_allow_network(): off only when a configuration says so */
 static uint32_t base;
 static uintptr_t memory_zero;
 static uint32_t memory_top = 0xa00000, memory_vram, memory_vram_size;
@@ -1884,7 +1885,13 @@ void h6_bsd_reset(void)
     base = 0;
     if (present)
         net_reset();
-    present = net_present();
+    /* the stack may be up (a NIC was found), but a configuration can still say its Amiga does not have one */
+    present = net_present() && network_allowed;
+}
+
+void h6_bsd_allow_network(int allow)
+{
+    network_allowed = allow;
 }
 
 int h6_bsd_present(void)

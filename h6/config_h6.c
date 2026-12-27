@@ -19,6 +19,7 @@
  *     port0=mouse                      mouse, joystick, none
  *     port1=joystick
  *     cpuspeed=full                    full, a1200, a500: the 68000 held to about a stock machine's speed
+ *     network=on                       on (the default), off: whether bsdsocket.library is offered to the Amiga
  *
  * The boot loader reads the same files with U-Boot's "env import -t -r", for the Kickstart. So what U-Boot would read
  * otherwise than we do is refused here: blanks around the '=', a backslash (U-Boot's escape), a key given twice, and
@@ -249,10 +250,10 @@ static int key_is(const line_t *line, const char *key)
 
 /* ---- a configuration ---- */
 
-enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, KEYS };
+enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, KEYS };
 
 static const char *const keys[KEYS] = {
-    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed"
+    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network"
 };
 
 void h6_config_defaults(h6_config_t *c)
@@ -268,6 +269,7 @@ void h6_config_defaults(h6_config_t *c)
     c->port0 = H6_PORT_MOUSE;
     c->port1 = H6_PORT_JOYSTICK;
     c->cpuspeed = H6_CPU_FULL;
+    c->network = 1;
 }
 
 /* a path we may follow: below baremetal/, and one that can be turned into the stick's names */
@@ -344,6 +346,11 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
         if (!equal(value, "on") && !equal(value, "off"))
             return fail_line(err, errlen, line, "graphicscard must be on or off", "", "");
         c->graphicscard = equal(value, "on");
+        return 0;
+    case NETWORK:
+        if (!equal(value, "on") && !equal(value, "off"))
+            return fail_line(err, errlen, line, "network must be on or off", "", "");
+        c->network = equal(value, "on");
         return 0;
     case FLOPPYCLICK:
     case HARDSOUND: {

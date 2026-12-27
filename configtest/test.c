@@ -254,6 +254,10 @@ static void parser(void)
     CHECK(c.graphicscard == 1 && c.fastmem == 8 && c.stereo == 100);
     CHECK(c.port0 == H6_PORT_MOUSE && c.port1 == H6_PORT_JOYSTICK);
     CHECK(c.cpuspeed == H6_CPU_FULL);
+    CHECK(c.network == 1);
+    CHECK(!parse("network=off\n", &c) && !c.network);
+    CHECK(!parse("network=on\n", &c) && c.network);
+    refused("network=yes\n", "on or off");
     CHECK(!parse("cpuspeed=a1200\n", &c) && c.cpuspeed == H6_CPU_A1200);
     CHECK(!parse("cpuspeed=a500\n", &c) && c.cpuspeed == H6_CPU_A500);
     CHECK(!parse("cpuspeed=full\n", &c) && c.cpuspeed == H6_CPU_FULL);

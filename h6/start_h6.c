@@ -158,6 +158,7 @@ void h6_boards_reset(void)
     board_done = 0;
     h6_rtg_reset();
     h6_dosdir_reset();
+    h6_bsd_allow_network(!h6_setup_active() || h6_setup()->network);
     h6_bsd_reset();
     boards_list();
 }
