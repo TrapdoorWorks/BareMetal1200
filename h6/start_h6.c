@@ -653,7 +653,8 @@ void h6_network_renamed(void)
 
 /*
  * The time zone, and then the time: Kickstart looks for the clock only as it starts, so with a network adapter the
- * Amiga waits for it, 8 seconds at most, or 3 with no cable in.
+ * Amiga waits for it, 12 seconds at most, or 6 with no link: from a cold start an adapter can need more than 3 to
+ * find the other end.
  */
 static void clock_start(void)
 {
@@ -670,7 +671,7 @@ static void clock_start(void)
     uint64_t hz, start = counter_now(&hz);
     while (!h6_clock_known()) {
         uint64_t waited = counter_now(&hz) - start;
-        if (waited >= 8 * hz || (waited >= 3 * hz && !ecm_h6_link()))
+        if (waited >= 12 * hz || (waited >= 6 * hz && !ecm_h6_link()))
             break;
         usb_h6_poll();
         usb_h6_service_ports();
@@ -678,7 +679,8 @@ static void clock_start(void)
         net_poll();
         h6_clock_poll();
     }
-    kprintf("[H6] clock %s\n", h6_clock_known() ? "set from the network" : "not set: no time from the network");
+    kprintf("[H6] clock %s after %u ms%s\n", h6_clock_known() ? "set from the network" : "not set: no time from the network",
+            (unsigned)((counter_now(&hz) - start) * 1000 / hz), ecm_h6_link() ? "" : ", no link");
 }
 
 void platform_post_init()
