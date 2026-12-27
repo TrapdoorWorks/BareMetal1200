@@ -2215,6 +2215,97 @@ int h6_write_file(write_raw_t raw, const char *path, const void *data, uint32_t 
     return told(busy() || save(path, data, size) ? -1 : 0, "could not save", err, errlen);
 }
 
+/* the footer on the end of the file at path, after checking that new_name is free */
+static int add_footer(const char *path, const char *new_name)
+{
+    static uint8_t block[SECTOR] __attribute__((aligned(64)));
+    const char *name;
+    uint32_t n, m;
+
+    if (check_name(new_name, &m) || open_parent(path, &name, &n) || find(new_name, m, 0))
+        return -1;
+    if (hit.found)
+        return fail("that name is taken");
+    if (find(name, n, 0))
+        return -1;
+    if (!hit.found)
+        return fail("there is no such file");
+    if (may_change())
+        return -1;
+    if (!hit.length || hit.length % SECTOR || hit.length > 0xfffffc00u)
+        return fail("not a drive: it must be whole sectors, below 4 GB");
+
+    uint32_t size = (uint32_t)hit.length, sectors = size / SECTOR, per = 1u << v.shift;
+    uint32_t last = old.first;
+    if (old.contiguous)
+        last += old.count - 1;
+    else
+        for (uint32_t i = 1; i < old.count; i++)
+            if (fat_get(0, last, &last))
+                return -1;
+
+    const uint8_t *end = peek(sector_of(last) + ((sectors - 1) & (per - 1)), 1);
+    if (!end)
+        return -1;
+    if (same(end, "conectix"))
+        return fail("it is a VHD already");
+
+    int more = !(sectors & (per - 1));          /* the last cluster is full */
+    uint32_t free = NONE, next = NONE, to = last;
+    int info = fsinfo_read();
+    if (info) {
+        free = le(edit + 488, 4);
+        next = le(edit + 492, 4);
+    }
+    fresh_count = 0;
+    if (more) {
+        if (choose(1, last + 1))
+            return -1;
+        to = fresh[0];
+    }
+    vhd_footer(block, size);
+
+    /* ---- from here on the stick is written ---- */
+
+    if (more && info && free != NONE && fsinfo_write(NONE, next))
+        return -1;
+    if (put(sector_of(to) + (sectors & (per - 1)), 1, block))
+        return -1;
+    if (more && table_write(fresh, 1, 1))
+        return -1;
+    if (v.exfat && old.contiguous) {
+        /* a file in one piece has nothing in the table: the chain is written out before the entry says to use it */
+        table.count = 0;
+        for (uint32_t k = 0; k < v.copies; k++) {
+            for (uint32_t i = 0; i < old.count; i++)
+                if (table_set(k, old.first + i, i + 1 < old.count ? old.first + i + 1 : more ? to : 0xffffffff))
+                    return -1;
+            if (table_flush())
+                return -1;
+        }
+    } else if (more && table_link(last, to)) {
+        return -1;
+    }
+    if (more && v.exfat && bitmap_write(fresh, 1, 1))
+        return -1;
+    if (replace(old.first, size + SECTOR))
+        return -1;
+    if (more && info && free != NONE && free && free <= v.clusters)
+        fsinfo_write(free - 1, to);
+    return 0;
+}
+
+int h6_make_vhd(write_raw_t raw, const char *path, const char *new_name, char *err, uint32_t errlen)
+{
+    begin(raw);
+    int r = busy() || add_footer(path, new_name);
+    if (!r) {
+        begin(raw);
+        r = move(path, new_name);
+    }
+    return told(r ? -1 : 0, "could not convert", err, errlen);
+}
+
 int h6_delete_file(write_raw_t raw, const char *path, char *err, uint32_t errlen)
 {
     begin(raw);

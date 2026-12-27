@@ -38,6 +38,7 @@ tr.on td { background: #137c86; }
 .drives .row > button, .drives .gap { flex: 0 0 7rem; }
 #note { padding: .5rem .8rem; min-height: 1.4rem; }
 pre { background: #000; padding: .6rem; height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.shot img { display: block; width: 100%; }
 </style>
 </head>
 <body>
@@ -702,7 +703,11 @@ function drawFiles() {
             button("Delete...", function () {
                 if (window.confirm("Delete this hard file and all that is in it?\n" + file))
                     call("DELETE", file, "", "Deleted.");
-            }, off)
+            }, off),
+            button("Convert to VHD...", function () {
+                if (window.confirm("Make a VHD of this hard file? What is in it stays; it gets a .vhd name.\n" + file))
+                    call("PUT", file, ":tovhd", "Converted.");
+            }, off || !/\.hdf$/i.test(file))
         ]),
         make("div", { className: "row" }, [
             make("label", { textContent: "A new one is" }),
@@ -791,6 +796,29 @@ function go(name) {
     pollLog();
 }
 
+var shot = "";          /* the last screenshot, as an address this page can show */
+
+function screenshot() {
+    say("...");
+    var run = function () {
+        return fetch("/v1/screen", { headers: { "X-Password": unescape(encodeURIComponent(password)) }, cache: "no-store" })
+            .then(function (response) {
+                if (!response.ok)
+                    return response.json().then(function (data) { throw new Error((data.errors || []).join(", ")); });
+                return response.blob();
+            });
+    };
+    var result = queue.then(run, run);
+    queue = result.catch(function () {});
+    result.then(function (blob) {
+        if (shot)
+            URL.revokeObjectURL(shot);
+        shot = URL.createObjectURL(blob);
+        say("");
+        draw();
+    }, function (error) { say(error.message); });
+}
+
 /* what restarts the Amiga or the whole A1200, each with what it does beside it */
 function drawMachine() {
     var line = function (label, press, what) {
@@ -800,6 +828,8 @@ function drawMachine() {
     var box = make("div", { className: "box machine" }, [
         line("Menu", function () { act(api("PUT", "/v1/machine:menu"), "Done."); },
              "Opens or closes the settings menu on the A1200's screen."),
+        line("Screenshot", screenshot, "Shows what is on the A1200's TV now."),
+        shot ? make("a", { href: shot, download: "a1200.bmp", className: "shot" }, [make("img", { src: shot, alt: "The A1200's screen" })]) : null,
         line("Restart A1200", reboot, "Restarts the whole machine, BareMetal1200 too. This page waits for it."),
         line("Restart into Linux", function () {
             if (window.confirm("Restart into Linux?\nThis page stops working until BareMetal1200 is started again."))

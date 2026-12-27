@@ -347,7 +347,19 @@ static int f_file_job(void *ctx, int *percent, char *message)
     return 1;
 }
 
+static int no_picture;
+static int f_screen_row(void *ctx, uint32_t y, uint8_t *to)
+{
+    (void)ctx;
+    if (no_picture || y >= API_SCREEN_H)
+        return -1;
+    for (uint32_t x = 0; x < API_SCREEN_W; x++, to += 3)
+        to[0] = (uint8_t)x, to[1] = (uint8_t)y, to[2] = (uint8_t)(y >> 8);
+    return 0;
+}
+
 static const api_machine_t machine = {
+    .screen_row = f_screen_row,
     .hd_info = f_hd_info, .checkpoint = f_checkpoint,
     .settings_get = f_settings_get, .settings_set = f_settings_set, .linux_restart = f_linux, .menu = f_menu, .disk_file = f_disk_file, .file_job = f_file_job,
     .info = f_info, .busy = f_busy, .reset = f_reset, .reboot = f_reboot, .power = f_power,
@@ -712,6 +724,46 @@ static void test_calls(void)
     CHECK(call("DELETE", "/v1/floppies/a.adf") == 200 && !strcmp(disk_call, "delete|a.adf||500"));
     CHECK(call("DELETE", "/v1/floppies/..%2Fapi.txt") == 400 && !strcmp(disk_call, "delete|a.adf||500"));
     CHECK(call("PUT", "/v1/floppies/a.adf:copy") == 400 && call("GET", "/v1/floppies/a.adf") == 404);
+    {   /* the picture, too big for got.all: every byte is looked at as it comes */
+        static const char ask[] = "GET /v1/screen HTTP/1.1\r\nX-Password: " PASS "\r\n\r\n";
+        uint32_t head = 0, at = 0, wrong = 0, steps = 0;
+        char seen[600];
+        api_open(api, now);
+        api_receive(api, ask, sizeof ask - 1);
+        while (!api_done(api) && ++steps < 100000) {
+            const uint8_t *p;
+            api_step(api, now);
+            uint32_t n = api_pull(api, &p);
+            if (n > 1460)
+                n = 1460;
+            for (uint32_t i = 0; i < n; i++) {
+                if (head < 4 || memcmp(seen + head - 4, "\r\n\r\n", 4)) {
+                    CHECK(head < sizeof seen - 1);
+                    seen[head++] = (char)p[i];
+                    continue;
+                }
+                if (at >= 54) {
+                    uint32_t x = (at - 54) % 3840 / 3, y = (at - 54) / 3840, c = (at - 54) % 3;
+                    wrong += p[i] != (uint8_t)(c == 0 ? x : c == 1 ? y : y >> 8);
+                } else if (at < 2) {
+                    wrong += p[i] != "BM"[at];
+                }
+                at++;
+            }
+            if (n)
+                api_sent(api, n, now);
+            now++;
+        }
+        api_close(api);
+        seen[head] = 0;
+        CHECK(strstr(seen, "200") && strstr(seen, "image/bmp") && strstr(seen, "Content-Length: 2764854"));
+        CHECK(at == 2764854 && !wrong);
+        no_picture = 1;
+        CHECK(call("GET", "/v1/screen") == 409);
+        no_picture = 0;
+    }
+    CHECK(call("PUT", "/v1/hardfiles/w.hdf:tovhd") == 200 && !strcmp(disk_call, "hd tovhd|w.hdf||500"));
+    CHECK(call("PUT", "/v1/floppies/a.adf:tovhd") == 404);
     CHECK(call("PUT", "/v1/hardfiles/w.vhd:new?size=250") == 200 && !strcmp(disk_call, "hd new|w.vhd||250"));
     CHECK(call("PUT", "/v1/hardfiles/w.vhd:new?size=big") == 400);
     CHECK(call("GET", "/v1/hardfiles:job") == 200 && HAS("\"busy\":true,\"percent\":40"));

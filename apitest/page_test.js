@@ -168,6 +168,7 @@ async function press(label, which = 0, root = ids.view) {
     await press("Menu");
     assert(calls[0].url === "/v1/machine:menu");
     calls.length = 0;
+    assert(buttons("Screenshot").length === 1);
     await press("Restart into Linux");
     assert(calls[0].url === "/v1/machine:linux");
     await save("Password", "right");
@@ -217,6 +218,7 @@ async function press(label, which = 0, root = ids.view) {
     calls.length = 0;
     await press("New...");
     assert(calls[0].url === "/v1/hardfiles/Copy.vhd:new?size=500");
+    assert(buttons("Convert to VHD...").length === 1);
     ["Checkpoint...", "Revert...", "Merge..."].forEach((l) => assert(buttons(l)[0].disabled, l + " is on"));
     machine.state = "stopped";
     await page.start("right");

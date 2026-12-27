@@ -17,7 +17,7 @@
  *   PUT  /v1/drives/hdN:checkpoint[?size=MB], :revert, :merge         only with the Amiga off
  *   GET  /v1/floppies, /v1/roms, /v1/hardfiles, /v1/shared
  *   PUT  /v1/floppies/NAME:new, :copy?to=NAME, :rename?to=NAME; DELETE /v1/floppies/NAME
- *   the same below /v1/hardfiles/, :new?size=MB; GET /v1/hardfiles:job while a file is written
+ *   the same below /v1/hardfiles/, :new?size=MB and :tovhd (an .hdf); GET /v1/hardfiles:job while a file is written
  *   GET  /v1/configs
  *   GET, PUT, DELETE /v1/configs/NAME
  *   PUT  /v1/configs/NAME:start, :default[?clear=1], :rename?to=NAME
@@ -40,7 +40,7 @@ enum { IDLE, READING, MOUNTING, SENDING, DROPPED };
 #define JSON    "application/json"
 /* the page may run its own script and style and talk to where it came from, and nothing else */
 #define PAGE_EXTRA "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " \
-                   "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"
+                   "img-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"
 
 /* ---- text ---- */
 
@@ -767,6 +767,8 @@ static void call_disk(api_t *a, int hard, const char *rest)
     err[0] = to[0] = 0;
     if (!verb && method == HTTP_DELETE)
         what = "delete";
+    else if (hard && verb && method == HTTP_PUT && equal(verb, "tovhd"))
+        what = "tovhd";
     else if (verb && method == HTTP_PUT && equal(verb, "new")) {
         what = "new";
         if (query_number(a->http.query, "size", &mb) < 0) {
@@ -920,6 +922,59 @@ static int mem_piece(api_t *a)
     return 0;
 }
 
+#define ROW_BYTES   (API_SCREEN_W * 3u)
+#define BMP_HEAD    54u
+
+_Static_assert(ROW_BYTES <= API_OUT_ROOM, "a line of the picture does not fit");
+
+/* the next line of the screenshot */
+static int screen_piece(api_t *a)
+{
+    if (a->machine->screen_row(a->ctx, a->mem_next, (uint8_t *)a->out))
+        return -1;
+    a->mem_next++;
+    a->mem_left -= ROW_BYTES;
+    a->data = (const uint8_t *)a->out;
+    a->data_length = ROW_BYTES;
+    a->data_sent = 0;
+    return 0;
+}
+
+static void little(uint8_t *to, uint32_t value, int bytes)
+{
+    for (int i = 0; i < bytes; i++)
+        to[i] = (uint8_t)(value >> 8 * i);
+}
+
+/* GET /v1/screen: what is on the TV, as a BMP: a header, then the lines from the top, a piece at a time */
+static void call_screen(api_t *a)
+{
+    uint8_t *h = (uint8_t *)a->out;
+    uint32_t pixels = ROW_BYTES * API_SCREEN_H;
+
+    if (a->machine->screen_row(a->ctx, 0, h)) {
+        reply(a, 409, "there is no picture");
+        return;
+    }
+    for (uint32_t i = 0; i < BMP_HEAD; i++)
+        h[i] = 0;
+    h[0] = 'B', h[1] = 'M';
+    little(h + 2, BMP_HEAD + pixels, 4);
+    little(h + 10, BMP_HEAD, 4);
+    little(h + 14, 40, 4);
+    little(h + 18, API_SCREEN_W, 4);
+    little(h + 22, 0u - API_SCREEN_H, 4);       /* negative: the top line comes first */
+    little(h + 26, 1, 2);
+    little(h + 28, 24, 2);
+    little(h + 34, pixels, 4);
+    little(h + 38, 2835, 4);                    /* 72 dots an inch */
+    little(h + 42, 2835, 4);
+    a->screen = 1;
+    a->mem_next = 0;
+    a->mem_left = pixels;
+    answer(a, 200, "image/bmp", 0, h, BMP_HEAD, BMP_HEAD + pixels);
+}
+
 static void call_readmem(api_t *a)
 {
     uint32_t address = 0, length = 0;
@@ -976,6 +1031,8 @@ static void dispatch(api_t *a, uint32_t now_ms)
         call_list(a, API_LIST_SHARED, "shared");
     else if (get && equal(path, "/v1/configs"))
         call_list(a, API_LIST_CONFIGS, "configs");
+    else if (get && equal(path, "/v1/screen"))
+        call_screen(a);
     else if (get && equal(path, "/v1/settings"))
         call_settings(a);
     else if ((rest = after(path, "/v1/settings/")) != 0)
@@ -1011,6 +1068,7 @@ static void clear(api_t *a)
     a->data = 0;
     a->data_length = a->data_sent = 0;
     a->mem_next = a->mem_left = 0;
+    a->screen = 0;
     a->received = 0;
 }
 
@@ -1088,7 +1146,7 @@ void api_step(api_t *a, uint32_t now_ms)
         break;
     case SENDING:
         if (a->head_sent == a->head_length && a->data_sent == a->data_length && a->mem_left) {
-            if (mem_piece(a))
+            if (a->screen ? screen_piece(a) : mem_piece(a))
                 a->state = DROPPED;     /* short of its Content-Length: the client sees that */
         } else if (now_ms - a->progress >= API_STALL_MS) {
             a->state = DROPPED;

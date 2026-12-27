@@ -2051,6 +2051,118 @@ static void streams(int ex)
     }
 }
 
+/* ---- a drive made into a VHD ---- */
+
+static uint8_t *file_bytes(const char *path, uint32_t *size)
+{
+    share_entry_t e;
+    if (share_open(reader) || share_lookup(0, path, &e) != 1)
+        return 0;
+    uint8_t *got = malloc(e.size + 1);
+    *size = (uint32_t)e.size;
+    CHECK(share_read(&e, 0, got, (uint32_t)e.size) == (int32_t)e.size);
+    return got;
+}
+
+/* a file of `size` bytes made by the writer, or on exFAT one a PC wrote in one piece, converted and looked at */
+static void one_vhd(int ex, uint32_t per, uint32_t size, int piece)
+{
+    const char *hdf = piece ? "baremetal/configs/drive.hdf" : "drive.hdf", *vhd = piece ? "baremetal/configs/drive.vhd" : "drive.vhd";
+    static h6_job_t job;
+    uint32_t n = 0, m = 0;
+
+    make(ex, per, 1, 0);
+    if (piece) {
+        x_file(configs, "drive.hdf", 0x20, size, 1, x_end(configs));
+        if (piece == 2)         /* what follows it is taken: the new cluster is somewhere else */
+            x_file(configs, "after it", 0x20, 100, 1, x_end(configs));
+    } else {
+        limit = ~0u;
+        CHECK(!h6_create_begin(&job, raw, "drive.hdf", size, err, sizeof err));
+        while (h6_job_step(&job, err, sizeof err) == 1)
+            ;
+    }
+    uint8_t *was = file_bytes(hdf, &n);
+    CHECK(was && n == size);
+    check(&before);
+    expect_clean(&before);
+    written = 0;
+    limit = ~0u;
+    int r = h6_make_vhd(raw, hdf, "drive.vhd", err, sizeof err);
+    if (r)
+        printf("  [%s] %u bytes, piece %d: %s\n", label, size, piece, err);
+    CHECK(!r && !outside);
+    check(&after);
+    expect_clean(&after);
+    CHECK(after.n == before.n && !lookup(&after, hdf));
+    uint8_t *now = file_bytes(vhd, &m);
+    CHECK(now && m == size + 512 && !memcmp(now, was, size) && !memcmp(now + size, "conectix", 8));
+    fsck();
+    CHECK(h6_make_vhd(raw, vhd, "twice.vhd", err, sizeof err) == -1 && strstr(err, "VHD already"));
+    free(was);
+    free(now);
+}
+
+/* the power goes after each sector: the file stays readable as it was, under one name or the other */
+static void vhd_cut(int ex, uint32_t per, int piece)
+{
+    const char *hdf = piece ? "baremetal/configs/drive.hdf" : "drive.hdf", *vhd = piece ? "baremetal/configs/drive.vhd" : "drive.vhd";
+    static h6_job_t job;
+    uint32_t size = per * 512 * 3, n = 0;
+
+    make(ex, per, 0, 0);
+    if (piece) {
+        x_file(configs, "drive.hdf", 0x20, size, 1, x_end(configs));
+    } else {
+        limit = ~0u;
+        CHECK(!h6_create_begin(&job, raw, "drive.hdf", size, err, sizeof err));
+        while (h6_job_step(&job, err, sizeof err) == 1)
+            ;
+    }
+    size_t bytes = (size_t)disk_sectors * 512;
+    uint8_t *start = malloc(bytes), *was = file_bytes(hdf, &n);
+    memcpy(start, disk, bytes);
+    written = 0;
+    limit = ~0u;
+    CHECK(!h6_make_vhd(raw, hdf, "drive.vhd", err, sizeof err));
+    uint32_t total = written;
+    for (uint32_t at = 0; at < total; at++) {
+        memcpy(disk, start, bytes);
+        written = 0;
+        limit = at;
+        h6_make_vhd(raw, hdf, "drive.vhd", err, sizeof err);
+        limit = ~0u;
+        uint32_t m = 0;
+        uint8_t *now = file_bytes(hdf, &m);
+        if (!now)
+            now = file_bytes(vhd, &m);
+        CHECK(now && (m == size || m == size + 512) && !memcmp(now, was, size));
+        free(now);
+    }
+    free(start);
+    free(was);
+}
+
+static void vhds(int ex)
+{
+    static const uint32_t per[] = { 1, 8 };
+    for (int i = 0; i < 2; i++)
+        for (int piece = 0; piece <= (ex ? 2 : 0); piece++) {
+            one_vhd(ex, per[i], per[i] * 512 * 40, piece);      /* the last cluster full */
+            one_vhd(ex, per[i], per[i] * 512 * 40 + 512, piece);
+        }
+    vhd_cut(ex, 8, 0);
+    if (ex)
+        vhd_cut(ex, 8, 1);
+    make(ex, 8, 0, 0);
+    CHECK(save("odd.hdf", 700) == 0);
+    CHECK(h6_make_vhd(raw, "odd.hdf", "odd.vhd", err, sizeof err) == -1 && strstr(err, "whole sectors"));
+    CHECK(save("even.hdf", 1024) == 0 && save("even.vhd", 10) == 0);
+    CHECK(h6_make_vhd(raw, "even.hdf", "even.vhd", err, sizeof err) == -1 && strstr(err, "taken"));
+    CHECK(h6_make_vhd(raw, "none.hdf", "none.vhd", err, sizeof err) == -1 && strstr(err, "no such file"));
+    printf("  VHDs done\n");
+}
+
 int main(int argc, char **argv)
 {
     int rounds = argc > 1 ? atoi(argv[1]) : 3000;
@@ -2074,6 +2186,7 @@ int main(int argc, char **argv)
         dates(ex);
         deletes(ex);
         printf("  deletes done\n");
+        vhds(ex);
         renames(ex);
         jobs(ex);
         streams(ex);

@@ -32,6 +32,10 @@ user name, the password from `api.txt`. Windows' own `ftp.exe` does not work (it
 - A hard drive or disk in use is refused.
 - `SITE REBOOT` restarts the A1200.
 
+`GET /v1/screen` answers what is on the TV now as a 1280 x 720 BMP (the Machine tab's **Screenshot**):
+
+    curl -H "X-Password: your-password" http://a1200.local/v1/screen -o screen.bmp
+
 ## Hard drive checkpoints (VHD only)
 
 With the Amiga off, the settings screen's Hard files tab, the web page or the API can take a checkpoint of a drive,
@@ -62,7 +66,7 @@ yet: nothing connects.
 and `DELETE /v1/floppies/NAME` deletes it. A disk that is in a drive of the running Amiga is left alone.
 
 Drive files are the same below `/v1/hardfiles/`, with `:new?size=MB` (100, 250, 500, 1000 or 2000; `.vhd`, or `.hdf` if
-the name ends so). A new file or a copy takes a while: the A1200's screen shows it, and `GET /v1/hardfiles:job` says how
+the name ends so). `:tovhd` makes a fixed VHD of an `.hdf` in place: what is in it stays. A new file or a copy takes a while: the A1200's screen shows it, and `GET /v1/hardfiles:job` says how
 far it is.
 
 ## The machine's settings

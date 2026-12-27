@@ -124,6 +124,7 @@ int h6_config_format(const h6_config_t *c, char *t, uint32_t r) { (void)c; (void
 int h6_config_format_default(const char *n, char *t, uint32_t r) { (void)n; (void)t; (void)r; return -1; }
 int h6_config_same(const h6_config_t *a, const h6_config_t *b) { return !memcmp(a, b, sizeof *a); }
 int h6_delete_file(write_raw_t r, const char *p, char *e, uint32_t l) { (void)r; (void)p; (void)e; (void)l; return -1; }
+int h6_make_vhd(write_raw_t r, const char *p, const char *n, char *e, uint32_t l) { (void)r; (void)p; (void)n; (void)e; (void)l; return -1; }
 int h6_rename_file(write_raw_t r, const char *p, const char *n, char *e, uint32_t l) { (void)r; (void)p; (void)n; (void)e; (void)l; return -1; }
 int h6_create_begin(h6_job_t *j, write_raw_t r, const char *p, uint32_t s, char *e, uint32_t l) { (void)j; (void)r; (void)p; (void)s; (void)e; (void)l; return -1; }
 int h6_create_vhd_begin(h6_job_t *j, write_raw_t r, const char *p, uint32_t s, char *e, uint32_t l) { (void)j; (void)r; (void)p; (void)s; (void)e; (void)l; return -1; }

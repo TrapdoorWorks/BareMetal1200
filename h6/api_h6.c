@@ -529,12 +529,33 @@ static int m_file_job(void *ctx, int *percent, char *message)
     return h6_file_job(percent, message, API_ERR_MAX);
 }
 
+extern uint16_t *framebuffer;       /* start_h6.c: what the display shows, 32 bits a pixel, little-endian */
+
+static int m_screen_row(void *ctx, uint32_t y, uint8_t *to)
+{
+    (void)ctx;
+    if (!framebuffer || y >= API_SCREEN_H)
+        return -1;
+    const volatile uint32_t *from = (const volatile uint32_t *)framebuffer + y * API_SCREEN_W;
+    for (uint32_t x = 0; x < API_SCREEN_W; x++, to += 3) {
+        uint32_t p = from[x];
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        p = __builtin_bswap32(p);
+#endif
+        to[0] = (uint8_t)p;
+        to[1] = (uint8_t)(p >> 8);
+        to[2] = (uint8_t)(p >> 16);
+    }
+    return 0;
+}
+
 static const api_machine_t machine = {
     .disk_file = m_disk_file,
     .file_job = m_file_job,
     .menu = m_menu,
     .settings_get = m_settings_get,
     .settings_set = m_settings_set,
+    .screen_row = m_screen_row,
     .linux_restart = m_linux,
     .info = m_info,
     .busy = m_busy,

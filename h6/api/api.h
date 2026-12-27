@@ -34,6 +34,8 @@
 #define API_PIECE           32768u      /* of it read in one step */
 #define API_MEM_MAX         65536u      /* of one readmem */
 #define API_MEM_PIECE       4096u
+#define API_SCREEN_W        1280u       /* of the picture on the TV */
+#define API_SCREEN_H        720u
 #define API_LOG_PIECE       4096u
 #define API_NAMES_ROOM      32768u
 #define API_OUT_ROOM        98304u
@@ -169,11 +171,13 @@ typedef struct {
     int (*linux_restart)(void *ctx, char *err);
     /* open or close the menu on the A1200's screen (h6_menu_toggle()) */
     int (*menu)(void *ctx, char *err);
-    /* a floppy's image, or with hard a drive file: what is "new", "copy", "rename" or "delete"; to is the other name of
+    /* a floppy's image, or with hard a drive file: what is "new", "copy", "rename", "delete" or "tovhd"; to is the other name of
      * a copy or rename, else ""; mb the size of a new drive file */
     int (*disk_file)(void *ctx, int hard, const char *what, const char *name, const char *to, uint32_t mb, char *err);
     /* 1 while a drive file is being written, with percent; message (API_ERR_MAX) says how the last one ended */
     int (*file_job)(void *ctx, int *percent, char *message);
+    /* line y of the picture on the TV, API_SCREEN_W pixels as blue, green, red: 0, or -1 with no picture */
+    int (*screen_row)(void *ctx, uint32_t y, uint8_t *to);
 } api_machine_t;
 
 /* baremetal/api.txt */
@@ -203,7 +207,8 @@ typedef struct {
     uint32_t head_length, head_sent;
     const uint8_t *data;                /* the piece of the body being sent */
     uint32_t data_length, data_sent;
-    uint32_t mem_next, mem_left;        /* what readmem has still to fetch */
+    uint32_t mem_next, mem_left;        /* what readmem, or with screen the screenshot, has still to fetch */
+    uint8_t screen;                     /* mem_next is then a line of the picture */
 
     int drive;                          /* a mount under way */
     uint32_t size, offset;

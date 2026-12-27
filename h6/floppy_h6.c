@@ -236,6 +236,7 @@ static void ticks(uint64_t *now, uint64_t *hz)
 
 static void say_note(const char *t);
 static int stick_rw(uint32_t lba, uint32_t n, void *data, int write);
+static void hf_convert(void);
 static void button(volatile uint32_t *tv, int x, int y, int w, const char *label, int strong, int what, int which);
 
 static int rows_of(int tab)
@@ -1425,7 +1426,7 @@ static void press_configs(uint8_t k)
 #define HF_NAME     104                 /* what the stick writer takes */
 #define HF_FOLDER   "baremetal/harddrives/"      /* the longer of the two */
 /* from HF_CHECKPOINT on: a hard file's checkpoint (checkpoint_h6.c), only with the Amiga off */
-enum { HF_NEW, HF_COPY, HF_RENAME, HF_DELETE, HF_CHECKPOINT, HF_REVERT, HF_MERGE, HF_ACTIONS };
+enum { HF_NEW, HF_COPY, HF_RENAME, HF_DELETE, HF_CHECKPOINT, HF_REVERT, HF_MERGE, HF_CONVERT, HF_ACTIONS };
 enum { NAME_HF_NEW = 4, NAME_HF_COPY, NAME_HF_RENAME };
 static const uint32_t hf_sizes[] = { 100, 250, 500, 1000, 2000 };          /* MB */
 static const char *const hf_size_names[] = { "100 MB", "250 MB", "500 MB", "1 GB", "2 GB" };
@@ -1634,6 +1635,8 @@ static int hf_can(int what)
     if (!hf_count)
         return 0;
     const struct hardfile *h = &hf[hf_chosen];
+    if (what == HF_CONVERT)          /* an .hdf to a .vhd */
+        return !hf_adf && !h->live && !h->keep && name_ends(h->name, ".hdf");
     if (what < HF_CHECKPOINT)
         return !h->live && !h->keep;
     if (hf_adf || !h6_machine_stopped() || !name_ends(h->name, ".vhd"))
@@ -2036,6 +2039,7 @@ static void type_name(const char *name, int n)
 int h6_disk_file(int hard, const char *what, const char *name, const char *to, uint32_t mb, char *err, uint32_t room)
 {
     int copy = same_text(what, "copy"), rename = same_text(what, "rename"), new = same_text(what, "new");
+    int convert = hard && same_text(what, "tovhd");
 
     if (!usb_h6_disk_sectors())
         return settings_no(err, room, "there is no stick", -2);
@@ -2086,7 +2090,9 @@ int h6_disk_file(int hard, const char *what, const char *name, const char *to, u
 
     int going = 0;
     if (!r) {
-        if (same_text(what, "delete")) {
+        if (convert) {
+            hf_convert();
+        } else if (same_text(what, "delete")) {
             hf_delete();
         } else {
             type_name(typing, n);
@@ -2103,7 +2109,7 @@ int h6_disk_file(int hard, const char *what, const char *name, const char *to, u
             going = job_on;
         }
         if (!going && !same_text(note_line, "Done.") && !same_text(note_line, "Renamed.") &&
-            !same_text(note_line, "Deleted."))
+            !same_text(note_line, "Deleted.") && !same_text(note_line, "Converted."))
             r = settings_no(err, room, note_line[0] ? note_line : "it could not be done", -2);
     }
 
@@ -2144,7 +2150,41 @@ int h6_file_job(int *percent, char *message, uint32_t room)
     return busy;
 }
 
-/* what the page asked for, and a piece of a copy or a new file each time round */
+/* the chosen .hdf gets a VHD's footer and name; the configurations that name it follow */
+static void hf_convert(void)
+{
+    static char path[sizeof HF_FOLDER + HF_NAME + 8], was[HF_NAME + 8], full[HF_NAME + 8];
+
+    note_line[0] = 0;
+    if (!hf_count || !usb_h6_disk_sectors() || share_open(raw_read))
+        return;
+    if (!hf_can(HF_CONVERT)) {
+        say_note("only an .hdf that is not in use can be converted");
+        return;
+    }
+    int n = 0;
+    for (; hf[hf_chosen].name[n] && n < HF_NAME; n++)
+        was[n] = full[n] = hf[hf_chosen].name[n];
+    was[n] = full[n] = 0;
+    full[n - 3] = 'v', full[n - 2] = 'h', full[n - 1] = 'd';
+    if (name_has_checkpoint(full)) {
+        say_note("there is a checkpoint file for that name");
+        return;
+    }
+    if (share_open(raw_read))
+        return;
+    hf_path(path, sizeof path, was);
+    if (h6_make_vhd(stick_rw, path, hf_leaf(full), note_line, sizeof note_line))
+        return;
+    if (usb_h6_disk_flush()) {
+        say_note("the stick did not take the flush");
+        return;
+    }
+    hf_follow(was, full);
+    say_note("Converted.");
+    hf_scan();
+}
+
 static void hf_work(void)
 {
     if (want_lists && drop < 0) {
@@ -2169,6 +2209,8 @@ static void hf_work(void)
         want_hf_delete = hf_asking = 0;
         if (what == HF_DELETE) {
             hf_delete();
+        } else if (what == HF_CONVERT) {
+            hf_convert();
         } else if (what > HF_DELETE && hf_count && hf_can(what)) {
             static char path[sizeof "harddrives/" + HF_NAME];
             path[0] = 0;
@@ -3478,7 +3520,7 @@ static void cp_look(const h6_config_t *c)
 static void draw_hardfiles(volatile uint32_t *tv)
 {
     static const char *const actions[HF_ACTIONS] = { "New...", "Copy...", "Rename...", "Delete...", "Checkpoint...",
-                                                     "Revert...", "Merge..." };
+                                                     "Revert...", "Merge...", "To VHD..." };
     int top_y = BOX_Y + TITLE_H + 50;
     int foot = BOX_Y + BOX_H - 34;
     int left = BOX_X + 24, left_w = BOX_W - SIDE_W - 60;
@@ -3570,17 +3612,19 @@ static void draw_hardfiles(volatile uint32_t *tv)
     } else if (hf_asking > HF_DELETE) {
         text(tv, x + 20, at + 24, 520, hf_asking == HF_CHECKPOINT ? "Take a checkpoint of this hard file?"
              : hf_asking == HF_REVERT ? "Throw away everything written since the checkpoint?"
-             : "Write the changes into the hard file for good?", 1, INK, PANEL);
+             : hf_asking == HF_MERGE ? "Write the changes into the hard file for good?"
+             : "Make a VHD of this hard file?", 1, INK, PANEL);
         text(tv, x + 20, at + 58, 520, hf[hf_chosen].name, 0, INK, PANEL);
         if (hf_asking == HF_CHECKPOINT) {
             text(tv, x + 20, at + 92, 520, "Room for changes (Left and Right):", 0, FAINT, PANEL);
             for (int i = 0; i < CP_SIZES; i++)
                 button(tv, x + 20 + i * 104, at + 120, 96, cp_size_names[i], cp_size == i, CP_SIZE, i);
         } else {
-            text(tv, x + 20, at + 92, 520, "This cannot be undone.", 0, FAINT, PANEL);
+            text(tv, x + 20, at + 92, 520, hf_asking == HF_CONVERT ? "What is in it stays. It gets a footer and a .vhd name."
+                                                  : "This cannot be undone.", 0, FAINT, PANEL);
         }
         button(tv, x + 290, at + 170, 120, hf_asking == HF_CHECKPOINT ? "Take" : hf_asking == HF_REVERT ? "Revert"
-               : "Merge", 1, YES, 0);
+               : hf_asking == HF_MERGE ? "Merge" : "Convert", 1, YES, 0);
         button(tv, x + 420, at + 170, 120, "Cancel", 0, NO, 0);
     } else if (hf_asking) {
         text(tv, x + 20, at + 24, 520, hf_adf ? "Delete this disk image and all that is on it?" : "Delete this hard file and all that is in it?", 1, INK, PANEL);

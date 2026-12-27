@@ -36,6 +36,14 @@ int h6_delete_file(write_raw_t raw, const char *path, char *err, uint32_t errlen
 int h6_rename_file(write_raw_t raw, const char *path, const char *new_name, char *err, uint32_t errlen);
 
 /*
+ * Make a fixed VHD of the file at path, which holds the drive's sectors and nothing else (an .hdf): the 512 byte footer
+ * goes on its end and it gets new_name. Nothing of what it holds is moved or changed. Refused if it is not whole sectors,
+ * has a footer already, is read-only, or the name is taken. A power cut leaves the file as it was, or with its footer
+ * and the old name, with at worst lost clusters
+ */
+int h6_make_vhd(write_raw_t raw, const char *path, const char *new_name, char *err, uint32_t errlen);
+
+/*
  * A large file, made a step at a time so that the caller can show progress and stop. One at a time: from a successful
  * begin until h6_job_step returns 0 or -1, or h6_job_cancel, the other writing calls here refuse. The job is the
  * caller's (static, say) and needs no setting up. The name appears only when the file is complete; a power cut before
