@@ -47,6 +47,8 @@ uint32_t fb_height;
 
 #define CCU_DE_BGR      0x0300160cUL    /* display engine bus gate (bit 0) and reset (bit 16) */
 #define DE_FB_ADDR      0x01101810UL    /* mixer 0, first UI channel: the address it is showing */
+#define DE_DBUFF        0x01100008UL    /* mixer 0: what was written to its registers counts from the next refresh */
+#define SCREEN_ROOM     0x00400000UL    /* a 1280x720 picture, rounded up */
 #define PL_CFG          0x07022000UL
 #define PL_DATA         0x07022010UL    /* lights: PL6 hard drive, PL7 floppy */
 #define PL_BUTTON       (1u << 3)       /* the power button, pulling its bit low */
@@ -69,7 +71,7 @@ static void map_device(uintptr_t addr)
     mmu_map(addr & ~0xfffUL, addr & ~0xfffUL, 0x1000, MMU_ACCESS | MMU_NS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
 }
 
-static uintptr_t screen_addr;
+static uintptr_t screen_addr, spare_addr;   /* spare_addr: two more pictures, to draw while one is shown */
 static uintptr_t chip_phys;
 static uintptr_t rom_phys;
 static uintptr_t fast_phys;
@@ -116,7 +118,10 @@ uintptr_t h6_memory_size(uintptr_t base, uintptr_t size)
 
     /* and below that, the graphics card's memory */
     vram_phys = drive_phys - H6_VRAM_SIZE;
-    return vram_phys - base;
+
+    /* and below that, the two spare pictures */
+    spare_addr = vram_phys - 2 * SCREEN_ROOM;
+    return spare_addr - base;
 }
 
 /*
@@ -244,6 +249,24 @@ int h6_board_write(uint64_t value, int size, uint64_t far)
     return 1;
 }
 
+/* chip_h6.c draws into one of three pictures and shows it when it is whole: 0 the boot loader's, 1 and 2 the spares */
+volatile uint32_t *h6_screen_buffer(int i)
+{
+    if (!screen_addr)
+        return 0;
+    return (volatile uint32_t *)(i ? spare_addr + (uintptr_t)(i - 1) * SCREEN_ROOM : screen_addr);
+}
+
+/* from the next refresh. framebuffer follows, for the API's screenshot */
+void h6_screen_show(volatile uint32_t *picture)
+{
+    if (framebuffer == (uint16_t *)picture)
+        return;
+    framebuffer = (uint16_t *)picture;
+    wr32le(DE_FB_ADDR, (uint32_t)(uintptr_t)picture);
+    wr32le(DE_DBUFF, 1);
+}
+
 static void find_screen(void)
 {
     if (!screen_addr)
@@ -251,6 +274,8 @@ static void find_screen(void)
 
     uintptr_t size = (SCREEN_W * SCREEN_H * 4 + 0xfff) & ~0xfffUL;
     mmu_map(screen_addr, screen_addr, size, MMU_ACCESS | MMU_NS | MMU_ALLOW_EL0 | MMU_ATTR_UNCACHED, 0);
+    mmu_map(spare_addr, spare_addr, 2 * SCREEN_ROOM, MMU_ACCESS | MMU_NS | MMU_ALLOW_EL0 | MMU_ATTR_UNCACHED, 0);
+    map_device(DE_DBUFF);
 
     framebuffer = (uint16_t *)screen_addr;
     pitch = SCREEN_W * 4;

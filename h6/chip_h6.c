@@ -58,6 +58,7 @@ static int ntsc;
 
 static aga_t *aga;
 static volatile uint32_t *tv;
+static int front;       /* which of h6_screen_buffer()'s the TV shows: 0 is tv, where all but the chips' picture goes */
 static uint64_t last;       /* counter value up to which the beam has run */
 static int frame_ready, shown;
 static volatile int wipe;           /* a restart: black until the Amiga shows something again */
@@ -265,15 +266,29 @@ static void view(int *x, int *y, int *w, int *h)
     *h = now[3];
 }
 
+static void show_tv(void)
+{
+    if (tv) {
+        h6_screen_show(tv);
+        front = 0;
+    }
+}
+
+/*
+ * The chips' picture is drawn into the one of three that was shown longest ago, and the TV goes over to it between two
+ * refreshes: drawn over the picture on the screen it would tear. A bit of shown says that picture has its black sides
+ */
 static void present(void)
 {
     const uint32_t *src = aga_framebuffer(aga);
 
-    if (!shown) {
-        /* the first picture: wipe Emu68's messages */
+    int next = (front + 1) % 3;
+    volatile uint32_t *out = h6_screen_buffer(next);
+    if (!(shown & 1 << next)) {
+        /* the first picture: wipe Emu68's messages, or whatever this memory held */
         for (uint32_t i = 0; i < TV_W * TV_H; i++)
-            tv[i] = 0;
-        shown = 1;
+            out[i] = 0;
+        shown |= 1 << next;
     }
     /* one line at a time is scaled in ordinary memory, then written out as often as it is tall */
     static union {
@@ -294,10 +309,12 @@ static void present(void)
                 line.one[x] = le(pixels[x * vw / PIC_W]);
             made = from;
         }
-        volatile uint64_t *row = (volatile uint64_t *)(tv + y * TV_W + LEFT);
+        volatile uint64_t *row = (volatile uint64_t *)(out + y * TV_W + LEFT);
         for (uint32_t x = 0; x < PIC_W / 2; x++)
             row[x] = line.two[x];
     }
+    h6_screen_show(out);
+    front = next;
 }
 
 static void catch_up(void)
@@ -335,8 +352,11 @@ static void show_frame(void)
         wipe = 0;
         for (uint32_t i = 0; i < TV_W * TV_H; i++)
             tv[i] = 0;
+        show_tv();
+        shown = 0;
     }
     if (tv && h6_rtg_active()) {
+        show_tv();
         uint64_t start = counter(), hz = counter_hz();
         static uint64_t due;
         static uint32_t done;
@@ -467,6 +487,7 @@ static void machine(void)
     interrupts();
     unlock();
     if (menu) {
+        show_tv();
         shown = 0;                      /* wipe the list off when it closes */
         frame_ready = 0;
     } else {
@@ -542,8 +563,12 @@ static void leave(void)
 {
     interrupts();
     unlock();
-    if (!threaded && !h6_menu_poll(tv))
-        show_frame();
+    if (!threaded) {
+        if (h6_menu_poll(tv))
+            show_tv();
+        else
+            show_frame();
+    }
 }
 
 /* the CIAs answer all over their 64 KB */
