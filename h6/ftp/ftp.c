@@ -533,16 +533,9 @@ static void on_path(ftp_t *f, const char *command, const char *arg)
     }
 }
 
-/* the same time however much of it is right */
-static int password_right(const ftp_t *f, const char *given)
+static int password_right(ftp_t *f, const char *given)
 {
-    uint32_t n = length_of(given), want = length_of(f->password), differ = n ^ want;
-
-    for (uint32_t i = 0; i <= FTP_PASSWORD_MOST; i++) {
-        uint8_t a = i < n ? (uint8_t)given[i] : 0, b = i < want ? (uint8_t)f->password[i] : 0;
-        differ |= (uint32_t)(a ^ b);
-    }
-    return !differ;
+    return h6_password_right(&f->password, given);
 }
 
 static void command(ftp_t *f, char *line)
@@ -899,22 +892,30 @@ static void step(ftp_t *f)
 
 /* ---- */
 
-void ftp_start(ftp_t *f, const ftp_net_t *net, const ftp_fs_t *fs, const char *password, uint16_t port,
+void ftp_start(ftp_t *f, const ftp_net_t *net, const ftp_fs_t *fs, const h6_password_t *password, uint16_t port,
                uint16_t data_port)
 {
-    uint32_t n = 0;
-
     for (uint32_t i = 0; i < sizeof *f; i++)
         ((uint8_t *)f)[i] = 0;
     f->net = net;
     f->fs = fs;
     f->port = port;
     f->data_port = data_port;
-    while (password[n] && n < FTP_PASSWORD_MOST) {
-        f->password[n] = password[n];
-        n++;
-    }
+    f->password = *password;
     f->listener = f->data_listener = f->control = f->data = -1;
+}
+
+void ftp_stop(ftp_t *f)
+{
+    if (!f->net)
+        return;
+    drop(f);
+    if (f->listener >= 0)
+        f->net->close(f->listener, 0);
+    if (f->data_listener >= 0)
+        f->net->close(f->data_listener, 0);
+    f->listener = f->data_listener = f->data = -1;
+    f->net = 0;
 }
 
 int ftp_uploading(const ftp_t *f)
@@ -925,7 +926,7 @@ int ftp_uploading(const ftp_t *f)
 void ftp_poll(ftp_t *f, uint32_t now_ms)
 {
     f->now = now_ms;
-    if (!f->net || !f->password[0])
+    if (!f->net || !f->password.rounds)
         return;
     if (f->listener < 0 || f->data_listener < 0) {
         if (f->retry && now_ms - f->retry < 1000)

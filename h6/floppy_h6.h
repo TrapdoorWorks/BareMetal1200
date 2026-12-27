@@ -22,6 +22,10 @@ void h6_menu_secret(const uint8_t chip_id[16], uint64_t seed);
 const char *h6_menu_hostname(void);
 /* and, defined there if at all, what is called when the name changes while the machine is up */
 void h6_network_renamed(void);
+/* the API or FTP was switched, or their password changed: api.txt is saved (the start gives its own) */
+void h6_access_changed(void);
+/* at power on: a password in the clear in api.txt is replaced by its hash */
+void h6_menu_access_convert(void);
 
 /* a configuration's disk into DF0 or DF1, or with file 0 none */
 void h6_floppy_drives(int count);      /* 1 to 4; the ones above are emptied */

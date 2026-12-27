@@ -242,26 +242,14 @@ int http_locked(http_gate_t *g, uint32_t now_ms)
     return g->locked;
 }
 
-int http_password(http_gate_t *g, const char *given, const char *wanted, uint32_t now_ms)
+int http_password(http_gate_t *g, const char *given, h6_password_t *wanted, uint32_t now_ms)
 {
-    uint32_t differ = 0, g_end = 0, w_end = 0;
-
     if (http_locked(g, now_ms))
         return -1;
     if (!given)
         return 0;                       /* no guess: it does not count */
 
-    /* every place is looked at, whatever came before; past its end a string counts as zeros */
-    for (uint32_t i = 0; i <= HTTP_PASSWORD_MAX; i++) {
-        uint8_t a = g_end ? 0 : (uint8_t)given[i];
-        uint8_t b = w_end ? 0 : (uint8_t)wanted[i];
-        g_end |= !a;
-        w_end |= !b;
-        differ |= (uint32_t)(a ^ b);
-    }
-    differ |= !g_end | !w_end;          /* longer than any password */
-
-    if (!differ) {
+    if (h6_password_right(wanted, given)) {
         g->wrong = 0;
         return 1;
     }

@@ -23,6 +23,7 @@
 #include "ecm_h6.h"
 #include "net.h"
 #include "net_host.h"
+#include "access_h6.h"
 #include "secret_h6.h"
 
 #define TV_W 1280
@@ -147,7 +148,8 @@ void h6_audio_step(void) {}
 void h6_audio_disk(void) {}
 void h6_machine_stop(void) {}
 void h6_machine_start(void) {}
-static int to_linux;
+static int to_linux, access_changes;
+void h6_access_changed(void) { access_changes++; }
 void h6_linux_request(void) { to_linux++; }
 int h6_machine_stopped(void) { return off; }
 
@@ -316,6 +318,50 @@ int main(int argc, char **argv)
     CHECK(!to_linux);
     key(RETURN, 0);
     CHECK(to_linux == 1);
+
+    /* remote access: a switch with no password asks for one; the file holds a hash and not the password */
+    machine_page();
+    for (int i = 0; i < 5; i++)
+        key(DOWN, 0);                           /* Web/API */
+    key(RETURN, 0);
+    type_text("short");
+    key(RETURN, 0);
+    CHECK(!find("baremetal/api.txt", 0));
+    key(DEL, 0);
+    type_text("open sesame 1");
+    picture("password-typing");
+    key(RETURN, 0);
+    {
+        struct file *a = find("baremetal/api.txt", 0);
+        static char text[H6_ACCESS_FILE + 1];
+        h6_access_t got;
+        CHECK(a && a->size < H6_ACCESS_FILE && access_changes == 1);
+        memcpy(text, a->data, a->size);
+        text[a->size] = 0;
+        CHECK(strstr(text, "password-hash=sha256$") && !strstr(text, "open sesame"));
+        h6_access_parse(&got, a->data, a->size, 0);
+        CHECK(got.api && !got.ftp && h6_password_right(&got.password, "open sesame 1"));
+        CHECK(!h6_password_right(&got.password, "open sesame 2"));
+        key(RETURN, 0);                         /* Web/API off */
+        h6_access_parse(&got, a->data, a->size, 0);
+        CHECK(!got.api && h6_password_right(&got.password, "open sesame 1") && access_changes == 2);
+        key(DOWN, 0), key(RETURN, 0);           /* FTP on */
+        h6_access_parse(&got, a->data, a->size, 0);
+        CHECK(!got.api && got.ftp && access_changes == 3);
+        picture("access");
+
+        /* a password written in the file from a PC is hashed at the next start */
+        static const char clear[] = "ftp=on\r\npassword=typed on a pc\r\n";
+        memcpy(a->data, clear, sizeof clear - 1);
+        a->size = sizeof clear - 1;
+        h6_menu_access_convert();
+        a = find("baremetal/api.txt", 0);
+        memcpy(text, a->data, a->size);
+        text[a->size] = 0;
+        CHECK(!strstr(text, "typed on a pc") && strstr(text, "password-hash="));
+        h6_access_parse(&got, a->data, a->size, 0);
+        CHECK(got.api && got.ftp && !got.plain && h6_password_right(&got.password, "typed on a pc"));
+    }
 
     /* the name: Down to it, Return, the field emptied, typed */
     machine_page();

@@ -17,6 +17,7 @@
 
 #include "ftp_h6.h"
 #include "ftp/ftp.h"
+#include "access_h6.h"
 #include "chip_h6.h"
 #include "dosdir_h6.h"
 #include "log_h6.h"
@@ -863,56 +864,20 @@ static const ftp_net_t sockets = {
 
 /* ---- api.txt ---- */
 
-/* the value of the line "name=value", spaces around it dropped, into out: its length, or -1 with no such line */
-static int setting(const char *t, uint32_t length, const char *name, char *out, uint32_t room)
-{
-    uint32_t at = 0;
-
-    if (length >= 3 && (uint8_t)t[0] == 0xef && (uint8_t)t[1] == 0xbb && (uint8_t)t[2] == 0xbf)
-        at = 3;                                         /* a byte order mark */
-    while (at < length) {
-        uint32_t end = at, k = 0;
-        while (end < length && t[end] != '\n' && t[end] != '\r' && t[end])
-            end++;
-        uint32_t stop = end;
-        while (at < stop && (t[at] == ' ' || t[at] == '\t'))
-            at++;
-        while (stop > at && (t[stop - 1] == ' ' || t[stop - 1] == '\t'))
-            stop--;
-        while (name[k] && at + k < stop && t[at + k] == name[k])
-            k++;
-        uint32_t eq = at + k;
-        while (eq < stop && (t[eq] == ' ' || t[eq] == '\t'))
-            eq++;
-        if (!name[k] && eq < stop && t[eq] == '=') {    /* spaces around "=" as api.c allows them */
-            uint32_t from = eq + 1;
-            while (from < stop && (t[from] == ' ' || t[from] == '\t'))
-                from++;
-            uint32_t n = stop - from;
-            if (n + 1 > room)
-                return -1;
-            copy(out, t + from, n);
-            out[n] = 0;
-            return (int)n;
-        }
-        at = end + 1;
-    }
-    return -1;
-}
-
+/* off, then on again if the text says so: also after the settings were changed on the screen */
 int h6_ftp_start(write_raw_t raw, const char *t, uint32_t length)
 {
-    char value[8], password[FTP_PASSWORD_MOST + 1];
+    static h6_access_t access;
 
     if (on)
-        return 1;                       /* once: the sockets are open */
-    if (setting(t, length, "ftp", value, sizeof value) != 2 || !same(value, "on") ||
-        setting(t, length, "password", password, sizeof password) < 8)
+        ftp_stop(&ftp);
+    on = 0;
+    h6_access_parse(&access, t, length, 0);
+    if (!access.ftp || !access.password.rounds)
         return 0;
     stick = raw;
     store = h6_store(raw, usb_h6_disk_flush, 0);
-    ftp_start(&ftp, &sockets, &files, password, PORT, DATA_PORT);
-    clear(password, sizeof password);
+    ftp_start(&ftp, &sockets, &files, &access.password, PORT, DATA_PORT);
     on = 1;
     return 1;
 }

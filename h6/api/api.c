@@ -233,74 +233,14 @@ static void result(api_t *a, int r, const char *err)
 
 int api_settings_parse(api_settings_t *s, const void *text, uint32_t size)
 {
-    const char *p = text;
-    uint32_t at = 0;
-    int usable = 0;
+    h6_access_t a;
 
-    s->password[0] = 0;
-    s->port = API_PORT;
-    s->developer = s->memory_write = 0;
-    if (size >= 3 && (uint8_t)p[0] == 0xef && (uint8_t)p[1] == 0xbb && (uint8_t)p[2] == 0xbf)
-        at = 3;                         /* Notepad's mark */
-
-    while (at < size) {
-        uint32_t from = at, end, eq;
-        while (at < size && p[at] != '\n')
-            at++;
-        end = at;
-        if (at < size)
-            at++;
-        while (from < end && (p[from] == ' ' || p[from] == '\t'))
-            from++;
-        while (end > from && (p[end - 1] == ' ' || p[end - 1] == '\t' || p[end - 1] == '\r'))
-            end--;
-        for (eq = from; eq < end && p[eq] != '='; eq++)
-            ;
-        if (eq == end || p[from] == '#')
-            continue;
-
-        uint32_t key_end = eq, value = eq + 1;
-        while (key_end > from && (p[key_end - 1] == ' ' || p[key_end - 1] == '\t'))
-            key_end--;
-        while (value < end && (p[value] == ' ' || p[value] == '\t'))
-            value++;
-        char key[16], v[HTTP_PASSWORD_MAX + 1];
-        uint32_t kn = key_end - from, vn = end - value, plain = 1;
-        if (kn >= sizeof key)
-            continue;
-        for (uint32_t i = 0; i < kn; i++)
-            key[i] = p[from + i];
-        key[kn] = 0;
-        for (uint32_t i = 0; i < vn; i++)
-            if ((uint8_t)p[value + i] < 32 || p[value + i] == 127)
-                plain = 0;
-        if (vn > HTTP_PASSWORD_MAX || !plain)
-            vn = 0;
-        for (uint32_t i = 0; i < vn; i++)
-            v[i] = p[value + i];
-        v[vn] = 0;
-
-        if (equal(key, "password")) {
-            usable = vn >= API_PASSWORD_LEAST;
-            for (uint32_t i = 0; i <= vn; i++)
-                s->password[i] = v[i];
-        } else if (equal(key, "port")) {
-            uint32_t n = 0, i = 0;
-            for (; i < vn && v[i] >= '0' && v[i] <= '9' && n <= 65535; i++)
-                n = n * 10 + (uint32_t)(v[i] - '0');
-            if (vn && i == vn && n >= 1 && n <= 65535)
-                s->port = (uint16_t)n;
-        } else if (equal(key, "developer")) {
-            s->developer = equal(v, "on");
-        } else if (equal(key, "memory-write")) {
-            s->memory_write = equal(v, "on");
-        }
-    }
-    if (s->developer)
-        s->memory_write = 1;
-    if (!usable)
-        s->password[0] = 0;
-    return usable;
+    h6_access_parse(&a, text, size, 0);
+    s->password = a.password;
+    s->port = a.port;
+    s->developer = a.developer;
+    s->memory_write = a.developer || a.memory_write;
+    return a.api && a.password.rounds;
 }
 
 /* ---- names ---- */
@@ -891,8 +831,8 @@ static void dispatch(api_t *a, uint32_t now_ms)
         answer(a, 200, "text/html; charset=utf-8", PAGE_EXTRA, api_page, sizeof api_page, sizeof api_page);
         return;
     }
-    known = http_password(&a->gate, a->http.password, a->settings.password, now_ms);
-    if (known != 1 || !a->settings.password[0]) {
+    known = http_password(&a->gate, a->http.password, &a->settings.password, now_ms);
+    if (known != 1) {
         reply(a, 403, "wrong or missing password");
         return;
     }
@@ -944,8 +884,7 @@ void api_init(api_t *a, const api_machine_t *machine, void *ctx, const api_setti
 {
     a->machine = machine;
     a->ctx = ctx;
-    for (uint32_t i = 0; i < sizeof a->settings.password; i++)
-        a->settings.password[i] = settings->password[i];
+    a->settings.password = settings->password;
     a->settings.port = settings->port;
     a->settings.developer = settings->developer;
     a->settings.memory_write = settings->memory_write;

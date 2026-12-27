@@ -7,16 +7,15 @@ With a USB Ethernet adapter (CDC-ECM, such as an RTL8153) the A1200 gets an addr
 
 ## Turning it on
 
-Make `baremetal/api.txt` on the stick:
+On the settings screen's Machine tab: **Set password** (8 to 63 characters), then switch **Web/API** and **FTP** on or
+off. The change takes effect at once. The first password switches the web page and API on.
 
-    password=at-least-8-characters
-    ftp=on
-    developer=on
+The stick's `baremetal/api.txt` holds a salted hash of the password, not the password. A line `password=...` written
+there on a PC is replaced by its hash at the next start. `developer=on`, added by hand, adds the log, timing and memory
+calls.
 
-Without this file nothing listens. `ftp=on` adds the FTP server; `developer=on` adds the log, timing and memory calls.
-
-Everything is plain HTTP and FTP: the password can be read by anyone on your network. Use it at home only, and never
-forward these ports.
+The password itself still crosses your network unencrypted (plain HTTP and FTP): use it at home only, never forward
+these ports, and do not reuse a password.
 
 ## Web page and API
 

@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+#include "../access_h6.h"
+
 #define HTTP_HEAD_MAX       2048        /* request line and headers, with the empty line */
 #define HTTP_BODY_MAX       4096
 #define HTTP_PASSWORD_MAX   64          /* bytes of a password */
@@ -49,7 +51,7 @@ typedef struct {
 /* 1 while everything is to be refused */
 int http_locked(http_gate_t *gate, uint32_t now_ms);
 /* 1 right, 0 wrong or missing (given 0), -1 locked. The time taken does not depend on where the two differ */
-int http_password(http_gate_t *gate, const char *given, const char *wanted, uint32_t now_ms);
+int http_password(http_gate_t *gate, const char *given, h6_password_t *wanted, uint32_t now_ms);
 
 /*
  * The head of an answer, into out: its length, or 0 if it does not fit. extra: more header lines, each ending in CR LF,

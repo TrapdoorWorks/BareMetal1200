@@ -12,7 +12,7 @@ mkdir -p "$out"
 PATH=$PATH:/usr/sbin:/sbin
 
 "${CC:-gcc}" -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$h6" -I"$h6/net" \
-    "$here/server.c" "$h6/ftp/ftp.c" "$h6/ftp_h6.c" "$h6/write_h6.c" "$h6/share_h6.c" "$h6/store_h6.c" \
+    "$here/server.c" "$h6/ftp/ftp.c" "$h6/access_h6.c" "$h6/secret_h6.c" "$h6/ftp_h6.c" "$h6/write_h6.c" "$h6/share_h6.c" "$h6/store_h6.c" \
     "$h6/log_h6.c" "$h6/perf_h6.c" -o "$out/ftpserver"
 python3 "$here/test.py" "$out"
 

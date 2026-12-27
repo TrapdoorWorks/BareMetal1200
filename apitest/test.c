@@ -525,9 +525,9 @@ static void test_settings(void)
 #define PARSE(x) (t = x, api_settings_parse(&s, t, (uint32_t)strlen(t)))
     CHECK(PARSE("password=12345678\n") == 1 && s.port == 80 && !s.developer && !s.memory_write);
     CHECK(PARSE("\xef\xbb\xbf# c\r\n password = at least eight \r\nport=8080\r\nmemory-write=on") == 1);
-    CHECK(!strcmp(s.password, "at least eight") && s.port == 8080 && s.memory_write && !s.developer);
+    CHECK(h6_password_right(&s.password, "at least eight") && s.port == 8080 && s.memory_write && !s.developer);
     CHECK(PARSE("developer=on\npassword=abcdefgh") == 1 && s.developer && s.memory_write);
-    CHECK(PARSE("password=1234567\n") == 0 && !s.password[0]);
+    CHECK(PARSE("password=1234567\n") == 0 && !s.password.rounds);
     CHECK(PARSE("") == 0);
     CHECK(PARSE("#password=abcdefghij") == 0);
     CHECK(PARSE("password=abcdefgh\nport=0\n") == 1 && s.port == 80);
@@ -535,6 +535,15 @@ static void test_settings(void)
     CHECK(PARSE("password=abcdefgh\nport=99999999999999\n") == 1 && s.port == 80);
     CHECK(PARSE("password=0123456789012345678901234567890123456789012345678901234567890123") == 1);
     CHECK(PARSE("password=01234567890123456789012345678901234567890123456789012345678901234") == 0);
+}
+
+static int try_password(http_gate_t *g, const char *given, const char *wanted, uint32_t now_ms)
+{
+    static h6_password_t p;
+
+    if (h6_password_set(&p, wanted, 0))
+        p.rounds = 0;
+    return http_password(g, given, &p, now_ms);
 }
 
 static void test_http(void)
@@ -586,24 +595,24 @@ static void test_http(void)
     }
 
     http_gate_t g = { 0, 0, 0 };
-    CHECK(http_password(&g, "abcdefgh", "abcdefgh", 0) == 1);
-    CHECK(http_password(&g, "abcdefg", "abcdefgh", 0) == 0);
-    CHECK(http_password(&g, "abcdefghi", "abcdefgh", 0) == 0);
-    CHECK(http_password(&g, "", "abcdefgh", 0) == 0);
+    CHECK(try_password(&g, "abcdefgh", "abcdefgh", 0) == 1);
+    CHECK(try_password(&g, "abcdefg", "abcdefgh", 0) == 0);
+    CHECK(try_password(&g, "abcdefghi", "abcdefgh", 0) == 0);
+    CHECK(try_password(&g, "", "abcdefgh", 0) == 0);
     for (int i = 0; i < 20; i++)
-        CHECK(http_password(&g, 0, "abcdefgh", 0) == 0);        /* none is no guess */
+        CHECK(try_password(&g, 0, "abcdefgh", 0) == 0);        /* none is no guess */
     static char longer[200];
     memset(longer, 'a', 199);
     char full[HTTP_PASSWORD_MAX + 1];
     memset(full, 'a', HTTP_PASSWORD_MAX);
     full[HTTP_PASSWORD_MAX] = 0;
-    CHECK(http_password(&g, longer, full, 0) == 0);
-    CHECK(http_password(&g, full, full, 0) == 1);              /* and the count starts again */
+    CHECK(try_password(&g, longer, full, 0) == 0);
+    CHECK(try_password(&g, full, full, 0) == 1);              /* and the count starts again */
     for (int i = 0; i < 5; i++)
-        CHECK(http_password(&g, "no", "abcdefgh", 0xffffff00u) == 0);
-    CHECK(http_password(&g, "abcdefgh", "abcdefgh", 0xffffff01u) == -1);
-    CHECK(http_password(&g, "abcdefgh", "abcdefgh", 59000) == -1);      /* the clock has wrapped */
-    CHECK(http_password(&g, "abcdefgh", "abcdefgh", 0xffffff00u + HTTP_LOCK_MS) == 1);
+        CHECK(try_password(&g, "no", "abcdefgh", 0xffffff00u) == 0);
+    CHECK(try_password(&g, "abcdefgh", "abcdefgh", 0xffffff01u) == -1);
+    CHECK(try_password(&g, "abcdefgh", "abcdefgh", 59000) == -1);      /* the clock has wrapped */
+    CHECK(try_password(&g, "abcdefgh", "abcdefgh", 0xffffff00u + HTTP_LOCK_MS) == 1);
 
     char small[10];
     CHECK(http_head(small, sizeof small, 200, "a", 1, 0) == 0);

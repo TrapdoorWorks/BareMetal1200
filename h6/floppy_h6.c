@@ -33,6 +33,7 @@
 #include "config_write_h6.h"
 #include "usb_h6.h"
 #include "ecm_h6.h"
+#include "access_h6.h"
 #include "secret_h6.h"
 #include "net.h"
 #include "net_host.h"
@@ -601,11 +602,13 @@ static void walk(int way)
 
 /* ---- the machine's own settings: its name on the network, and Wi-Fi ---- */
 
-enum { NAME_HOST = 7, NAME_SSID, NAME_PASS };  /* naming, after the Hard files page's */
-enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_LINUX, MACHINE_ROWS };  /* what is marked on the Machine page */
+enum { NAME_HOST = 7, NAME_SSID, NAME_PASS, NAME_ACCESS };  /* naming, after the Hard files page's */
+enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_LINUX, AT_API, AT_FTP, AT_ACCESS, MACHINE_ROWS };  /* what is marked on the Machine page */
 static int linux_armed;                         /* pressed once: the next press restarts */
 static int machine_cursor;
 static volatile int want_machine;               /* what has been typed is to be taken */
+static volatile int want_access;                /* AT_API or AT_FTP: to be switched over, and saved */
+static h6_access_t access_now;                  /* baremetal/api.txt, the password as a hash */
 static char machine_note[H6_CONFIG_ERR_MAX];
 static const char *typed_why;                   /* why what is typed was not taken */
 static char host[HOST_MOST + 1] = "a1200";
@@ -653,6 +656,37 @@ static int read_small(const char *path, void *to, uint32_t room)
     return (int)file.size;
 }
 
+/* start_h6.c closes the API and FTP and opens them again, as api.txt now says */
+__attribute__((weak)) void h6_access_changed(void)
+{
+}
+
+/* something that differs from one time to the next, from this machine */
+static void new_salt(uint8_t salt[H6_SALT])
+{
+    h6_sha256_t s;
+    uint8_t out[32];
+    uint64_t now, hz;
+
+    ticks(&now, &hz);
+    h6_sha256_init(&s);
+    h6_sha256_add(&s, chip_id, sizeof chip_id);
+    h6_sha256_add(&s, &wifi_seed, sizeof wifi_seed);
+    h6_sha256_add(&s, &now, sizeof now);
+    h6_sha256_done(&s, out);
+    for (int i = 0; i < H6_SALT; i++)
+        salt[i] = out[i];
+}
+
+/* share_open() done */
+static void access_load(const uint8_t *salt)
+{
+    static uint8_t text[2048];
+    int size = read_small("baremetal/api.txt", text, sizeof text);
+
+    h6_access_parse(&access_now, text, size < 0 ? 0 : (uint32_t)size, salt);
+}
+
 /* what the stick says, or with no such file the defaults. tell: the network is told of a new name */
 static void machine_load(int tell)
 {
@@ -660,6 +694,7 @@ static void machine_load(int tell)
     char name[HOST_MOST + 1] = "a1200";
 
     ssid[0] = passphrase[0] = 0;                /* they are the stick's; the name stays while there is none */
+    h6_access_parse(&access_now, "", 0, 0);
     if (!usb_h6_disk_sectors() || share_open(raw_read))
         return;
     machine_loaded = 1;
@@ -681,6 +716,7 @@ static void machine_load(int tell)
     size = read_small("baremetal/wifi.txt", data, sizeof data);
     if (size >= 0 && have_chip_id)
         h6_wifi_open(chip_id, data, (uint32_t)size, ssid, passphrase);
+    access_load(0);
     if (!same_text(name, host)) {
         for (int i = 0; i <= HOST_MOST; i++)
             host[i] = name[i];
@@ -718,9 +754,35 @@ static int machine_write(const char *path, const void *data, uint32_t size)
     return -1;
 }
 
+static int access_write(void)
+{
+    static char text[H6_ACCESS_FILE];
+
+    if (machine_write("baremetal/api.txt", text, h6_access_write(&access_now, text)))
+        return -1;
+    h6_access_changed();
+    return 0;
+}
+
+/* at power on, before the API and FTP read it: a password found in the clear is written back as its hash */
+void h6_menu_access_convert(void)
+{
+    uint8_t salt[H6_SALT];
+
+    if (!usb_h6_disk_sectors() || share_open(raw_read))
+        return;
+    new_salt(salt);
+    access_load(salt);
+    if (access_now.plain && access_now.password.rounds) {
+        static char text[H6_ACCESS_FILE];
+        machine_write("baremetal/api.txt", text, h6_access_write(&access_now, text));
+        machine_note[0] = 0;
+    }
+}
+
 static void ask_machine(int what)
 {
-    const char *now = what == NAME_HOST ? host : what == NAME_SSID ? ssid : passphrase;
+    const char *now = what == NAME_HOST ? host : what == NAME_SSID ? ssid : what == NAME_PASS ? passphrase : "";
 
     if (!usb_h6_disk_sectors())
         return;
@@ -761,6 +823,23 @@ static void machine_accept(void)
             host[i] = name[i];
         host[i] = 0;
         h6_network_renamed();
+    } else if (what == NAME_ACCESS) {
+        uint8_t salt[H6_SALT];
+
+        if (n < H6_PASSWORD_LEAST) {
+            typed_why = "A password is 8 to 63 characters";
+            return;
+        }
+        naming = 0;
+        new_salt(salt);
+        access_load(0);
+        /* the first password turns the web page and API on */
+        if (!access_now.password.rounds)
+            access_now.api = 1;
+        h6_password_set(&access_now.password, typed, salt);
+        access_write();
+        for (int i = 0; i < TYPED_MOST; i++)
+            typed[i] = 0;
     } else if (what == NAME_SSID || what == NAME_PASS) {
         static uint8_t file[H6_WIFI_FILE];
         uint64_t now, hz;
@@ -838,6 +917,36 @@ static void ask_linux(void)
     want_draw = 1;
 }
 
+/* one of the page's fields or switches, clicked or Return pressed on it */
+static void choose_machine(int which)
+{
+    if (!usb_h6_disk_sectors())
+        return;
+    if (which == AT_API || which == AT_FTP)
+        want_access = which;
+    else if (which == AT_ACCESS)
+        ask_machine(NAME_ACCESS);
+    else
+        ask_machine(NAME_HOST + which - AT_HOST);
+}
+
+/* switch the API or FTP over; without a password first there is nothing to switch */
+static void access_switch(int which)
+{
+    if (!usb_h6_disk_sectors() || share_open(raw_read))
+        return;
+    access_load(0);
+    if (!access_now.password.rounds) {
+        ask_machine(NAME_ACCESS);
+        return;
+    }
+    if (which == AT_API)
+        access_now.api = !access_now.api;
+    else
+        access_now.ftp = !access_now.ftp;
+    access_write();
+}
+
 /* a key on the Machine page */
 static void press_machine(uint8_t k)
 {
@@ -860,7 +969,7 @@ static void press_machine(uint8_t k)
     } else if ((k == KEY_LEFT || k == KEY_RIGHT) && machine_cursor == AT_ZONE) {
         want_zone = k == KEY_LEFT ? -1 : 1;
     } else if ((k == KEY_RETURN || k == KEY_ENTER) && machine_cursor != AT_ZONE) {
-        ask_machine(NAME_HOST + machine_cursor - AT_HOST);
+        choose_machine(machine_cursor);
     }
 }
 
@@ -3334,7 +3443,8 @@ static void field(volatile uint32_t *tv, int x, int y, int label_w, int w, int h
 
     text(tv, x, y + 5, label_w - 8, label, 0, on ? INK : FAINT, PANEL);
     box(tv, x + label_w, y, w, high, face, 1);
-    long_text(tv, x + label_w + 10, y + (which == AT_PASS ? 4 : 5), w - 20, value[0] ? value : "none",
+    long_text(tv, x + label_w + 10, y + (which == AT_PASS ? 4 : 5), w - 20,
+              !value[0] ? "none" : which == AT_PASS ? "************" : value,
               on && value[0] ? INK : FAINT, face, 0, 0);
     if (on)
         spot(x + label_w, y, w, high, MACHINE, which);
@@ -3343,10 +3453,12 @@ static void field(volatile uint32_t *tv, int x, int y, int label_w, int w, int h
 /* the box a machine's field is typed in */
 static void draw_typing(volatile uint32_t *tv)
 {
-    static const char *const titles[] = { "Name on the network", "Wi-Fi network name (SSID)", "Wi-Fi passphrase" };
+    static const char *const titles[] = { "Name on the network", "Wi-Fi network name (SSID)", "Wi-Fi passphrase",
+                                          "Password for the web page, API and FTP" };
     static const char *const hints[] = {
         "Letters, digits and hyphens, up to 31. Empty: a1200", "Up to 32 characters. Empty: none",
-        "8 to 63 characters. Empty: none"
+        "8 to 63 characters. Empty: none",
+        "8 to 63 characters. Do not use one you use elsewhere: it is sent unencrypted"
     };
     int x = TV_W / 2 - 380, at = TV_H / 2 - 110, end_x, end_y;
 
@@ -3356,7 +3468,12 @@ static void draw_typing(volatile uint32_t *tv)
     text(tv, x + 20, at + 20, 720, titles[naming - NAME_HOST], 1, INK, PANEL);
     box(tv, x + 20, at + 56, 720, 54, FIELD, 1);
     if (typed_length) {
-        long_text(tv, x + 30, at + 60, 696, typed, INK, FIELD, &end_x, &end_y);
+        char stars[sizeof typed];
+        int i = 0, secret = naming == NAME_PASS || naming == NAME_ACCESS;
+        for (; i < typed_length; i++)
+            stars[i] = secret ? '*' : typed[i];
+        stars[i] = 0;
+        long_text(tv, x + 30, at + 60, 696, stars, INK, FIELD, &end_x, &end_y);
         caret_at(end_x + 1, end_y);
     } else {
         text(tv, x + 38, at + 62, 690, "type, then Return", 0, FAINT, FIELD);
@@ -3433,7 +3550,18 @@ static void draw(volatile uint32_t *tv)
             { "Gateway", address[2] }, { "DNS server", address[3] }, { "Time server (NTP)", "pool.ntp.org" },
         };
         for (int i = 0; i < 6; i++)
-            off_row(tv, BOX_X + 24, BOX_Y + 160 + i * 40, 560, network[i][0], network[i][1]);
+            off_row(tv, BOX_X + 24, BOX_Y + 154 + i * 32, 560, network[i][0], network[i][1]);
+        /* the web page and API, FTP, and the one password of both */
+        {
+            int here = usb_h6_disk_sectors() != 0, set = access_now.password.rounds != 0;
+            text(tv, BOX_X + 24, BOX_Y + 364, 140, "Remote access", 0, here ? INK : FAINT, PANEL);
+            button(tv, BOX_X + 162, BOX_Y + 359, 128, set && access_now.api ? "Web/API: on" : "Web/API: off",
+                   machine_cursor == AT_API, MACHINE, AT_API);
+            button(tv, BOX_X + 296, BOX_Y + 359, 90, set && access_now.ftp ? "FTP: on" : "FTP: off",
+                   machine_cursor == AT_FTP, MACHINE, AT_FTP);
+            button(tv, BOX_X + 392, BOX_Y + 359, 192, set ? "Change password" : "Set password",
+                   machine_cursor == AT_ACCESS, MACHINE, AT_ACCESS);
+        }
         text(tv, BOX_X + 24, foot, BOX_W - 48, machine_note[0] ? machine_note :
              "Up and Down pick a field, Return types in it, Tab turns the page, Esc closes", 0,
              machine_note[0] ? INK : FAINT, PANEL);
@@ -3634,7 +3762,7 @@ static void click(void)
                 break;
             }
             linux_armed = 0;
-            ask_machine(NAME_HOST + s->which - AT_HOST);
+            choose_machine(s->which);
             break;
         case YES:
             if (page == 1) {
@@ -3689,7 +3817,7 @@ static int menu_poll(volatile uint32_t *tv)
         want_load = want_save = want_default = want_named = want_delete = want_setup = want_ok = want_stop = 0;
         want_hf_name = want_hf_delete = want_hf_cancel = hf_asking = 0;
         want_swap = 0;
-        want_machine = machine_cursor = 0;
+        want_machine = want_access = machine_cursor = 0;
         machine_note[0] = 0;
         machine_load(1);
         drop = -1;
@@ -3742,6 +3870,12 @@ static int menu_poll(volatile uint32_t *tv)
         want_machine = 0;
         if (naming >= NAME_HOST)
             machine_accept();
+    }
+    if (want_access) {
+        int which = want_access;
+        want_access = 0;
+        access_switch(which);
+        want_draw = 1;
     }
     if (want_zone) {
         char line[H6_CLOCK_FILE];
@@ -3960,7 +4094,7 @@ int h6_menu_busy(void)
     if (!up)
         return 0;                   /* what was being asked when it closed is gone with it */
     return naming || asking || setup_asking || hf_asking || drop >= 0 || want_ok || want_save || want_default ||
-           want_named || want_delete || want_setup || want_use || want_machine || want_swap || want_close ||
+           want_named || want_delete || want_setup || want_use || want_machine || want_access || want_swap || want_close ||
            want_hf_name || want_hf_delete || want_hf_cancel || (settings && !unedited());
 }
 

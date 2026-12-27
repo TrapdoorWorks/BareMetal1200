@@ -9,6 +9,8 @@
 
 #include <stdint.h>
 
+#include "../access_h6.h"
+
 #define FTP_AGAIN       (-35)       /* accept, recv, send: nothing now (NS_EWOULDBLOCK) */
 #define FTP_PATH_MOST   240         /* bytes of a path, "/" at its start */
 #define FTP_NAME_MOST   512         /* bytes of one name, as dir_next gives it */
@@ -70,7 +72,7 @@ typedef struct {
     const ftp_net_t *net;
     const ftp_fs_t *fs;
     uint16_t port, data_port;
-    char password[FTP_PASSWORD_MOST + 1];
+    h6_password_t password;             /* as a salted hash */
     int listener, data_listener, control, data;     /* -1: none */
     uint32_t peer, now, retry, activity, progress, ended, locked_at;
     uint8_t tried, locked, fails, logged, ascii, passive, quitting, rebooting, rename_given, data_end;
@@ -85,10 +87,11 @@ typedef struct {
     uint32_t length, at;                            /* of buffer: held, and how far it has gone */
 } ftp_t;
 
-/* password: up to FTP_PASSWORD_MOST bytes, copied. The sockets are opened by ftp_poll() */
-void ftp_start(ftp_t *f, const ftp_net_t *net, const ftp_fs_t *fs, const char *password, uint16_t port,
+/* password: copied. The sockets are opened by ftp_poll(), and closed by ftp_stop() */
+void ftp_start(ftp_t *f, const ftp_net_t *net, const ftp_fs_t *fs, const h6_password_t *password, uint16_t port,
                uint16_t data_port);
 /* one small step. now_ms only goes up, and may wrap */
+void ftp_stop(ftp_t *f);
 void ftp_poll(ftp_t *f, uint32_t now_ms);
 /* 1 while a file is being received */
 int ftp_uploading(const ftp_t *f);

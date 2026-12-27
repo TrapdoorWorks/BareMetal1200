@@ -431,6 +431,13 @@ static void ftp_start_h6(void)
         kprintf("[H6] FTP on, port 21\n");
 }
 
+/* floppy_h6.c: api.txt was changed on the screen */
+void h6_access_changed(void)
+{
+    h6_api_start();
+    ftp_start_h6();
+}
+
 /* for the checkpoints' looking and file system writes, which are not the Amiga's drive at work */
 static int files_raw(uint32_t lba, uint32_t count, void *data, int write)
 {
@@ -729,6 +736,7 @@ void platform_post_init()
     }
     h6_cp_init(stick_raw, files_raw, usb_h6_disk_flush);
     network_start();
+    h6_menu_access_convert();
     h6_api_start();
     ftp_start_h6();
     clock_start();

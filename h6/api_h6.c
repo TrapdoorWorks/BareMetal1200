@@ -44,6 +44,7 @@ extern void *calloc(size_t n, size_t size);
 
 static api_t *api;
 static int listener = -1, client = -1;
+static void drop_client(void);
 static uint32_t tried;
 static struct {
     int s;                              /* a socket + 1, so that 0 is none */
@@ -510,22 +511,36 @@ static const api_machine_t machine = {
 
 /* ---- the sockets ---- */
 
+/* also after the settings were changed on the screen: all is closed, then opened again if api.txt says so */
 void h6_api_start(void)
 {
     static uint8_t text[FILE_MOST];
     static api_settings_t settings;
+    static api_t *a;
+    static uint8_t *room;
     share_entry_t file;
 
+    if (api) {
+        if (client >= 0)
+            drop_client();
+        if (listener >= 0)
+            ns_close(listener);
+        listener = -1;
+        tried = 0;
+        api = 0;
+    }
     if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) ||
         share_lookup(0, "baremetal/api.txt", &file) != 1 || file.directory)
         return;
     if (file.size > FILE_MOST || share_read(&file, 0, text, (uint32_t)file.size) != (int32_t)file.size ||
         !api_settings_parse(&settings, text, (uint32_t)file.size)) {
-        kprintf("[H6] API off: api.txt needs a password of 8 to 64 characters\n");
+        kprintf("[H6] API off\n");
         return;
     }
-    api_t *a = calloc(1, sizeof *a);
-    uint8_t *room = calloc(1, API_IMAGE_MAX);
+    if (!a)
+        a = calloc(1, sizeof *a);
+    if (!room)
+        room = calloc(1, API_IMAGE_MAX);
     if (!a || !room) {
         kprintf("[H6] API off: no memory for it\n");
         return;

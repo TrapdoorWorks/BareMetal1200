@@ -158,13 +158,13 @@ typedef struct {
 
 /* baremetal/api.txt */
 typedef struct {
-    char password[HTTP_PASSWORD_MAX + 1];
+    h6_password_t password;             /* as a salted hash: access_h6.h */
     uint16_t port;
     uint8_t developer;
     uint8_t memory_write;               /* read and kept; this version has no writemem */
 } api_settings_t;
 
-/* 1 if the API is to listen; 0 (no password, or one shorter than 8 or longer than 64 bytes) if not */
+/* 1 if the API is to listen; 0 (api=off, or no password of 8 to 64 bytes) if not */
 int api_settings_parse(api_settings_t *settings, const void *text, uint32_t size);
 
 typedef struct {

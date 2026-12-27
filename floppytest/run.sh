@@ -16,9 +16,9 @@ gcc -O2 -Wall -Wextra -I"$core/include" -I"$core/src" "$here/test.c" "$core/src/
 
 # the settings screen: the Machine page, with the rest of the machine stood in for
 inc="-I$here/stub -I$here/../h6 -I$here/../h6/net -I$here/../aga/machine/core/include"
-for c in floppy_h6 secret_h6; do
+for c in floppy_h6 secret_h6 access_h6; do
     gcc -O2 -g -Wall -Wextra -fsanitize=address,undefined $inc -c "$here/../h6/$c.c" -o "$screen/$c.o"
 done
-gcc -O2 -g -Wall -Wextra -fsanitize=address,undefined $inc "$here/screen.c" "$screen/floppy_h6.o" "$screen/secret_h6.o" \
+gcc -O2 -g -Wall -Wextra -fsanitize=address,undefined $inc "$here/screen.c" "$screen/floppy_h6.o" "$screen/secret_h6.o" "$screen/access_h6.o" \
     -o "$screen/screen"
 "$screen/screen" "$@"
