@@ -39,8 +39,9 @@ Each step has to work before the next is worth starting.
 
 `.github/workflows/build.yml` makes `emu68-h6-fel`: Emu68 for the H6, the boot loader with HDMI, the device tree and
 `sunxi-fel` from a trapdoor-linux release, and `start.cmd`, on every push that changes it, kept with the run for 14 days.
-`release.yml` is run by hand from the Actions tab: it builds, tags and publishes the same kit to
-[Releases](../../releases). Emu68 writes its messages to the TV (and the serial port). `h6/` holds the port.
+`release.yml` is run by hand from the Actions tab: it builds, tags and publishes the same kit, with a PDF user guide
+built from `manual/` (`scripts/mkmanual.py`, pandoc and WeasyPrint), to [Releases](../../releases). Emu68 writes its
+messages to the TV (and the serial port). `h6/` holds the port.
 Seen on a machine: Emu68 starts, prints on the TV and runs its 68000 emulation.
 The kit then runs `bars.hunk`, colour bars and a moving square (`m68k/`), also seen on a machine.
 
