@@ -105,9 +105,8 @@ repository as `h6/uaegfx_rom.h`.
 
 ## HDMI
 
-`hdmi/` adds a fixed 1280x720 HDMI picture to U-Boot, so the boot loader's text shows on a TV. The GitHub build makes
-`hdmi-fel`; run its `hdmi.cmd` with the machine in FEL mode. It worked on the first try on a machine (2026-12-23). The register
-sequences and PHY tables come from Linux (GPL-2.0).
+`hdmi/` adds a fixed 1280x720 HDMI picture to U-Boot, so the boot loader's text shows on a TV. It worked on the first
+try on a machine (2026-12-23). The register sequences and PHY tables come from Linux (GPL-2.0).
 
 ## The hardware
 

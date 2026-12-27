@@ -42,7 +42,7 @@ only patches in a video driver and an exFAT filesystem option before that upstre
 `boot/build.sh` runs. `../stick/build.sh` similarly patches the same upstream tree for
 NAND/stick boot, but separately — it does not reuse `hdmi/build.sh`'s output, and it
 does not include the HDMI driver (its driver is rewritten as a NAND-release-specific
-copy, see that directory's `build.sh`). The root README's "boot loader with HDMI"
-(`hdmi-fel` in CI) is this directory's output; `.github/workflows/build.yml`'s `emu68`
-job caches it keyed on `hashFiles('hdmi/**')` since trapdoor-linux's own build is the
-slowest step and only needs rerunning when this directory changes.
+copy, see that directory's `build.sh`). The root README's "boot loader with HDMI" is
+this directory's output; `.github/workflows/build.yml`'s `emu68` job caches it keyed on
+`hashFiles('hdmi/**')` since trapdoor-linux's own build is the slowest step and only
+needs rerunning when this directory changes.
