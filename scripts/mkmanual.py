@@ -44,7 +44,9 @@ def build(ver, out):
     if r.returncode:
         sys.stderr.write(r.stdout + r.stderr)
         return 1
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    out_dir = os.path.dirname(out)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     weasyprint.HTML(filename=html).write_pdf(out)
     print("manual %s (%d chapters, %d bytes)" % (os.path.relpath(out, ROOT), len(chapters), os.path.getsize(out)))
     return 0
