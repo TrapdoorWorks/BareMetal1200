@@ -136,17 +136,27 @@ async function press(label, which = 0, root = ids.view) {
     /* reboot asks first */
     calls.length = 0;
     window.confirm = () => false;
-    await press("Reboot", 0, ids.state);
+    await press("Restart A1200", 0, ids.state);
     assert(calls.length === 0);
     window.confirm = () => true;
-    await press("Reboot", 0, ids.state);
+    await press("Restart A1200", 0, ids.state);
     assert(calls[0].method === "PUT" && calls[0].url === "/v1/machine:reboot");
 
+    /* a list and an Eject to a drive; choosing a disk puts it in */
     await press("Floppies");
-    assert(buttons("Eject DF1").length === 1);
+    const lists = () => ids.view.all((e) => e.tag === "select");
+    assert(lists().length === 2 && buttons("Eject").length === 2);
+    assert(buttons("Eject")[0].disabled && !buttons("Eject")[1].disabled);
+    /* the disk in DF1 is not offered to DF0 */
+    assert(!lists()[0].textContent.includes("Game disk1") && lists()[0].textContent.includes("Game disk2"));
     calls.length = 0;
-    await press("DF0", 1);      /* the first disk is in DF1: its button is off */
+    lists()[0].value = "floppies/Game disk2.adf";
+    lists()[0].onchange();
+    await settle();
     assert(calls[0].url === "/v1/drives/df0:mount?image=Game%20disk2.adf");
+    calls.length = 0;
+    await press("Eject", 1);
+    assert(calls[0].url === "/v1/drives/df1:remove");
 
     /* the hard drives' checkpoints: nothing to press while the Amiga runs */
     machine.hard = [{ name: "hd0", image: "harddrives/Work.vhd", checkpoint: "active", percent: 85, sizeMB: 256,

@@ -28,6 +28,9 @@ tr.on td { background: #137c86; }
 .row > label { flex: 0 0 10rem; color: #9aa0aa; }
 .row > select, .row > input { flex: 1 1 12rem; min-width: 0; }
 .row > .name { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.drives .row > label { flex-basis: 3rem; }
+.drives .row > select { flex-basis: 10rem; }
+.drives .row > button, .drives .gap { flex: 0 0 7rem; }
 #note { padding: .5rem .8rem; min-height: 1.4rem; }
 pre { background: #000; padding: .6rem; height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 </style>
@@ -360,15 +363,15 @@ function finish(keepOpen, keep) {
 
 /* the whole A1200 restarts: ask first, then wait for it to answer again */
 function reboot() {
-    if (!window.confirm("Reboot the A1200?\nWhat programs on the Amiga have not saved is lost."))
+    if (!window.confirm("Restart the whole A1200?\nBareMetal1200 starts again, and this page waits for it.\nWhat programs on the Amiga have not saved is lost."))
         return;
     say("...");
     api("PUT", "/v1/machine:reboot").then(function () {
-        say("Rebooting: waiting for the A1200...");
+        say("Restarting: waiting for the A1200...");
         var tries = 0;
         var again = function () {
             refresh().then(function () {
-                say("Rebooted.");
+                say("Restarted.");
                 draw();
             }).catch(function (error) {
                 if (error.status === 403 || error.status === 401) {
@@ -377,7 +380,7 @@ function reboot() {
                 } else if (++tries < 60) {
                     window.setTimeout(again, 2000);
                 } else {
-                    say("No answer since the reboot.");
+                    say("No answer since the restart.");
                 }
             });
         };
@@ -483,18 +486,19 @@ function diskName(path) {
 
 /* the running Amiga's floppy drives: a disk goes in or out at once */
 function drawDrives() {
-    return make("div", { className: "box" }, [make("div", { className: "faint", textContent: "Floppy drives of the running Amiga" })].concat(
+    /* the column for Next disk is there for all the lines or for none, so that they stay in step */
+    var any = drives.some(function (drive) { return nextDisk(drive.image); });
+    return make("div", { className: "box drives" }, [make("div", { className: "faint", textContent: "Floppy drives of the running Amiga" })].concat(
         drives.map(function (drive, d) {
-            var pick = select(choices("df", "floppies", drive.image), drive.image, function (value) {
-                if (value === "" || mountable(value))
-                    quickDisk(d, value);
-            });
             var next = nextDisk(drive.image);
             return make("div", { className: "row" }, [
                 make("label", { textContent: "DF" + d }),
-                pick,
-                drive.image ? button("Eject", function () { quickDisk(d, ""); }) : null,
-                next ? button("Next disk", function () { quickDisk(d, next); }) : null
+                diskList(d, function (value) {
+                    if (value === "" || mountable(value))
+                        quickDisk(d, value);
+                }),
+                button("Eject", function () { quickDisk(d, ""); }, !drive.image),
+                next ? button("Next disk", function () { quickDisk(d, next); }) : any ? make("span", { className: "gap" }) : null
             ]);
         })));
 }
@@ -504,12 +508,18 @@ function drawSummary() {
     if (!chosenConfig)
         return null;
     var rows = [["Kickstart", chosenConfig.kickstart], ["Device 0", chosenConfig.harddrive], ["Device 1", chosenConfig.harddrive1],
-                ["Shared folder", chosenConfig.shared], ["Floppy drives", chosenConfig.floppydrives], ["DF0", chosenConfig.df0],
-                ["Video", chosenConfig.video === "ntsc" ? "NTSC, 60 Hz" : "PAL, 50 Hz"]];
-    return make("div", { className: "box" }, [make("b", { textContent: chosen })].concat(rows.map(function (row) {
+                ["Shared folder", chosenConfig.shared], ["Video", chosenConfig.video === "ntsc" ? "NTSC, 60 Hz" : "PAL, 50 Hz"]];
+    var disks = [];
+    for (var d = 0; d < Number(chosenConfig.floppydrives || 2); d++)
+        disks.push(["DF" + d, diskName(chosenConfig["df" + d] || "") || "(empty)"]);
+    var line = function (row) {
         return make("div", { className: "row" }, [make("label", { textContent: row[0] }),
                                                   make("span", { className: "name", textContent: row[1] || "none" })]);
-    })));
+    };
+    return make("div", {}, [
+        make("div", { className: "box" }, [make("b", { textContent: chosen })].concat(rows.map(line))),
+        make("div", { className: "box drives" }, [make("div", { className: "faint", textContent: "Floppy drives" })].concat(disks.map(line)))
+    ]);
 }
 
 function drawConfigs() {
@@ -583,28 +593,31 @@ function drawConfigs() {
     ]);
 }
 
+/* a drive to a line: the list beside it is the disk in it, and choosing another puts that one in */
+function diskList(d, change) {
+    var image = drives[d].image;
+    /* a disk that is in another drive is not offered */
+    var elsewhere = drives.map(function (other, o) { return o === d ? "" : other.image; });
+    var disks = files.floppies.map(function (name) { return "floppies/" + name; }).filter(function (path) {
+        return elsewhere.indexOf(path) < 0;
+    });
+    if (image && disks.indexOf(image) < 0)
+        disks.unshift(image);
+    var pick = select([["", "(empty)"]].concat(disks.map(function (path) { return [path, diskName(path)]; })), image || "", change);
+    return pick;
+}
+
 function drawFloppies() {
-    var box = make("div", { className: "box" }, files.floppies.map(function (name) {
-        var path = "floppies/" + name;
-        var inside = drives.map(function (drive, d) { return drive.image === path ? "DF" + d : ""; }).join("");
-        return make("div", { className: "row" }, [
-            make("span", { className: "name", textContent: name + (inside ? "  (in " + inside + ")" : "") })
-        ].concat(drives.map(function (drive, d) {
-            if (drive.image === path)
-                return button("Eject DF" + d, function () { act(changeDisk(d, ""), "Ejected."); });
-            return button("DF" + d, function () { act(changeDisk(d, path), "Inserted."); }, !!inside);
-        })));
-    }));
-    var inDrives = make("div", { className: "box" }, drives.map(function (drive, d) {
+    var rows = drives.map(function (drive, d) {
         return make("div", { className: "row" }, [
             make("label", { textContent: "DF" + d }),
-            make("span", { className: "name", textContent: drive.image ? diskName(drive.image) : "none" }),
-            drive.image ? button("Eject", function () { act(changeDisk(d, ""), "Ejected."); }) : null
+            diskList(d, function (path) { act(changeDisk(d, path), path ? "Inserted." : "Ejected."); }),
+            button("Eject", function () { act(changeDisk(d, ""), "Ejected."); }, !drive.image)
         ]);
-    }));
+    });
     return make("section", {}, [
-        inDrives,
-        files.floppies.length ? box : make("div", { className: "faint", textContent: "No floppy images in baremetal/floppies" })
+        make("div", { className: "box drives" }, rows),
+        files.floppies.length ? null : make("div", { className: "faint", textContent: "No floppy images in baremetal/floppies" })
     ]);
 }
 
@@ -728,8 +741,10 @@ function draw() {
     if (info.state === "stopped")
         state.appendChild(button("Power on", function () { act(api("PUT", "/v1/machine:poweron"), "Started."); }));
     else
-        state.appendChild(button("Reset", function () { act(api("PUT", "/v1/machine:reset"), "Reset."); }));
-    state.appendChild(button("Reboot", reboot));
+        state.appendChild(button("Reset Amiga", function () { act(api("PUT", "/v1/machine:reset"), "Reset."); }));
+    state.appendChild(button("Restart A1200", reboot));
+    state.appendChild(document.createTextNode(
+        " Reset Amiga is like Ctrl-Amiga-Amiga. Restart A1200 starts the whole machine again, BareMetal1200 too."));
 
     var names = ["Configs", "Hard files", "Floppies"];
     if (info.capabilities.indexOf("log") >= 0)
