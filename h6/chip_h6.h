@@ -63,6 +63,7 @@ int h6_rom_install(const void *image, uint32_t size);
 void h6_power_poll(void);
 /* start_h6.c: restart the A1200, once the stick is at rest (into BareMetal1200 again, if the boot loader can) */
 void h6_reboot_request(void);
+void h6_linux_request(void);
 
 /* start_h6.c: the floppy light, from what CIA-B tells the drives */
 void h6_drive_light(uint8_t prb);

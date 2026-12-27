@@ -147,6 +147,8 @@ void h6_audio_step(void) {}
 void h6_audio_disk(void) {}
 void h6_machine_stop(void) {}
 void h6_machine_start(void) {}
+static int to_linux;
+void h6_linux_request(void) { to_linux++; }
 int h6_machine_stopped(void) { return off; }
 
 /* ---- the checkpoints: what was asked for, and a state that follows ---- */
@@ -302,6 +304,18 @@ int main(int argc, char **argv)
 
     h6_menu_secret(id, 12345);
     CHECK(!strcmp(h6_menu_hostname(), "a1200"));
+
+    /* into Linux: two presses, and moving away takes the first one back */
+    machine_page();
+    for (int i = 0; i < 4; i++)
+        key(DOWN, 0);
+    key(RETURN, 0);
+    picture("linux-armed");
+    CHECK(!to_linux);
+    key(UP, 0), key(DOWN, 0), key(RETURN, 0);
+    CHECK(!to_linux);
+    key(RETURN, 0);
+    CHECK(to_linux == 1);
 
     /* the name: Down to it, Return, the field emptied, typed */
     machine_page();

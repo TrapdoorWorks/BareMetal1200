@@ -602,7 +602,8 @@ static void walk(int way)
 /* ---- the machine's own settings: its name on the network, and Wi-Fi ---- */
 
 enum { NAME_HOST = 7, NAME_SSID, NAME_PASS };  /* naming, after the Hard files page's */
-enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, MACHINE_ROWS };    /* what is marked on the Machine page */
+enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_LINUX, MACHINE_ROWS };  /* what is marked on the Machine page */
+static int linux_armed;                         /* pressed once: the next press restarts */
 static int machine_cursor;
 static volatile int want_machine;               /* what has been typed is to be taken */
 static char machine_note[H6_CONFIG_ERR_MAX];
@@ -828,6 +829,15 @@ static void type_machine(uint8_t k, int shift)
     want_draw = 1;
 }
 
+/* restarting loses what the Amiga has not saved, so it takes two presses */
+static void ask_linux(void)
+{
+    if (linux_armed)
+        h6_linux_request();
+    linux_armed = !linux_armed;
+    want_draw = 1;
+}
+
 /* a key on the Machine page */
 static void press_machine(uint8_t k)
 {
@@ -838,12 +848,15 @@ static void press_machine(uint8_t k)
         cursor = 0;
         list_configs(edit_name);        /* the stick may have changed since this page was last up */
         want_draw = 1;
-    } else if (!usb_h6_disk_sectors()) {
-        return;
+    } else if (machine_cursor == AT_LINUX && (k == KEY_RETURN || k == KEY_ENTER)) {
+        ask_linux();                    /* wants no stick */
     } else if (k == KEY_UP || k == KEY_DOWN) {
         int to = machine_cursor + (k == KEY_UP ? -1 : 1);
+        linux_armed = 0;
         machine_cursor = to < 0 ? 0 : to >= MACHINE_ROWS ? MACHINE_ROWS - 1 : to;
         want_draw = 1;
+    } else if (!usb_h6_disk_sectors()) {
+        return;
     } else if ((k == KEY_LEFT || k == KEY_RIGHT) && machine_cursor == AT_ZONE) {
         want_zone = k == KEY_LEFT ? -1 : 1;
     } else if ((k == KEY_RETURN || k == KEY_ENTER) && machine_cursor != AT_ZONE) {
@@ -922,6 +935,7 @@ static void open_settings(void)
 
 static void shut_settings(int keep)
 {
+    linux_armed = 0;
     if (!keep) {
         if (!h6_config_same(&edit, &saved))
             say_note("Not saved.");
@@ -3426,8 +3440,10 @@ static void draw(volatile uint32_t *tv)
 
         /* Wi-Fi: only the place to keep it, for now */
         text(tv, BOX_X + 24, BOX_Y + 405, 60, "Wi-Fi", 1, INK, PANEL);
-        text(tv, BOX_X + 100, BOX_Y + 405, BOX_W - 124,
-             "This does not connect to anything yet: there is no Wi-Fi driver.", 0, FAINT, PANEL);
+        text(tv, BOX_X + 100, BOX_Y + 405, 510,
+             "Nothing connects yet: there is no Wi-Fi driver.", 0, FAINT, PANEL);
+        button(tv, BOX_X + 620, BOX_Y + 398, 260, linux_armed ? "Press again to restart" : "Restart into Linux",
+               machine_cursor == AT_LINUX, MACHINE, AT_LINUX);
         field(tv, BOX_X + 24, BOX_Y + 436, 130, BOX_W - 178, 30, "SSID", ssid, AT_SSID);
         field(tv, BOX_X + 24, BOX_Y + 474, 130, BOX_W - 178, 52, "Passphrase", passphrase, AT_PASS);
         text(tv, BOX_X + 154, BOX_Y + 534, BOX_W - 178, usb_h6_disk_sectors() ?
@@ -3613,6 +3629,11 @@ static void click(void)
             break;
         case MACHINE:
             machine_cursor = s->which;
+            if (s->which == AT_LINUX) {
+                ask_linux();
+                break;
+            }
+            linux_armed = 0;
             ask_machine(NAME_HOST + s->which - AT_HOST);
             break;
         case YES:

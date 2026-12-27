@@ -43,6 +43,10 @@ changes, and writing it can corrupt the drive when the checkpoint is merged or u
 
 While a file is being uploaded over FTP, changes from the web page and API are refused.
 
+## Restarting into Linux
+
+The Machine tab has **Restart into Linux** (press it twice).
+
 ## Restarting from the network
 
 A restart comes back into BareMetal1200 only with a boot loader that knows how (trapdoor-linux, a version after 1.3.0,

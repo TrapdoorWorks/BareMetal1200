@@ -541,14 +541,15 @@ static void floppy_light(int on)
 }
 
 /* to the boot loader. Writes to the stick are done when they return; what it still holds in itself it is asked to store */
-static void power_reset(int reboot)
+/* how: 0 to shut down, 1 to restart into this again, 2 to restart into Linux */
+static void power_reset(int how)
 {
-    kprintf("[H6] %s\n", reboot ? "restarting" : "shutting down");
+    kprintf("[H6] %s\n", how ? "restarting" : "shutting down");
     if (usb_h6_disk_flush())
         kprintf("[H6] the stick did not take the flush\n");
     map_device(THEA_NOTE);              /* only now: until here the 68000 cannot reach the RTC */
     uint32_t again = rd32le(THEA_CAN) == CAN_AMIGA ? NOTE_AMIGA : NOTE_REBOOT;
-    wr32le(THEA_NOTE, reboot ? again : NOTE_OFF);
+    wr32le(THEA_NOTE, how == 2 ? NOTE_REBOOT : how ? again : NOTE_OFF);
     __asm__ volatile("dsb sy");
     register uint64_t x0 __asm__("x0") = 0x84000009;        /* PSCI SYSTEM_RESET */
     __asm__ volatile("smc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
@@ -563,8 +564,19 @@ static void power_reset(int reboot)
  * no write for 2 seconds; a program that never stops writing is given 30. Called each turn of the machine, with the
  * chips' lock held, so it never waits here.
  */
-static int asked;                   /* 1 to shut down, 2 to restart */
+static int asked;                   /* 1 to shut down, 2 to restart, 3 to restart into Linux */
 static uint64_t asked_at;
+
+/* a restart into Linux, asked for on the settings screen: the same careful one */
+void h6_linux_request(void)
+{
+    uint64_t hz;
+
+    if (!asked) {
+        asked = 3;
+        asked_at = counter_now(&hz);
+    }
+}
 
 /* a restart asked for over the network: the same careful one as a long press. From the machine's loop */
 void h6_reboot_request(void)
@@ -591,7 +603,7 @@ void h6_power_poll(void)
         /* a floppy that still turns may have more to come, but a game may leave one turning: 5 seconds for that */
         if (((!wrote_at || now - wrote_at >= 2 * hz) && !h6_floppy_busy(now - asked_at < 5 * hz)) ||
             now - asked_at >= 30 * hz)
-            power_reset(asked == 2);
+            power_reset(asked - 1);
         else
             floppy_light((now - asked_at) / (hz / 8) & 1);
         return;
