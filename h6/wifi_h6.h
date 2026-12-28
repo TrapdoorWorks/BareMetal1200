@@ -70,6 +70,7 @@ typedef struct {
     uint32_t heard, to_us;              /* frames from the access point joined, and those addressed to the adapter */
     uint32_t reports;                   /* the chip's word on frames it sent */
     uint8_t report[8];                  /* and the last of them */
+    uint8_t trim, cck, ofdm;            /* the crystal's trim and the transmit power in use */
 } h6_wifi_counts_t;
 
 void h6_wifi_counts(h6_wifi_counts_t *counts);

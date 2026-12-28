@@ -36,7 +36,8 @@
 static const h6_wifi_bus_t *bus;
 static int broken;
 static uint8_t own_address[6], cck_power[6], ofdm_power[5];
-static h6_wifi_counts_t counts;                  /* a transfer failed: all that follows is nonsense */
+static h6_wifi_counts_t counts;
+static uint8_t crystal_trim = 0x20;                  /* a transfer failed: all that follows is nonsense */
 
 static uint32_t get(uint16_t addr, int len)
 {
@@ -256,6 +257,7 @@ int h6_wifi_wake(const h6_wifi_bus_t *to, const uint8_t *firmware, uint32_t size
         cck_power[i] = map[0x10 + i];
     for (int i = 0; i < 5; i++)
         ofdm_power[i] = map[0x16 + i];
+    crystal_trim = map[0xb9] == 0xff ? 0x20 : map[0xb9] & 0x3f;
     if (power_on(why))
         return -1;
     queues(to->out_pipes);
@@ -370,6 +372,8 @@ int h6_wifi_radio(const char **why)
     }
     put16(0x0870, (get16(0x0870) & ~0x10u) | env);
     put32(0x0870, 0x07000760);                                 /* the aerial's switches */
+    /* the factory's correction of this adapter's crystal: without it, what it sends is off frequency */
+    modify32(AFE_XTAL_CTRL, 0x007ff800u, (uint32_t)(crystal_trim | crystal_trim << 6) << 11);
 
     put8(0x0424, 0xaa);                                        /* where transmit memory's queues start */
     put8(0x0425, 0xaa);
@@ -591,6 +595,9 @@ static void transmit_power(int channel)
     put32(0x0e04, ofdm * 0x01010101u);
     put32(0x0e10, ofdm * 0x01010101u);
     put32(0x0e14, ofdm * 0x01010101u);
+    counts.trim = crystal_trim;
+    counts.cck = (uint8_t)cck;
+    counts.ofdm = (uint8_t)ofdm;
 }
 
 /* what sending needs, which listening did not */

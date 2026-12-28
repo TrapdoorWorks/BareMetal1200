@@ -485,6 +485,7 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
             kprintf("[WIFI] %u send reports, the last %02x %02x %02x %02x %02x %02x %02x %02x\n", n.reports,
                     n.report[0], n.report[1], n.report[2], n.report[3], n.report[4], n.report[5], n.report[6],
                     n.report[7]);
+            kprintf("[WIFI] crystal trim %02x, power %02x and %02x\n", n.trim, n.cck, n.ofdm);
         }
         return;
     }
