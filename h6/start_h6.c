@@ -14,6 +14,7 @@
 #include "clock_h6.h"
 #include "net_host.h"
 #include "usb_h6.h"
+#include "wifi_h6.h"
 #include "ecm_h6.h"
 #include "net_lwip.h"
 #include "audio_h6.h"
@@ -443,6 +444,31 @@ int h6_ftp_in_use(const char *path)
 int h6_ftp_screen_busy(void) { return h6_menu_busy(); }
 void h6_ftp_reboot(void) { h6_reboot_request(); }
 
+/* wifi_h6.c, stage 1: if there is an adapter, wake it with the firmware on the stick, and say how it went */
+static void wifi_wake(void)
+{
+    static uint8_t firmware[H6_WIFI_FIRMWARE_MOST] __attribute__((aligned(64)));
+    static const h6_wifi_bus_t bus = { usb_h6_wifi_reg, usb_h6_wifi_wait, 0 };
+    share_entry_t file;
+    h6_wifi_info_t info;
+    const char *why;
+
+    if (!usb_h6_wifi_present())
+        return;
+    if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) ||
+        h6_config_file("firmware/rtl8188eufw.bin", &file) != 1 || file.size > sizeof firmware ||
+        share_read(&file, 0, firmware, (uint32_t)file.size) != (int32_t)file.size) {
+        kprintf("[WIFI] no firmware: put rtl8188eufw.bin in baremetal/firmware/ on the stick\n");
+        return;
+    }
+    if (h6_wifi_wake(&bus, firmware, (uint32_t)file.size, &info, &why)) {
+        kprintf("[WIFI] %s\n", why);
+        return;
+    }
+    kprintf("[WIFI] firmware %d.%d running, address %02x:%02x:%02x:%02x:%02x:%02x\n", info.version, info.revision,
+            info.mac[0], info.mac[1], info.mac[2], info.mac[3], info.mac[4], info.mac[5]);
+}
+
 /* on only if baremetal/api.txt says so */
 static void ftp_start_h6(void)
 {
@@ -775,6 +801,7 @@ void platform_post_init()
     h6_menu_access_convert();
     h6_api_start();
     ftp_start_h6();
+    wifi_wake();
     clock_start();
 }
 

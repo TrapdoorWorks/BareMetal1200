@@ -506,6 +506,8 @@ static int control(struct device *d, int reqtype, int request, int value, int in
     return -1;
 }
 
+static struct device *wifi;               /* a Realtek 8188EU, set up and waiting for wifi_h6.c */
+
 static uint8_t data8(int i)
 {
     return ((volatile uint8_t *)data)[i];
@@ -598,6 +600,8 @@ static void hub_port_gone(struct device *hubdev, int p)
     for (int slot = 1; slot <= MAX_SLOTS; slot++)
         if (devices[slot].slot && devices[slot].root_port == hubdev->root_port &&
             devices[slot].depth > hubdev->depth && (devices[slot].route & mask) == prefix) {
+            if (wifi && wifi->slot == slot)
+                wifi = 0;
             if (stick.slot == slot)
                 stick.slot = 0;
             if (net.slot == slot) {
@@ -1246,6 +1250,13 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
         return;
     }
 
+    /* Realtek's 8188EUS, under its own numbers or Edimax's */
+    if ((vendor == 0x7392 && product == 0xb811) || (vendor == 0x0bda && product == 0x8179)) {
+        wifi = d;
+        kprintf("[USB] Wi-Fi adapter\n");
+        return;
+    }
+
     /* keyboard, mouse and gamepad interfaces, each with its interrupt endpoint */
     struct interface found[MAX_HID];
     int n = 0, last = -1;
@@ -1367,6 +1378,8 @@ static void port_changed(int p)
     /* left: a device straight off this port, however deep its own hub tree went, is gone with it */
     for (int slot = 1; slot <= MAX_SLOTS; slot++)
         if (devices[slot].slot && devices[slot].root_port == p && devices[slot].depth == 0) {
+            if (wifi && wifi->slot == slot)
+                wifi = 0;
             if (stick.slot == slot)
                 stick.slot = 0;
             if (net.slot == slot) {
@@ -1399,6 +1412,7 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
     pad_count = 0;
     stick.slot = 0;
     net.slot = 0;
+    wifi = 0;
     ecm_h6_reset();
 
     wr32le(op + USBCMD, rd32le(op + USBCMD) & ~1u);
@@ -1501,3 +1515,37 @@ void usb_h6_power_on(void)
     delay_ms(100);
 }
 
+/* ---- the Wi-Fi adapter: what wifi_h6.c needs of the controller -------------------------------------------------------- */
+
+int usb_h6_wifi_present(void)
+{
+    return wifi != 0;
+}
+
+/* Realtek's registers: request 5, the address as the value */
+int usb_h6_wifi_reg(void *ctx, int write, uint16_t addr, void *buf, int len)
+{
+    uint8_t *b = buf;
+
+    (void)ctx;
+    if (!wifi || len < 0 || len > 256)
+        return -1;
+    if (write)
+        for (int i = 0; i < len; i++)
+            ((volatile uint8_t *)data)[i] = b[i];
+    int got = control(wifi, write ? 0x40 : 0xc0, 5, addr, 0, len);
+    if (!write)
+        for (int i = 0; i < got && i < len; i++)
+            b[i] = data8(i);
+    return got;
+}
+
+void usb_h6_wifi_wait(void *ctx, uint32_t us)
+{
+    uint64_t hz, from = ticks();
+
+    (void)ctx;
+    asm volatile("mrs %0, CNTFRQ_EL0" : "=r"(hz));
+    while (ticks() - from < us * hz / 1000000u)
+        ;
+}

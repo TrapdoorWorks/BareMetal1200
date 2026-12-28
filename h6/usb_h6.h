@@ -19,6 +19,11 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size);
 /* the stick's size in 512-byte sectors, 0 without one */
 uint32_t usb_h6_disk_sectors(void);
 
+/* a Wi-Fi adapter was found; its registers, and a wait, for wifi_h6.c */
+int usb_h6_wifi_present(void);
+int usb_h6_wifi_reg(void *ctx, int write, uint16_t addr, void *buf, int len);
+void usb_h6_wifi_wait(void *ctx, uint32_t us);
+
 /* read or write sectors; waits until it is done. 0, or -1 */
 int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write);
 
