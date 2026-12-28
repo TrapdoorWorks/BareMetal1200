@@ -194,5 +194,5 @@ urgent/out-of-band data, and a couple of AmiTCP-specific table-size quirks), not
 ## Licensing note
 
 Per the root README: `aga/` (vendored) is GPL-2.0-only; Emu68 (vendored) is MPL-2.0; `h6/net/lwip/` is lwIP under a
-BSD licence (`h6/lwip/COPYING`); other files in `h6/` are marked `GPL-2.0-only` individually. `gui_font.h`'s DejaVu
+BSD licence (`h6/lwip/COPYING`); other files in `h6/` are marked individually, most `GPL-2.0-only`; the USB, sound and timer interrupt files (`usb_h6`, `ehci_h6`, `ohci_h6`, `audio_h6`, `irq_h6.c`) are `GPL-2.0-or-later`. `gui_font.h`'s DejaVu
 Sans glyph data carries the Bitstream Vera / DejaVu licence notice reproduced in that file.

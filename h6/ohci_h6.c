@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * See ohci_h6.h. Each endpoint has an endpoint descriptor with a ring of transfer descriptors; the one past the last
  * queued is where its list ends. Descriptors stay in their lists; one of a device that has gone is skipped and used

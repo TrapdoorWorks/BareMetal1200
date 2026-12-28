@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * A small USB host driver: an xHCI controller, hubs, the boot protocol of keyboards and mice, gamepads and joysticks,
  * and a USB stick. See usb_h6.c.

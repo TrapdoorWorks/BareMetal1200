@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * The EHCI controllers (the H6's USB 2 ones, behind the leftmost socket and the internal one by the floppy drive):
  * root ports, and transfers on endpoints. usb_h6.c does everything that is about the devices. No interrupts.

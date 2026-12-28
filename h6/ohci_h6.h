@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * The OHCI controllers: the companions of the EHCI ones, which take over a socket when a full- or low-speed device
  * (a mouse, a keyboard, a gamepad) is straight in it. ehci_h6.c passes calls on here for their buses, so usb_h6.c
