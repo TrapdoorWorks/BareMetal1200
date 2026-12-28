@@ -145,14 +145,21 @@ static struct net {
 
 static struct device *wifi;               /* a Realtek 8188EU, set up and waiting for wifi_h6.c */
 
-/* its receive pipe: one transfer is asked for at a time, and stays asked for until something arrives */
-#define WIFI_RECEIVE    16384u
+/*
+ * Its receive pipe: transfers for many packets are asked for at once, so that the controller goes on taking them
+ * while the processor is busy (a write to the stick). One left in the adapter is lost, and the access point, getting
+ * no answer, drops to its slowest rates. A packet to a transfer; they are done, and asked for again, in turn.
+ */
+#define WIFI_RECEIVE    4096u
+#define WIFI_RECEIVES   32u
 static struct wifi_pipe {
-    int dci, out_pipes, asked;
+    int dci, out_pipes;
     struct ring ring;
-    uintptr_t buffer;
-    volatile int code;
-    uint32_t left;
+    uintptr_t buffer[WIFI_RECEIVES];
+    volatile uint32_t done;             /* transfers the controller has ended */
+    uint32_t taken, asked;              /* those handed to the driver, and those asked for */
+    int code[WIFI_RECEIVES];
+    uint32_t left[WIFI_RECEIVES];
 } air;
 
 /* its send pipes, the first two, with a few transfers each under way at most */
@@ -448,8 +455,9 @@ void usb_h6_poll(void)
         }
 
         if (type == EV_TRANSFER && wifi && slot == wifi->slot && dci == air.dci) {
-            air.left = status & 0xffffff;
-            air.code = code;
+            air.left[air.done % WIFI_RECEIVES] = status & 0xffffff;
+            air.code[air.done % WIFI_RECEIVES] = code;
+            air.done++;
             continue;
         }
 
@@ -1241,10 +1249,12 @@ static void wifi_start(struct device *d, int total)
             air.out_pipes++;
         }
     }
-    air.asked = 0;
-    air.code = 0;
-    air.buffer = alloc(WIFI_RECEIVE, WIFI_RECEIVE);
-    if (!in_address || !air.out_pipes || !air.buffer || !ring_new(&air.ring)) {
+    air.done = air.taken = air.asked = 0;
+    int short_of = 0;
+    for (uint32_t k = 0; k < WIFI_RECEIVES; k++)        /* kept for the next time the adapter is plugged in */
+        if (!air.buffer[k] && !(air.buffer[k] = alloc(WIFI_RECEIVE, WIFI_RECEIVE)))
+            short_of = 1;
+    if (!in_address || !air.out_pipes || short_of || !ring_new(&air.ring)) {
         kprintf("[USB] the Wi-Fi adapter could not be set up\n");
         return;
     }
@@ -1663,23 +1673,27 @@ int usb_h6_wifi_receive(void *ctx, const uint8_t **data_out, uint32_t timeout_us
     (void)ctx;
     if (!wifi)
         return 0;
-    if (!air.asked) {
-        air.code = 0;
-        push(&air.ring, air.buffer, WIFI_RECEIVE, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+    /* ask again for what was handed out before this call: the driver is through with it */
+    if (air.asked - air.taken < WIFI_RECEIVES) {
+        while (air.asked - air.taken < WIFI_RECEIVES) {
+            push(&air.ring, air.buffer[air.asked % WIFI_RECEIVES], WIFI_RECEIVE,
+                 (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+            air.asked++;
+        }
         doorbell(wifi->slot, air.dci);
-        air.asked = 1;
     }
     uint64_t end = now_us() + timeout_us;
-    while (!air.code && now_us() < end)
+    while (air.done == air.taken && now_us() < end)
         usb_h6_poll();
-    if (!air.code)
+    if (!wifi || air.done == air.taken)
         return 0;
-    air.asked = 0;
-    if (!wifi || (air.code != CC_SUCCESS && air.code != CC_SHORT))
+    uint32_t i = air.taken % WIFI_RECEIVES;
+    if (air.code[i] != CC_SUCCESS && air.code[i] != CC_SHORT)
         return 0;                       /* a halted pipe stays so: nothing more is heard */
+    air.taken++;
     barrier();
-    *data_out = (const uint8_t *)air.buffer;
-    return (int)(WIFI_RECEIVE - air.left);
+    *data_out = (const uint8_t *)air.buffer[i];
+    return (int)(WIFI_RECEIVE - air.left[i]);
 }
 
 /* Realtek's registers: request 5, the address as the value */
