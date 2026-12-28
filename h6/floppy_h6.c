@@ -895,6 +895,14 @@ static int zone_save(void)
     return machine_write("baremetal/time.txt", line, (uint32_t)h6_clock_file(line));
 }
 
+int h6_menu_wifi(const char **name, const char **pass)
+{
+    machine_load(0);
+    *name = ssid;
+    *pass = passphrase;
+    return ssid[0] && passphrase[0];
+}
+
 void h6_settings_get(h6_settings_t *out)
 {
     machine_load(1);

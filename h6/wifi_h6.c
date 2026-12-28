@@ -1,11 +1,12 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * Wi-Fi: wake a Realtek RTL8188EU, set up its radio and list the networks it hears. The registers and the order they are written in are those of Linux's
+ * Wi-Fi: wake a Realtek RTL8188EU, set up its radio, list the networks it hears and carry the frames of the one joined. The registers and the order they are written in are those of Linux's
  * rtl8xxxu driver (core.c and 8188e.c, GPL-2.0, Copyright (c) 2014 - 2017 Jes Sorensen and others). The firmware is
  * Realtek's own, read from the stick (baremetal/firmware/rtl8188eufw.bin, as linux-firmware distributes it).
  */
 #include "wifi_h6.h"
+#include "wifi_sta_h6.h"
 #include "wifi_tables_h6.h"
 
 #define SYS_ISO_CTRL    0x0000
@@ -33,7 +34,8 @@
 #define EFUSE_BYTES     512u
 
 static const h6_wifi_bus_t *bus;
-static int broken;                  /* a transfer failed: all that follows is nonsense */
+static int broken;
+static uint8_t own_address[6], cck_power[6], ofdm_power[5];                  /* a transfer failed: all that follows is nonsense */
 
 static uint32_t get(uint16_t addr, int len)
 {
@@ -248,7 +250,11 @@ int h6_wifi_wake(const h6_wifi_bus_t *to, const uint8_t *firmware, uint32_t size
         return -1;
     }
     for (int i = 0; i < 6; i++)
-        info->mac[i] = map[0xd7 + i];
+        info->mac[i] = own_address[i] = map[0xd7 + i];
+    for (int i = 0; i < 6; i++)
+        cck_power[i] = map[0x10 + i];
+    for (int i = 0; i < 5; i++)
+        ofdm_power[i] = map[0x16 + i];
     if (power_on(why))
         return -1;
     queues(to->out_pipes);
@@ -487,26 +493,47 @@ static void announce(const uint8_t *f, int length, int channel, int signal, h6_w
     found[i] = n;
 }
 
-void h6_wifi_heard(const uint8_t *data, int length, int channel, h6_wifi_network_t *found, int *count, int most)
+typedef struct {
+    const uint8_t *frame;               /* the 802.11 frame, without its check */
+    int length, signal;
+} packet_t;
+
+/* the next good packet of a transfer, which data and length then pass: 1, or 0 when there are no more */
+static int next_packet(const uint8_t **data, int *length, packet_t *packet)
 {
-    while (length >= 24) {
-        uint32_t d0 = word(data), packets = data[10], size = d0 & 0x3fff;
+    while (*length >= 24) {
+        const uint8_t *d = *data;
+        uint32_t d0 = word(d), packets = d[10], size = d0 & 0x3fff;
         uint32_t info = (d0 >> 16 & 0xf) * 8, shift = d0 >> 24 & 3;
         uint32_t end = 24 + info + shift + size;
 
-        if (end > (uint32_t)length)
-            return;
-        int bad = d0 >> 14 & 3, report = (word(data + 12) >> 14 & 3) != 0;
-        if (!bad && !report && size >= 4) {
-            int signal = d0 >> 26 & 1 && info >= 8 ? signal_of(data + 24, data[12] & 0x3f) : -127;
-            announce(data + 24 + info + shift, (int)size - 4, channel, signal, found, count, most);
+        if (end > (uint32_t)*length)
+            break;
+        int bad = d0 >> 14 & 3, report = (word(d + 12) >> 14 & 3) != 0;
+        uint32_t step = (end + 127) & ~127u;    /* the next of several in one transfer */
+        if (packets < 2 || step >= (uint32_t)*length) {
+            *length = 0;
+        } else {
+            *data += step;
+            *length -= (int)step;
         }
-        end = (end + 127) & ~127u;      /* the next of several in one transfer */
-        if (packets < 2 || end >= (uint32_t)length)
-            return;
-        data += end;
-        length -= (int)end;
+        if (!bad && !report && size >= 4) {
+            packet->signal = d0 >> 26 & 1 && info >= 8 ? signal_of(d + 24, d[12] & 0x3f) : -127;
+            packet->frame = d + 24 + info + shift;
+            packet->length = (int)size - 4;
+            return 1;
+        }
     }
+    *length = 0;
+    return 0;
+}
+
+void h6_wifi_heard(const uint8_t *data, int length, int channel, h6_wifi_network_t *found, int *count, int most)
+{
+    packet_t p;
+
+    while (next_packet(&data, &length, &p))
+        announce(p.frame, p.length, channel, p.signal, found, count, most);
 }
 
 int h6_wifi_scan(h6_wifi_network_t *found, int most)
@@ -531,4 +558,162 @@ int h6_wifi_scan(h6_wifi_network_t *found, int most)
             found[k - 1] = t;
         }
     return count;
+}
+
+/* ---- joined to a network ------------------------------------------------------------------------------------------ */
+
+#define DESCRIPTOR      32
+
+static h6_sta_t sta;
+static int joining, data_rate;
+static const uint8_t *waiting;          /* packets of the last transfer not yet looked at */
+static int waiting_length;
+
+/* the factory's transmit power for the channel, at every rate: it is what the adapter was approved with */
+static void transmit_power(int channel)
+{
+    int group = channel < 3 ? 0 : channel < 6 ? 1 : channel < 9 ? 2 : channel < 12 ? 3 : 4;
+    uint32_t cck = cck_power[group], ofdm = ofdm_power[group];
+
+    if (cck > 0x3f)
+        cck = 0x24;                     /* none written at the factory: a middling one */
+    if (ofdm > 0x3f)
+        ofdm = 0x24;
+    modify32(0x0e08, 0x0000ff00u, cck << 8);
+    modify32(0x086c, 0xffffff00u, cck * 0x01010100u);
+    put32(0x0e00, ofdm * 0x01010101u);
+    put32(0x0e04, ofdm * 0x01010101u);
+    put32(0x0e10, ofdm * 0x01010101u);
+    put32(0x0e14, ofdm * 0x01010101u);
+}
+
+/* what sending needs, which listening did not */
+static void set_up_to_send(void)
+{
+    put32(0x0440, (get32(0x0440) & ~0xfffffu) | 0x15f);        /* rates answered with: 1 to 11, 6, 12, 24 */
+    put8(0x0480, 8);
+    put16(0x0428, 0x100a);                                     /* the pauses between frames */
+    put16(0x063a, 0x100a);
+    put16(0x0514, 0x100a);
+    put16(0x0516, 0x100a);
+    put16(0x042a, 0x3030);                                     /* tries */
+    put32(0x0508, 0x005ea42b);                                 /* how each queue takes its turn */
+    put32(0x050c, 0x0000a44f);
+    put32(0x0504, 0x005ea324);
+    put32(0x0500, 0x002fa226);
+    put32(0x0430, 0x00000000);                                 /* the rates fallen back to */
+    put32(0x0434, 0x10080404);
+    put32(0x0438, 0x04030201);
+    put32(0x043c, 0x08070605);
+    put8(0x0640, 0x40);
+    put8(0x051b, 9);
+    put8(0x0423, 0xff);
+    put8(0x055d, 0xff);
+}
+
+static void transmit(void *ctx, const uint8_t *frame, int length, int kind)
+{
+    static uint8_t out[DESCRIPTOR + H6_STA_FRAME_MOST] __attribute__((aligned(64)));
+    int data = kind == H6_STA_DATA, everyone = frame[4] & 1;
+    uint32_t dw[8] = { 0 };
+
+    (void)ctx;
+    if (length > H6_STA_FRAME_MOST)
+        return;
+    dw[0] = (uint32_t)length | (uint32_t)DESCRIPTOR << 16 | (uint32_t)(0x8c | everyone) << 24;
+    dw[1] = (data ? 0x00u : 0x12u) << 8;                       /* best effort, or management's queue */
+    dw[2] = 1u << 16;                                          /* on its own */
+    dw[3] = (uint32_t)(frame[22] >> 4 | frame[23] << 4) << 16; /* the sequence number */
+    dw[4] = 1u << 8;                                           /* at the rate given here */
+    dw[5] = (data ? (uint32_t)data_rate | 0x0001ff00u : 0) | 1u << 17 | 12u << 18;
+    uint16_t sum = 0;
+    for (int i = 0; i < 8; i++) {
+        for (int k = 0; k < 4; k++)
+            out[4 * i + k] = (uint8_t)(dw[i] >> (8 * k));
+        sum ^= (uint16_t)(dw[i] ^ dw[i] >> 16);
+    }
+    out[28] = (uint8_t)sum;
+    out[29] = (uint8_t)(sum >> 8);
+    for (int i = 0; i < length; i++)
+        out[DESCRIPTOR + i] = frame[i];
+    bus->send(bus->ctx, data && bus->out_pipes > 1 ? 1 : 0, out, DESCRIPTOR + length);
+}
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(bus->now_us(bus->ctx) / 1000);
+}
+
+void h6_wifi_join(const h6_wifi_network_t *network, const char *passphrase, uint64_t seed)
+{
+    uint8_t psk[32];
+    int n = 0;
+
+    while (n < 32 && network->ssid[n])
+        n++;
+    broken = 0;
+    tune(network->channel);
+    transmit_power(network->channel);
+    set_up_to_send();
+    for (int i = 0; i < 6; i++) {
+        put8((uint16_t)(0x0610 + i), own_address[i]);
+        put8((uint16_t)(0x0618 + i), network->bssid[i]);
+    }
+    put8(0x0102, (get8(0x0102) & 0x0c) | 2);                   /* a station */
+    data_rate = network->signal > -60 ? 0x0b : network->signal > -70 ? 0x08 : 0x04;    /* 54, 24 or 6 Mbps */
+    h6_wpa_psk(passphrase, (const uint8_t *)network->ssid, (uint32_t)n, psk);
+    waiting_length = 0;
+    joining = 1;
+    sta.send = transmit;
+    h6_sta_start(&sta, own_address, network->bssid, (const uint8_t *)network->ssid, n, psk, seed, now_ms());
+}
+
+int h6_wifi_joining(void)
+{
+    return joining;
+}
+
+int h6_wifi_joined(void)
+{
+    return joining && sta.state == H6_STA_UP;
+}
+
+const char *h6_wifi_trouble(void)
+{
+    return joining ? sta.trouble : 0;
+}
+
+void h6_wifi_address(uint8_t mac[6])
+{
+    for (int i = 0; i < 6; i++)
+        mac[i] = own_address[i];
+}
+
+int h6_wifi_receive(uint8_t *ether, int most)
+{
+    packet_t p;
+
+    if (!joining)
+        return 0;
+    h6_sta_tick(&sta, now_ms());
+    for (int n = 0; n < 8; n++) {                              /* beacons must not hold the caller for ever */
+        if (!waiting_length) {
+            waiting_length = bus->receive(bus->ctx, &waiting, 0);
+            if (waiting_length <= 0) {
+                waiting_length = 0;
+                return 0;
+            }
+        }
+        while (next_packet(&waiting, &waiting_length, &p)) {
+            int got = h6_sta_receive(&sta, p.frame, p.length, ether, most);
+            if (got)
+                return got;
+        }
+    }
+    return 0;
+}
+
+int h6_wifi_send(const uint8_t *ether, int length)
+{
+    return joining ? h6_sta_send(&sta, ether, length) : -1;
 }

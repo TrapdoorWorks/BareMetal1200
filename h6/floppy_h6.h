@@ -20,6 +20,8 @@ int h6_menu_showing(void);
  * differs between starts;
  */
 void h6_menu_secret(const uint8_t chip_id[16], uint64_t seed);
+/* the Wi-Fi network and passphrase the stick has: 1 if both are set */
+int h6_menu_wifi(const char **name, const char **pass);
 /* the name for net_config_t.hostname, read off baremetal/network.txt at the first call with a stick in; */
 const char *h6_menu_hostname(void);
 /* and, defined there if at all, what is called when the name changes while the machine is up */

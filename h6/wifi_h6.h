@@ -18,6 +18,8 @@ typedef struct {
     int (*receive)(void *ctx, const uint8_t **data, uint32_t timeout_us);
     uint64_t (*now_us)(void *ctx);
     int out_pipes;                      /* how many bulk OUT endpoints the adapter has */
+    /* queue one transfer on send pipe 0 or 1: 0, or -1 if there is no room. The data is copied */
+    int (*send)(void *ctx, int pipe, const uint8_t *data, int length);
     void *ctx;
 } h6_wifi_bus_t;
 
@@ -52,5 +54,18 @@ int h6_wifi_radio(const char **why);
 int h6_wifi_scan(h6_wifi_network_t *found, int most);
 /* what one transfer from the receive pipe says, added to the list: for h6_wifi_scan() and the test */
 void h6_wifi_heard(const uint8_t *data, int length, int channel, h6_wifi_network_t *found, int *count, int most);
+
+/*
+ * After h6_wifi_radio(): begin joining a WPA2 network the scan heard (wifi_sta_h6.h). It goes on, and is kept up, as
+ * h6_wifi_receive() is called. seed differs from one start to the next
+ */
+void h6_wifi_join(const h6_wifi_network_t *network, const char *passphrase, uint64_t seed);
+int h6_wifi_joining(void);                  /* h6_wifi_join() has been called */
+int h6_wifi_joined(void);                   /* and the keys are agreed */
+const char *h6_wifi_trouble(void);          /* why the last try failed, or 0 */
+void h6_wifi_address(uint8_t mac[6]);
+/* take in what was received, without waiting: an Ethernet frame's length, or 0 */
+int h6_wifi_receive(uint8_t *ether, int most);
+int h6_wifi_send(const uint8_t *ether, int length);     /* 0, or -1 */
 
 #endif

@@ -155,6 +155,17 @@ static struct wifi_pipe {
     uint32_t left;
 } air;
 
+/* its send pipes, the first two, with a few transfers each under way at most */
+#define WIFI_SENDS      8
+#define WIFI_SEND_MOST  2048u
+static struct wifi_out {
+    int dci, address, packet;
+    struct ring ring;
+    uintptr_t buffer[WIFI_SENDS];
+    uint32_t put;
+    volatile uint32_t done;
+} air_out[2];
+
 /* the completion being waited for */
 static uint64_t wait_trb;
 static int wait_code;
@@ -438,6 +449,11 @@ void usb_h6_poll(void)
         if (type == EV_TRANSFER && wifi && slot == wifi->slot && dci == air.dci) {
             air.left = status & 0xffffff;
             air.code = code;
+            continue;
+        }
+
+        if (type == EV_TRANSFER && wifi && slot == wifi->slot && (dci == air_out[0].dci || dci == air_out[1].dci)) {
+            air_out[dci == air_out[0].dci ? 0 : 1].done++;
             continue;
         }
 
@@ -1212,6 +1228,10 @@ static void wifi_start(struct device *d, int total)
             in_address = data8(at + 2);
             in_packet = data8(at + 4) | (data8(at + 5) << 8);
         } else {
+            if (air.out_pipes < 2) {
+                air_out[air.out_pipes].address = data8(at + 2);
+                air_out[air.out_pipes].packet = data8(at + 4) | (data8(at + 5) << 8);
+            }
             air.out_pipes++;
         }
     }
@@ -1225,9 +1245,31 @@ static void wifi_start(struct device *d, int total)
     air.dci = 2 * (in_address & 15) + 1;
     if (air.dci > d->entries)
         d->entries = air.dci;
-    input_clear(1 | (1u << air.dci));
+    uint32_t pipes = 1u << air.dci;
+    air_out[0].dci = air_out[1].dci = 0;
+    for (int i = 0; i < 2 && i < air.out_pipes; i++) {
+        struct wifi_out *o = &air_out[i];
+
+        o->dci = 2 * (o->address & 15);
+        o->put = o->done = 0;
+        if (!ring_new(&o->ring)) {
+            kprintf("[USB] the Wi-Fi adapter could not be set up\n");
+            return;
+        }
+        for (int k = 0; k < WIFI_SENDS; k++)
+            if (!(o->buffer[k] = alloc(WIFI_SEND_MOST, WIFI_SEND_MOST))) {
+                kprintf("[USB] the Wi-Fi adapter could not be set up\n");
+                return;
+            }
+        pipes |= 1u << o->dci;
+        if (o->dci > d->entries)
+            d->entries = o->dci;
+    }
+    input_clear(1 | pipes);
     slot_context(d, 0, 0);
     endpoint_context(air.dci, 6, in_packet, 0, &air.ring, 3072);
+    for (int i = 0; i < 2 && i < air.out_pipes; i++)
+        endpoint_context(air_out[i].dci, 2, air_out[i].packet, 0, &air_out[i].ring, 3072);
     if (command(input, (TRB_CONFIGURE << 10) | ((uint32_t)d->slot << 24), NULL) != CC_SUCCESS) {
         kprintf("[USB] the controller did not accept the Wi-Fi adapter\n");
         return;
@@ -1583,6 +1625,23 @@ uint64_t usb_h6_wifi_now(void *ctx)
 {
     (void)ctx;
     return now_us();
+}
+
+int usb_h6_wifi_send(void *ctx, int pipe, const uint8_t *bytes, int length)
+{
+    (void)ctx;
+    struct wifi_out *o = &air_out[pipe & 1];
+
+    if (!wifi || !o->dci || length <= 0 || length > (int)WIFI_SEND_MOST || o->put - o->done >= WIFI_SENDS)
+        return -1;
+    uint8_t *to = (uint8_t *)o->buffer[o->put % WIFI_SENDS];
+    for (int i = 0; i < length; i++)
+        to[i] = bytes[i];
+    barrier();
+    push(&o->ring, (uintptr_t)to, (uint32_t)length, (TRB_NORMAL << 10) | (1 << 5));
+    o->put++;
+    doorbell(wifi->slot, o->dci);
+    return 0;
 }
 
 int usb_h6_wifi_receive(void *ctx, const uint8_t **data_out, uint32_t timeout_us)

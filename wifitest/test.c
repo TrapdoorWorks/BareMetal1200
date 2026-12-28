@@ -157,9 +157,42 @@ static void listening(void)
     CHECK(count == 1 && !strcmp(found[0].ssid, "Secure") && found[0].security == H6_WIFI_WPA3);
 }
 
+static int sent_pipe, sent_length;
+static uint8_t sent[2048];
+
+static int air_send(void *ctx, int pipe, const uint8_t *data, int length)
+{
+    (void)ctx;
+    sent_pipe = pipe;
+    sent_length = length;
+    memcpy(sent, data, (size_t)length);
+    return 0;
+}
+
+/* joining starts: the first frame has a descriptor whose words cancel out, and the chip has the addresses */
+static void sending(const uint8_t *mac)
+{
+    h6_wifi_network_t network = { "Home", { 2, 0, 0, 0, 0, 10 }, 6, -50, H6_WIFI_WPA2 };
+    uint8_t own[6], ether[64];
+
+    h6_wifi_join(&network, "correct horse", 5);
+    CHECK(h6_wifi_joining() && !h6_wifi_joined() && !h6_wifi_trouble());
+    CHECK(sent_pipe == 0 && sent_length == 32 + 30 && sent[0] == 30 && sent[2] == 32 && sent[3] == 0x8c);
+    CHECK(sent[5] == 0x12 && sent[32] == 0xb0);
+    unsigned sum = 0;
+    for (int i = 0; i < 32; i += 2)
+        sum ^= sent[i] | sent[i + 1] << 8;
+    CHECK(!sum);
+    h6_wifi_address(own);
+    CHECK(!memcmp(own, mac, 6) && !memcmp(regs + 0x610, mac, 6) && !memcmp(regs + 0x618, network.bssid, 6));
+    CHECK((regs[0x102] & 3) == 2);
+    air_length = 0;
+    CHECK(h6_wifi_receive(ether, sizeof ether) == 0 && h6_wifi_send(ether, 60) == -1);
+}
+
 static int wake(h6_wifi_info_t *info, const char **why)
 {
-    static const h6_wifi_bus_t bus = { reg, wait_us, receive, now_us, 2, 0 };
+    static const h6_wifi_bus_t bus = { reg, wait_us, receive, now_us, 2, air_send, 0 };
     memset(regs, 0, sizeof regs);
     memset(pages, 0, sizeof pages);
     regs[0x06] = 0x02;
@@ -192,6 +225,7 @@ int main(void)
     CHECK(!memcmp(pages, firmware + 32, sizeof firmware - 32));
     CHECK(regs[0x80] & 0x40);
     listening();
+    sending(mac);
 
     never_starts = 1;
     CHECK(wake(&info, &why) == -1 && !strcmp(why, "the firmware did not start"));

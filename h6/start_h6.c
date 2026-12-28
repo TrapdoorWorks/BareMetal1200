@@ -444,11 +444,47 @@ int h6_ftp_in_use(const char *path)
 int h6_ftp_screen_busy(void) { return h6_menu_busy(); }
 void h6_ftp_reboot(void) { h6_reboot_request(); }
 
-/* wifi_h6.c, stages 1 and 2: if there is an adapter, wake it with the firmware on the stick, and list what it hears */
+/* join the network set on the Machine page, if it was heard, and wait a little for it. The passphrase is not logged */
+static void wifi_join(const h6_wifi_network_t *found, int count)
+{
+    const char *name, *pass;
+
+    if (!h6_menu_wifi(&name, &pass)) {
+        kprintf("[WIFI] no network and passphrase set: not joining\n");
+        return;
+    }
+    for (int i = 0; i < count; i++) {               /* strongest first */
+        uint32_t k = 0;
+        while (name[k] && found[i].ssid[k] == name[k])
+            k++;
+        if (name[k] || found[i].ssid[k])
+            continue;
+        if (found[i].security != H6_WIFI_WPA2) {
+            kprintf("[WIFI] %s is not a WPA2 network\n", name);
+            return;
+        }
+        uint64_t hz, start = counter_now(&hz);
+        kprintf("[WIFI] joining %s on channel %d\n", name, found[i].channel);
+        h6_wifi_join(&found[i], pass, counter_now(&hz));
+        static uint8_t dropped[1514];
+        while (!h6_wifi_joined() && counter_now(&hz) - start < 10 * hz) {
+            usb_h6_poll();
+            h6_wifi_receive(dropped, sizeof dropped);
+        }
+        if (h6_wifi_joined())
+            kprintf("[WIFI] joined after %u ms\n", (unsigned)((counter_now(&hz) - start) * 1000 / hz));
+        else
+            kprintf("[WIFI] not joined: %s\n", h6_wifi_trouble() ? h6_wifi_trouble() : "no answer yet");
+        return;
+    }
+    kprintf("[WIFI] %s was not heard\n", name);
+}
+
+/* wifi_h6.c, stages 1 to 3: if there is an adapter, wake it with the firmware on the stick, and list what it hears */
 static void wifi_wake(void)
 {
     static uint8_t firmware[H6_WIFI_FIRMWARE_MOST] __attribute__((aligned(64)));
-    static h6_wifi_bus_t bus = { usb_h6_wifi_reg, usb_h6_wifi_wait, usb_h6_wifi_receive, usb_h6_wifi_now, 0, 0 };
+    static h6_wifi_bus_t bus = { usb_h6_wifi_reg, usb_h6_wifi_wait, usb_h6_wifi_receive, usb_h6_wifi_now, 0, usb_h6_wifi_send, 0 };
     share_entry_t file;
     h6_wifi_info_t info;
     const char *why;
@@ -482,6 +518,7 @@ static void wifi_wake(void)
                 found[i].channel, security[found[i].security], found[i].bssid[0], found[i].bssid[1],
                 found[i].bssid[2], found[i].bssid[3], found[i].bssid[4], found[i].bssid[5],
                 found[i].ssid[0] ? found[i].ssid : "(name not told)");
+    wifi_join(found, count);
 }
 
 /* on only if baremetal/api.txt says so */
@@ -715,6 +752,11 @@ void h6_power_poll(void)
     }
 }
 
+static int net_eth_link_now(void)
+{
+    return (ecm_h6_present() && ecm_h6_link() != 0) || h6_wifi_joined();
+}
+
 /* the network, when an adapter is plugged in: an address by DHCP. The configurations cannot say otherwise yet */
 static void network_start(void)
 {
@@ -725,7 +767,7 @@ static void network_start(void)
     for (; name[i] && i < sizeof dhcp.hostname - 1; i++)
         dhcp.hostname[i] = name[i];
     dhcp.hostname[i] = 0;
-    if (ecm_h6_present())
+    if (ecm_h6_present() || h6_wifi_joining())
         h6_net_configure(&dhcp);
 }
 
@@ -750,12 +792,12 @@ static void clock_start(void)
         if (share_read(&file, 0, text, size) == (int32_t)size)
             h6_clock_load((const char *)text, size);
     }
-    if (!ecm_h6_present())
+    if (!ecm_h6_present() && !h6_wifi_joining())
         return;
     uint64_t hz, start = counter_now(&hz);
     while (!h6_clock_known()) {
         uint64_t waited = counter_now(&hz) - start;
-        if (waited >= 12 * hz || (waited >= 6 * hz && !ecm_h6_link()))
+        if (waited >= 12 * hz || (waited >= 6 * hz && !net_eth_link_now()))
             break;
         usb_h6_poll();
         usb_h6_service_ports();
@@ -764,7 +806,7 @@ static void clock_start(void)
         h6_clock_poll();
     }
     kprintf("[H6] clock %s after %u ms%s\n", h6_clock_known() ? "set from the network" : "not set: no time from the network",
-            (unsigned)((counter_now(&hz) - start) * 1000 / hz), ecm_h6_link() ? "" : ", no link");
+            (unsigned)((counter_now(&hz) - start) * 1000 / hz), net_eth_link_now() ? "" : ", no link");
 }
 
 void platform_post_init()
@@ -812,11 +854,11 @@ void platform_post_init()
         h6_write_seed(seed ^ counter_now(&hz));
     }
     h6_cp_init(stick_raw, files_raw, usb_h6_disk_flush);
+    wifi_wake();
     network_start();
     h6_menu_access_convert();
     h6_api_start();
     ftp_start_h6();
-    wifi_wake();
     clock_start();
 }
 
