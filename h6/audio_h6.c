@@ -24,12 +24,10 @@
 #define TARGET          1536                /* what is kept ahead of the DMA after it ran short: 32 ms */
 #define MOST            3072                /* more than this waiting is sound falling behind: new samples are dropped */
 #define LEAST           256
-#define CHIME           (RATE / 4)
 
 static volatile uint16_t *ring;             /* uncached; little-endian, as the DMA reads it */
 static uintptr_t ring_at;
 static uint32_t wr, rd;                     /* frames: next to be written, next the DMA will take */
-static uint32_t chime;
 
 static inline uint16_t le16(int16_t v)
 {
@@ -175,7 +173,6 @@ void h6_audio_init(uintptr_t memory)
         ((volatile uint16_t *)memory)[i] = 0;
     ring = (volatile uint16_t *)memory;
     wr = TARGET;
-    chime = 0;
 
     i2s_start();
     dma_start(memory + FRAMES * 4);
@@ -270,14 +267,6 @@ static void put(uint32_t at, int16_t left, int16_t right)
     ring[at * 2 + 1] = le16(right);
 }
 
-/* two short notes as the machine starts: the way to the TV works, whatever the Amiga then does */
-static int16_t chime_sample(uint32_t i)
-{
-    uint32_t period = i < CHIME / 2 ? RATE / 660 : RATE / 880;
-
-    return (i % period) < period / 2 ? 3000 : -3000;
-}
-
 /* often enough that the ring never runs dry: every turn of the chips' loop */
 void h6_audio_poll(aga_t *aga)
 {
@@ -311,10 +300,6 @@ void h6_audio_poll(aga_t *aga)
             if (wr - rd >= MOST)
                 break;                  /* dropped */
             int16_t left = chunk[2 * i], right = chunk[2 * i + 1];
-            if (chime < CHIME) {
-                left = right = chime_sample(chime);
-                chime++;
-            }
             if (stereo < 100) {
                 int middle = (left + right) / 2;
                 left = (int16_t)(middle + (left - middle) * stereo / 100);

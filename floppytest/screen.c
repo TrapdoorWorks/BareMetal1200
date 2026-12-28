@@ -434,6 +434,28 @@ int main(int argc, char **argv)
         char name[33], word[64];
         CHECK(!saved_wifi(id, name, word) && !strcmp(name, "Upstairs"));
     }
+    {   /* saved networks: each its own passphrase, a saved one heard is chosen, and forgetting */
+        char err[96], name[33], word[64];
+        CHECK(!h6_settings_set("passphrase", "upstairs-pass", err, sizeof err));
+        CHECK(!h6_settings_set("ssid", "Workshop", err, sizeof err));
+        CHECK(!saved_wifi(id, name, word) && !strcmp(name, "Workshop") && !word[0]);    /* not Upstairs's */
+        CHECK(!h6_settings_set("passphrase", "workshop-pass", err, sizeof err));
+        CHECK(!h6_settings_set("ssid", "Upstairs", err, sizeof err));
+        CHECK(!saved_wifi(id, name, word) && !strcmp(word, "upstairs-pass"));           /* its own again */
+        CHECK(!h6_settings_set("ssid", "Workshop", err, sizeof err));
+        h6_menu_wifi_choose(nearby, 5);             /* Workshop is not among them */
+        CHECK(!saved_wifi(id, name, word) && !strcmp(name, "Upstairs") && !strcmp(word, "upstairs-pass"));
+        network_page();
+        click(324, 461);                            /* Scan */
+        picture("saved");
+        uint32_t was = find("baremetal/wifinets.txt", 0)->size;
+        CHECK(was == 2 * H6_WIFI_FILE);
+        click(898, 298);                            /* Forget, beside the one that is out of range */
+        CHECK(find("baremetal/wifinets.txt", 0)->size == H6_WIFI_FILE);
+        CHECK(!saved_wifi(id, name, word) && !strcmp(name, "Upstairs"));   /* the one in use is left alone */
+        key(0x29, 0);                               /* Escape shuts the list */
+    }
+    find("baremetal/wifinets.txt", 0)->there = 0;
     find("baremetal/wifi.txt", 0)->there = 0;     /* none for what follows */
     network_page();
     for (int i = 0; i < 1; i++)

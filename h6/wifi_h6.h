@@ -102,6 +102,8 @@ enum { H6_WIFI_SAY_FIRMWARE, H6_WIFI_SAY_HEARD, H6_WIFI_SAY_YOURS, H6_WIFI_SAY_J
 void h6_wifi_detail(int what, char out[96]);
 
 /* start_h6.c, for the list of networks: listen afresh, then join again as set unless disconnected */
+/* floppy_h6.c: switches to a saved network that was heard, when the one in use was not */
+void h6_menu_wifi_choose(const h6_wifi_network_t *heard, int count);
 void h6_wifi_scan_now(void);
 int h6_wifi_scanned(void);                  /* -1 while listening, else how many were heard */
 const h6_wifi_network_t *h6_wifi_found(int i);      /* strongest first */

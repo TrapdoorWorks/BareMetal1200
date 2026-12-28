@@ -475,6 +475,7 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
 {
     const char *name, *pass;
 
+    h6_menu_wifi_choose(found, count);
     if (!h6_menu_wifi(&name, &pass)) {
         wifi_said = "Give a network name and passphrase.";
         kprintf("[WIFI] no network and passphrase set: not joining\n");

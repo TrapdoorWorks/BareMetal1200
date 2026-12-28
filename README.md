@@ -18,7 +18,7 @@ the same kind of processor cores (Cortex-A53).
 | Starting our own code on the machine | done in [trapdoor-linux](https://github.com/TrapdoorWorks/trapdoor-linux): boot chain, FEL loading, backup and restore |
 | Emu68 on the H6 | runs the 68000 on one core and the chips on a second (`h6/`); seen on a machine |
 | Picture over HDMI | a fixed 720p picture, set up by the boot loader (`hdmi/`); the Amiga's display window fills its height at 4:3, with black bars at the sides |
-| Sound over HDMI | works on the machine (`h6/audio_h6.c`): Paula at 48 kHz, two short notes at the start |
+| Sound over HDMI | works on the machine (`h6/audio_h6.c`): Paula at 48 kHz |
 | Mouse and keyboard | our own USB driver (`h6/usb_h6.c`, tested in QEMU by `usbtest/run.sh`); mouse and keyboard work on a machine, 2026-12-24 |
 | USB sticks | one stick, for the boot files and the hard drive |
 | The other two USB sockets | the leftmost and the internal one by the floppy drive (`h6/ehci_h6.c`, and `h6/ohci_h6.c` for slower devices such as a mouse). On a machine, 2026-12-27: a mouse in the leftmost, the boot drive and a wired adapter in the internal one. A Wi-Fi adapter works in the internal one but slowly, and the leftmost dropped it once after start |

@@ -90,8 +90,12 @@ are not supported yet. Put the chip's firmware on the stick as `baremetal/firmwa
    hidden network has to be typed.
 3. Type the **Passphrase** and press **Join now**.
 
-Only WPA2 networks can be joined: not open, WEP or WPA3-only ones. The passphrase is kept encrypted in
-`baremetal/wifi.txt` and joined again at each start. **Disconnect** leaves the network.
+Only WPA2 networks can be joined: not open, WEP or WPA3-only ones. **Disconnect** leaves the network.
+
+Up to eight networks are saved, each with its own passphrase, encrypted in `baremetal/wifinets.txt` (the one in use is
+also in `baremetal/wifi.txt`). The **Scan** list marks them **Saved**: picking one joins it without typing, and
+**Forget** removes it, also when it is out of range. At start the one in use is joined, or if it is not heard, the last
+used of the saved ones that is.
 
 **Details** shows the adapter, firmware, signal, address and traffic counts. **Save report** writes them, with the log's
 Wi-Fi and USB lines, to `baremetal/wifi-report.txt`. Network names and MAC addresses are left out of the report, and the

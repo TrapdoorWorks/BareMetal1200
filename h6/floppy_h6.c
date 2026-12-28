@@ -608,7 +608,8 @@ static void walk(int way)
 enum { NAME_HOST = 7, NAME_SSID, NAME_PASS, NAME_ACCESS, NAME_IP, NAME_MASK, NAME_GATE, NAME_DNS };  /* naming, after the Hard files page's */
 enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_LINUX, AT_API, AT_FTP, AT_ACCESS, AT_JOIN, AT_LEAVE, AT_ETHER, AT_AIR, AT_DETAILS, AT_SAVE, AT_SHUT,
        AT_AUTO, AT_MANUAL, AT_IP, AT_MASK, AT_GATE, AT_DNS,
-       AT_SCAN, AT_UNSCAN, AT_NET };         /* AT_NET and on: the rows of the list */  /* what is marked, on the Machine or Network page */
+       AT_SCAN, AT_UNSCAN, AT_NET };         /* AT_NET and on: the rows of the list */
+#define AT_FORGET   (AT_NET + 100)              /* and on: the Forget beside a row */  /* what is marked, on the Machine or Network page */
 /* each page's, from the top down */
 static const uint8_t machine_rows[] = { AT_ZONE, AT_LINUX, AT_API, AT_FTP, AT_ACCESS, AT_HOST };
 static const uint8_t network_rows[] = { AT_ETHER, AT_AIR, AT_SSID, AT_PASS, AT_SCAN, AT_JOIN, AT_LEAVE, AT_DETAILS,
@@ -623,8 +624,14 @@ static int details;                             /* the Wi-Fi details popup is up
 static volatile int want_report;                /* to be written to the drive */
 static int listing;                             /* the list of networks is up: the row or button marked */
 #define LIST_ROWS   10
+#define SAVED_MOST  8                           /* the saved networks: fewer than the rows, so all can be shown */
+struct list_row { int found, saved; };          /* which one heard, which one saved; -1: neither */
 static void draw_list(volatile uint32_t *tv);
-static int list_rows(uint8_t row[LIST_ROWS]);
+static int list_rows(struct list_row row[LIST_ROWS]);
+static int row_joins(const struct list_row *row);
+static struct { char ssid[H6_WIFI_SSID_MOST + 1], pass[H6_WIFI_PASS_MOST + 1]; } nets[SAVED_MOST];
+static int saved_count;                         /* the last used first */
+static int want_forget;                         /* 1 and on: the saved network to drop */
 static int manual;                              /* the address is set by hand */
 static char by_hand[4][16];                     /* IP address, netmask, gateway, DNS server: "" for none */
 static const char *const by_hand_keys[4] = { "ip=", "netmask=", "gateway=", "dns=" };
@@ -711,6 +718,104 @@ static void access_load(const uint8_t *salt)
     h6_access_parse(&access_now, text, size < 0 ? 0 : (uint32_t)size, salt);
 }
 
+static int machine_write(const char *path, const void *data, uint32_t size);
+
+static int saved_index(const char *name)
+{
+    for (int i = 0; i < saved_count; i++)
+        if (same_text(nets[i].ssid, name))
+            return i;
+    return -1;
+}
+
+/* to the front of the list; past the end the one used longest ago is dropped */
+static void saved_front(const char *name, const char *pass)
+{
+    char n[H6_WIFI_SSID_MOST + 1], p[H6_WIFI_PASS_MOST + 1];
+    int i, at = saved_index(name);
+
+    for (i = 0; (n[i] = name[i]); i++)
+        ;
+    for (i = 0; (p[i] = pass[i]); i++)
+        ;
+    if (at < 0)
+        at = saved_count < SAVED_MOST ? saved_count++ : SAVED_MOST - 1;
+    for (; at; at--)
+        nets[at] = nets[at - 1];
+    for (i = 0; (nets[0].ssid[i] = n[i]); i++)
+        ;
+    for (i = 0; (nets[0].pass[i] = p[i]); i++)
+        ;
+}
+
+/* baremetal/wifinets.txt: each one sealed as wifi.txt is, one after another. wifi.txt is the one in use */
+static uint8_t saved_file[SAVED_MOST * H6_WIFI_FILE];
+
+static void saved_load(void)
+{
+    int size = read_small("baremetal/wifinets.txt", saved_file, sizeof saved_file);
+
+    saved_count = 0;
+    for (int at = 0; have_chip_id && at + H6_WIFI_FILE <= size && saved_count < SAVED_MOST; at += H6_WIFI_FILE)
+        if (!h6_wifi_open(chip_id, saved_file + at, H6_WIFI_FILE, nets[saved_count].ssid, nets[saved_count].pass) &&
+            nets[saved_count].ssid[0])
+            saved_count++;
+    if (ssid[0] && passphrase[0] && saved_index(ssid) < 0)      /* one saved before there was a list */
+        saved_front(ssid, passphrase);
+}
+
+static int saved_write(void)
+{
+    uint64_t now, hz;
+    int count = saved_count ? saved_count : 1;  /* none: one empty one */
+
+    ticks(&now, &hz);
+    for (int i = 0; i < count; i++)
+        h6_wifi_seal(chip_id, (now ^ wifi_seed) + (uint64_t)i, saved_count ? nets[i].ssid : "",
+                     saved_count ? nets[i].pass : "", saved_file + i * H6_WIFI_FILE);
+    return machine_write("baremetal/wifinets.txt", saved_file, (uint32_t)(count * H6_WIFI_FILE));
+}
+
+/* the name and passphrase in use, both to the stick and, when both are set, into the saved ones */
+static int wifi_keep(const char *name, const char *pass)
+{
+    static uint8_t file[H6_WIFI_FILE];
+    char n[H6_WIFI_SSID_MOST + 1], p[H6_WIFI_PASS_MOST + 1];
+    uint64_t now, hz;
+    int i;
+
+    for (i = 0; (n[i] = name[i]); i++)
+        ;
+    for (i = 0; (p[i] = pass[i]); i++)
+        ;
+    ticks(&now, &hz);
+    h6_wifi_seal(chip_id, now ^ wifi_seed, n, p, file);
+    if (machine_write("baremetal/wifi.txt", file, sizeof file))
+        return -1;
+    for (i = 0; (ssid[i] = n[i]); i++)
+        ;
+    for (i = 0; (passphrase[i] = p[i]); i++)
+        ;
+    if (!n[0] || !p[0])
+        return 0;
+    saved_front(n, p);
+    return saved_write();
+}
+
+static void forget(int which)
+{
+    if (which < 0 || which >= saved_count)
+        return;
+    int current = same_text(nets[which].ssid, ssid);
+    for (int i = which; i + 1 < saved_count; i++)
+        nets[i] = nets[i + 1];
+    saved_count--;
+    if (saved_write() || !current || wifi_keep("", ""))
+        return;
+    if (h6_wifi_joined())
+        h6_wifi_join_now();                     /* leaves it, for another saved one if there is one */
+}
+
 /* what the stick says, or with no such file the defaults. tell: the network is told of a new name */
 static void machine_load(int tell)
 {
@@ -765,6 +870,7 @@ static void machine_load(int tell)
     size = read_small("baremetal/wifi.txt", data, sizeof data);
     if (size >= 0 && have_chip_id)
         h6_wifi_open(chip_id, data, (uint32_t)size, ssid, passphrase);
+    saved_load();
     access_load(0);
     if (!same_text(name, host)) {
         for (int i = 0; i <= HOST_MOST; i++)
@@ -949,9 +1055,6 @@ static void machine_accept(void)
         for (int i = 0; i < (int)sizeof typed; i++)
             typed[i] = 0;
     } else if (what == NAME_SSID || what == NAME_PASS) {
-        static uint8_t file[H6_WIFI_FILE];
-        uint64_t now, hz;
-
         if (what == NAME_PASS && n && n < 8) {
             typed_why = "A passphrase is 8 to 63 characters";
             return;
@@ -963,14 +1066,13 @@ static void machine_accept(void)
                 machine_note[i] = why[i];
             return;
         }
-        ticks(&now, &hz);
-        h6_wifi_seal(chip_id, now ^ wifi_seed, what == NAME_SSID ? typed : ssid, what == NAME_PASS ? typed : passphrase,
-                     file);
-        if (machine_write("baremetal/wifi.txt", file, sizeof file))
-            return;
-        char *to = what == NAME_SSID ? ssid : passphrase;
-        for (int i = 0; i <= n; i++)
-            to[i] = typed[i];
+        if (what == NAME_PASS) {
+            wifi_keep(ssid, typed);
+        } else {
+            int at = saved_index(typed);
+            /* another network: its own passphrase, or none. The first name given keeps what was typed before it */
+            wifi_keep(typed, at >= 0 ? nets[at].pass : !ssid[0] || same_text(typed, ssid) ? passphrase : "");
+        }
     }
 }
 
@@ -1010,6 +1112,21 @@ int h6_menu_link(void)
 {
     machine_load(0);
     return link_choice;
+}
+
+/* before joining: when the one in use was not heard, the last used of the saved ones that was */
+void h6_menu_wifi_choose(const h6_wifi_network_t *heard, int count)
+{
+    machine_load(0);
+    for (int i = 0; ssid[0] && passphrase[0] && i < count; i++)
+        if (same_text(heard[i].ssid, ssid))
+            return;
+    for (int k = 0; k < saved_count; k++)
+        for (int i = 0; i < count; i++)
+            if (heard[i].security == H6_WIFI_WPA2 && same_text(heard[i].ssid, nets[k].ssid)) {
+                wifi_keep(nets[k].ssid, nets[k].pass);
+                return;
+            }
 }
 
 int h6_menu_wifi(const char **name, const char **pass)
@@ -1208,8 +1325,11 @@ static void choose_machine(int which)
         listing = 0;
         return;
     }
-    if (which >= AT_NET && which < AT_NET + H6_WIFI_NETWORKS) {
-        const h6_wifi_network_t *n = h6_wifi_found(which - AT_NET);
+    if (which >= AT_NET && which < AT_NET + LIST_ROWS) {
+        struct list_row row[LIST_ROWS];
+        if (which - AT_NET >= list_rows(row) || row[which - AT_NET].found < 0)
+            return;
+        const h6_wifi_network_t *n = h6_wifi_found(row[which - AT_NET].found);
         listing = 0;
         machine_note[0] = 0;
         for (typed_length = 0; n->ssid[typed_length]; typed_length++)
@@ -1217,7 +1337,20 @@ static void choose_machine(int which)
         typed[typed_length] = 0;
         naming = NAME_SSID;                     /* as if typed and Return pressed */
         want_machine = 1;
-        machine_cursor = AT_PASS;
+        if (row[which - AT_NET].saved >= 0) {   /* nothing to type: join it */
+            h6_wifi_join_now();
+            machine_cursor = AT_JOIN;
+        } else {
+            machine_cursor = AT_PASS;
+        }
+        return;
+    }
+    if (which >= AT_FORGET && which < AT_FORGET + LIST_ROWS) {
+        struct list_row row[LIST_ROWS];
+        if (which - AT_FORGET < list_rows(row) && row[which - AT_FORGET].saved >= 0) {
+            want_forget = 1 + row[which - AT_FORGET].saved;
+            listing = AT_UNSCAN;
+        }
         return;
     }
     if (which >= AT_AUTO && which <= AT_DNS && none_marked())
@@ -1322,19 +1455,22 @@ static void press_machine(uint8_t k)
     while (at < count - 1 && rows[at] != machine_cursor)
         at++;
     if (listing) {                              /* as has the list */
-        uint8_t row[LIST_ROWS];
-        int rows_shown = list_rows(row), on = rows_shown;       /* rows_shown: the Close button */
-        for (int i = 0; i < rows_shown; i++)
-            if (listing == AT_NET + row[i])
-                on = i;
+        struct list_row row[LIST_ROWS];
+        int shown = list_rows(row);
+        int forgetting = listing >= AT_FORGET;
+        int on = listing == AT_UNSCAN ? shown : listing - (forgetting ? AT_FORGET : AT_NET);
         if (k == KEY_ESCAPE) {
             listing = 0;
         } else if (k == KEY_UP || k == KEY_DOWN) {
             int step = k == KEY_UP ? -1 : 1, next = on;
             do                                  /* round and round: the rows, then Close */
-                next = (next + step + rows_shown + 1) % (rows_shown + 1);
-            while (next < rows_shown && h6_wifi_found(row[next])->security != H6_WIFI_WPA2);
-            listing = next == rows_shown ? AT_UNSCAN : AT_NET + row[next];
+                next = (next + step + shown + 1) % (shown + 1);
+            while (next < shown && !row_joins(&row[next]) && row[next].saved < 0);
+            listing = next == shown ? AT_UNSCAN : (row_joins(&row[next]) ? AT_NET : AT_FORGET) + next;
+        } else if (k == KEY_RIGHT && on < shown && row[on].saved >= 0) {
+            listing = AT_FORGET + on;
+        } else if (k == KEY_LEFT && on < shown && row_joins(&row[on])) {
+            listing = AT_NET + on;
         } else if (k == KEY_RETURN || k == KEY_ENTER) {
             choose_machine(listing);
         }
@@ -1444,6 +1580,8 @@ static int running(const char *name)
 
 static void take_disks(void);
 static int strip_shown(void);
+static int drive_rows(void);
+static int drives_offered(void);
 static int running_machine(void);
 
 static void open_settings(void)
@@ -1687,8 +1825,8 @@ static void press_configs(uint8_t k)
 
     if (drop >= 0 && !settings) {
         press_drop(k);
-    } else if (!settings && !asking && !setup_asking && k >= 0x1e && k <= 0x27 && strip_shown() &&
-               (k == 0x27 ? 0 : k - 0x1e + 1) < units) {
+    } else if (!settings && !asking && !setup_asking && k >= 0x1e && k <= 0x27 && drives_offered() &&
+               (k == 0x27 ? 0 : k - 0x1e + 1) < drive_rows()) {
         want_pick = (k == 0x27 ? 0 : k - 0x1e + 1) + 1;
     } else if (setup_asking) {
         if (k == KEY_RETURN || k == KEY_ENTER)
@@ -3698,14 +3836,36 @@ static int next_disk(const char *path, char *out);
 static int strip_shown(void);
 
 /* the running Amiga's floppy drives, below the list: a disk goes in or out at once */
+/* the running one has the drives it started with; another, those its settings give it */
+static int drive_rows(void)
+{
+    return strip_shown() ? units : edit.floppydrives;
+}
+
+static int drives_offered(void)
+{
+    return config_count && usb_h6_disk_sectors();
+}
+
 static void draw_drives(volatile uint32_t *tv, int x, int y, int w)
 {
     char next[H6_CONFIG_PATH_MAX + 1];
+    int rows = drive_rows();
 
-    text(tv, x + 12, y + 10, 400, "Floppy drives of the running Amiga", 0, FAINT, FIELD);
-    for (int d = 0; d < units; d++) {
+    /* the chosen configuration's details, then its drives */
+    static const uint8_t shown[] = { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_VIDEO };
+    text(tv, x + 12, y + 6, w - 24, edit_name, 1, INK, FIELD);
+    for (int i = 0; i < (int)sizeof shown; i++) {
+        int at = x + 12 + i / 3 * (w / 2), line = y + 30 + i % 3 * 20;
+        text(tv, at, line, 140, labels[shown[i]], 0, FAINT, FIELD);
+        const char *value = value_of(shown[i]);
+        text(tv, at + 148, line, w / 2 - 168, value[0] ? value : "none", 0, value[0] ? INK : FAINT, FIELD);
+    }
+    if (!rows)
+        text(tv, x + 12, y + 100, w - 24, "No floppy drives: Settings gives it some", 0, FAINT, FIELD);
+    for (int d = 0; d < rows; d++) {
         const char *path = disk_of(&edit, d);
-        int at = y + 40 + d * 38, n = 0;
+        int at = y + 96 + d * 34, n = 0;
         char label[4] = { 'D', 'F', (char)('0' + d), 0 }, name[NAME_MOST * 2];
 
         if (inside(path, "floppies/"))
@@ -3791,7 +3951,7 @@ static void draw_configs(volatile uint32_t *tv)
     int below = top_y + 30 + TABLE_ROWS * ROW_H + 20;
     box(tv, left, below, left_w, foot - below - 10, FIELD, 1);
     if (config_count)
-        (strip_shown() ? draw_drives : draw_summary)(tv, left, below, left_w);
+        (drives_offered() ? draw_drives : draw_summary)(tv, left, below, left_w);
 
     for (int i = 0; i < ACTIONS; i++) {
         const char *label = i == ACT_START && config_count && running(edit_name) ? "Restart" :
@@ -3810,6 +3970,7 @@ static void draw_configs(volatile uint32_t *tv)
         text(tv, left, foot, BOX_W - 48, cp_note, 0, INK, PANEL);
     else
         text(tv, left, foot, BOX_W - 48, strip_shown() ? "0 to 3 change a floppy; Return opens Settings; the side button twice goes straight to DF0" :
+             drives_offered() ? "Up and Down pick, Right to the actions, 0 to 3 change a floppy, Return opens Settings" :
              "Up and Down pick, Right to the actions, Return opens Settings, Tab next page",
              0, FAINT, PANEL);
 
@@ -4152,51 +4313,86 @@ static void field(volatile uint32_t *tv, int x, int y, int label_w, int w, int h
         spot(x + label_w, y, w, high, MACHINE, which);
 }
 
-/* the networks to show: named, each name once (the strongest), as many as fit */
-static int list_rows(uint8_t row[LIST_ROWS])
+static int row_joins(const struct list_row *row)
 {
-    int count = h6_wifi_scanned(), n = 0;
+    return row->found >= 0 && h6_wifi_found(row->found)->security == H6_WIFI_WPA2;
+}
 
-    for (int i = 0; i < count && n < LIST_ROWS; i++) {
+/* the networks to show: those heard, each name once (the strongest), then the saved ones not heard. Room is kept for
+ * every saved one, so that any can be forgotten */
+static int list_rows(struct list_row row[LIST_ROWS])
+{
+    int count = h6_wifi_scanned(), n = 0, saved_away = 0;
+    int away[SAVED_MOST];
+
+    if (count < 0)
+        return 0;                               /* still listening */
+    for (int k = 0; k < saved_count; k++) {
+        int i = 0;
+        while (i < count && !same_text(h6_wifi_found(i)->ssid, nets[k].ssid))
+            i++;
+        away[k] = i == count;
+        saved_away += away[k];
+    }
+    int others = LIST_ROWS - saved_count;
+    for (int i = 0; i < count && n < LIST_ROWS - saved_away; i++) {
         const char *name = h6_wifi_found(i)->ssid;
         int seen = !name[0];
-        for (int j = 0; j < n && !seen; j++)
-            seen = same_text(name, h6_wifi_found(row[j])->ssid);
-        if (!seen)
-            row[n++] = (uint8_t)i;
+        for (int j = 0; j < i && !seen; j++)
+            seen = same_text(name, h6_wifi_found(j)->ssid);
+        if (seen)
+            continue;
+        int k = saved_index(name);
+        if (k < 0) {
+            if (others <= 0)
+                continue;
+            others--;
+        }
+        row[n].found = i;
+        row[n++].saved = k;
     }
+    for (int k = 0; k < saved_count && n < LIST_ROWS; k++)
+        if (away[k]) {
+            row[n].found = -1;
+            row[n++].saved = k;
+        }
     return n;
 }
 
 static void draw_list(volatile uint32_t *tv)
 {
     static const char *const security[] = { "open", "WEP", "WPA", "WPA2", "WPA3" };
-    int left = TV_W / 2 - 340, top = TV_H / 2 - 225;
-    uint8_t row[LIST_ROWS];
-    int count = h6_wifi_scanned(), rows_shown = list_rows(row);
+    int left = TV_W / 2 - 340, top = TV_H / 2 - 270;
+    struct list_row row[LIST_ROWS];
+    int count = h6_wifi_scanned(), shown = list_rows(row);
 
     spot_count = 0;                     /* nothing behind it can be clicked */
     dim(tv);
-    box(tv, left, top, 680, 450, PANEL, 0);
+    box(tv, left, top, 680, 540, PANEL, 0);
     fill(tv, left + 2, top + 2, 676, 3, ACCENT);
     text(tv, left + 24, top + 22, 400, "Wi-Fi networks", 1, INK, PANEL);
     if (count < 0)
         text(tv, left + 24, top + 70, 630, "Listening. The Amiga waits a few seconds...", 0, INK, PANEL);
-    else if (!rows_shown)
+    else if (!shown)
         text(tv, left + 24, top + 70, 630, "None heard.", 0, INK, PANEL);
-    for (int i = 0; i < rows_shown; i++) {
-        const h6_wifi_network_t *n = h6_wifi_found(row[i]);
-        int on = n->security == H6_WIFI_WPA2, y = top + 62 + i * 30;
-        uint32_t face = listing == AT_NET + row[i] ? ACCENT : PANEL, ink = on ? INK : FAINT;
-        fill(tv, left + 16, y - 3, 648, 29, face);
-        text(tv, left + 24, y, 360, n->ssid, 0, ink, face);
-        text(tv, left + 400, y, 120, n->signal > -60 ? "good" : n->signal > -75 ? "fair" : "weak", 0, ink, face);
-        text(tv, left + 530, y, 130, security[n->security], 0, ink, face);
+    for (int i = 0; i < shown; i++) {
+        const h6_wifi_network_t *n = row[i].found >= 0 ? h6_wifi_found(row[i].found) : 0;
+        int on = row_joins(&row[i]), y = top + 62 + i * 34, kept = row[i].saved >= 0;
+        uint32_t face = listing == AT_NET + i ? ACCENT : PANEL, ink = on ? INK : FAINT;
+        fill(tv, left + 16, y - 6, kept ? 510 : 648, 32, face);
+        text(tv, left + 24, y, 200, n ? n->ssid : nets[row[i].saved].ssid, 0, ink, face);
+        text(tv, left + 240, y, 80, kept ? "Saved" : "", 0, ink, face);
+        text(tv, left + 340, y, 124, !n ? "not in range" : n->signal > -60 ? "good" : n->signal > -75 ? "fair" : "weak",
+             0, ink, face);
+        text(tv, left + 470, y, 56, n ? security[n->security] : "", 0, ink, face);
         if (on)
-            spot(left + 16, y - 3, 648, 29, MACHINE, AT_NET + row[i]);
+            spot(left + 16, y - 6, kept ? 510 : 648, 32, MACHINE, AT_NET + i);
+        if (kept)
+            button(tv, left + 540, y - 5, 116, "Forget", listing == AT_FORGET + i, MACHINE, AT_FORGET + i);
     }
-    text(tv, left + 24, top + 372, 630, "Only WPA2 networks can be joined.", 0, FAINT, PANEL);
-    button(tv, left + 476, top + 404, 180, "Close", listing == AT_UNSCAN, MACHINE, AT_UNSCAN);
+    text(tv, left + 24, top + 420, 630, "A saved network joins without typing.", 0, FAINT, PANEL);
+    text(tv, left + 24, top + 446, 630, "Only WPA2 networks can be joined.", 0, FAINT, PANEL);
+    button(tv, left + 476, top + 492, 180, "Close", listing == AT_UNSCAN, MACHINE, AT_UNSCAN);
 }
 
 static const char *const wifi_rows[] = {
@@ -4825,7 +5021,7 @@ static int menu_poll(volatile uint32_t *tv)
         want_load = want_save = want_default = want_named = want_delete = want_setup = want_ok = want_stop = 0;
         want_hf_name = want_hf_delete = want_hf_cancel = hf_asking = 0;
         want_swap = 0;
-        want_machine = want_access = want_link = want_report = details = listing = machine_cursor = 0;
+        want_machine = want_access = want_link = want_report = details = listing = machine_cursor = want_forget = 0;
         machine_note[0] = 0;
         machine_load(1);
         drop = -1;
@@ -4879,6 +5075,12 @@ static int menu_poll(volatile uint32_t *tv)
         if (naming >= NAME_HOST)
             machine_accept();
     }
+    if (want_forget) {
+        int which = want_forget - 1;
+        want_forget = 0;
+        forget(which);
+        want_draw = 1;
+    }
     if (want_report) {
         want_report = 0;
         report_write();
@@ -4923,7 +5125,9 @@ static int menu_poll(volatile uint32_t *tv)
     if (want_pick) {
         int d = want_pick - 1;
         want_pick = 0;
-        if (!settings && drop < 0 && !naming && !asking && !setup_asking && strip_shown() && d < units) {
+        /* from the side button it is the running Amiga's drive that is meant, so no other */
+        if (!settings && drop < 0 && !naming && !asking && !setup_asking && d < drive_rows() &&
+            (quick_return ? strip_shown() : drives_offered())) {
             page = 2;
             scan_choices();
             open_list(SET_DF0 + d);
@@ -4934,9 +5138,12 @@ static int menu_poll(volatile uint32_t *tv)
     }
     if (want_swap) {
         want_swap = 0;
-        apply_disks();
+        int live = running(edit_name);      /* another's disks go into its file, to be there at its start */
+        disk_kept = 0;
+        if (live)
+            apply_disks();
         save();
-        if (running_machine() && disk_kept) {
+        if (live && disk_kept) {
             for (int d = 0; d < units; d++)
                 if (disk_kept & 1 << d)
                     kept(d);            /* over save()'s "Saved." */
@@ -5112,7 +5319,7 @@ int h6_menu_busy(void)
     if (!up)
         return 0;                   /* what was being asked when it closed is gone with it */
     return naming || asking || setup_asking || hf_asking || drop >= 0 || want_ok || want_save || want_default ||
-           want_named || want_delete || want_setup || want_use || want_machine || want_access || want_link || want_report || want_swap || want_close ||
+           want_named || want_delete || want_setup || want_use || want_machine || want_access || want_link || want_forget || want_report || want_swap || want_close ||
            want_hf_name || want_hf_delete || want_hf_cancel || (settings && !unedited());
 }
 
