@@ -32,6 +32,7 @@
 #include "dosdir_h6.h"
 #include "config_write_h6.h"
 #include "usb_h6.h"
+#include "wifi_h6.h"
 #include "ecm_h6.h"
 #include "access_h6.h"
 #include "secret_h6.h"
@@ -3738,8 +3739,10 @@ static void network_status(char out[96])
         do { d[--k] = (char)('0' + v % 10); v /= 10; } while (v); \
         PUT(d + k); \
     } while (0)
-    if (!s.present) {
-        PUT("No USB network adapter found.");
+    if (!s.present && usb_h6_wifi_present()) {
+        PUT(h6_wifi_joined() ? "Network over Wi-Fi." : "No wired network adapter.");
+    } else if (!s.present) {
+        PUT("No network adapter found.");
     } else {
         PUT("Adapter ");
         for (int i = 0; i < 6; i++) {
@@ -3916,10 +3919,12 @@ static void draw(volatile uint32_t *tv)
              "Up and Down pick a field, Return types in it, Tab turns the page, Esc closes", 0,
              machine_note[0] ? INK : FAINT, PANEL);
 
-        /* Wi-Fi: only the place to keep it, for now */
+        /* Wi-Fi: what became of joining at start-up, and the name and password for it */
         text(tv, BOX_X + 24, BOX_Y + 405, 60, "Wi-Fi", 1, INK, PANEL);
-        text(tv, BOX_X + 100, BOX_Y + 405, 510,
-             "Nothing connects yet: there is no Wi-Fi driver.", 0, FAINT, PANEL);
+        const char *wifi = !usb_h6_wifi_present() ? "No Wi-Fi adapter found." :
+                           h6_wifi_joined() ? "Connected. A plugged-in cable is used first." :
+                           "Not connected. It is joined at start-up.";
+        text(tv, BOX_X + 100, BOX_Y + 405, 510, wifi, 0, FAINT, PANEL);
         button(tv, BOX_X + 620, BOX_Y + 398, 260, linux_armed ? "Press again to restart" : "Restart into Linux",
                machine_cursor == AT_LINUX, MACHINE, AT_LINUX);
         field(tv, BOX_X + 24, BOX_Y + 436, 130, BOX_W - 178, 30, "SSID", ssid, AT_SSID);

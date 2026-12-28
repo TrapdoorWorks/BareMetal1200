@@ -206,6 +206,8 @@ int h6_floppy_release(int d) { (void)d; return 0; }
 int h6_disk_eject(int d) { (void)d; return 0; }
 void h6_disk_change(int d, const share_entry_t *f, const void *a, uint32_t s, int o) { (void)d; (void)f; (void)a; (void)s; (void)o; }
 void ecm_h6_stats(struct ecm_h6_stats *s) { memset(s, 0, sizeof *s); }
+int usb_h6_wifi_present(void) { return 1; }
+int h6_wifi_joined(void) { return 1; }
 int net_present(void) { return 0; }
 void ns_status(net_status_t *s) { memset(s, 0, sizeof *s); }
 
