@@ -660,6 +660,11 @@ function watchFile() {
 
 var newSize = "500", newKind = ".vhd";
 
+/* the API's hd0 and hd1 are the settings' Device 0 and Device 1 */
+function deviceName(name) {
+    return name.replace(/^hd(?=[0-9])/, "Device ");
+}
+
 /* the drives in harddrives: hard files, and folders */
 function drawFiles() {
     var call = function (method, name, verb, said, long) {
@@ -673,14 +678,12 @@ function drawFiles() {
     };
     var used = function (name) {
         return hardDrives.filter(function (d) { return d.image === "harddrives/" + name; })
-            .map(function (d) { return d.name; }).join(" ");
+            .map(function (d) { return deviceName(d.name); }).join(", ");
     };
     var isFile = function (name) { return /\.(vhd|hdf)$/i.test(name); };
     var names = files.hardfiles.filter(function (path) { return path.indexOf("harddrives/") === 0; })
         .map(function (path) { return path.slice(path.indexOf("/") + 1); });
-    var list = fileList("hardfiles", names, function (name) {
-        return isFile(name) ? used(name) : ("folder " + used(name)).trim();
-    });
+    var list = fileList("hardfiles", names, used);
     var file = marked.hardfiles;
     /* the running Amiga's own are left alone; folders, and what is in them, are not managed from here but by FTP */
     var off = !file || !isFile(file) || file.indexOf("/") >= 0 || (info.state !== "stopped" && !!used(file));
@@ -743,7 +746,7 @@ function drawHardFiles() {
         var size = select([["64", "64 MB"], ["256", "256 MB"], ["1024", "1 GB"], ["2048", "2 GB"]], cpSize,
             function (value) { cpSize = value; });
         return make("div", { className: "box" }, [
-            make("div", { className: "row" }, [make("label", { textContent: drive.name }),
+            make("div", { className: "row" }, [make("label", { textContent: deviceName(drive.name) }),
                                                make("span", { className: "name", textContent: drive.image })]),
             make("div", { className: "row" }, [make("label", { textContent: "Checkpoint" }),
                                                make("span", { className: "name", textContent: checkpointText(drive) })]),
@@ -916,7 +919,8 @@ function fileList(kind, names, note) {
                     marked[kind] = name;
                     draw();
                 }
-            }, [make("td", { textContent: name }), make("td", { textContent: note(name) })]);
+            }, [make("td", { textContent: kind === "hardfiles" && !/\.(vhd|hdf)$/i.test(name) ? name + "/" : name }),
+                make("td", { textContent: note(name) })]);
         })));
 }
 
