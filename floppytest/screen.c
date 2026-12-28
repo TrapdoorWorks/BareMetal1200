@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../h6/wifi_h6.h"
 #include "aga/chipset.h"
 #include "clock_h6.h"
 #include "floppy_h6.h"
@@ -205,9 +206,51 @@ int h6_floppy_ready(int d) { (void)d; return 0; }
 int h6_floppy_release(int d) { (void)d; return 0; }
 int h6_disk_eject(int d) { (void)d; return 0; }
 void h6_disk_change(int d, const share_entry_t *f, const void *a, uint32_t s, int o) { (void)d; (void)f; (void)a; (void)s; (void)o; }
+void h6_wifi_detail(int what, char out[96])
+{
+    static const char *const say[] = { "running, version 28.0", "7 heard", "heard on channel 6, -78 dBm, weak",
+                                       "password step failed", "sent 41, refused 0, heard 12, to us 0" };
+    strcpy(out, say[what]);
+}
+void usb_h6_adapter_where(int which, char out[24]) { (void)which; strcpy(out, "socket 1"); }
+uint32_t h6_log_read(uint32_t from, char *out, uint32_t max, uint32_t *first)
+{
+    static const char log[] = "[H6] something else\n[WIFI]   -40 dBm  channel 1  WPA2  aa:bb:cc:dd:ee:ff  Neighbours\n"
+                              "[WIFI] joining HomeNet on channel 6\n[WIFI] address 08:be:ac:45:f6:ac\n";
+    uint32_t n = from < sizeof log - 1 ? (uint32_t)sizeof log - 1 - from : 0;
+    if (n > max)
+        n = max;
+    memcpy(out, log + from, n);
+    *first = from;
+    return n;
+}
+static int scans;
+static const h6_wifi_network_t nearby[] = {
+    { "HomeNet", { 0 }, 6, -48, H6_WIFI_WPA2 }, { "Upstairs", { 0 }, 1, -66, H6_WIFI_WPA2 },
+    { "CoffeeShop", { 0 }, 11, -70, H6_WIFI_OPEN }, { "HomeNet", { 0 }, 11, -80, H6_WIFI_WPA2 },
+    { "OldRouter", { 0 }, 3, -82, H6_WIFI_WEP },
+};
+void h6_wifi_scan_now(void) { scans++; }
+int h6_wifi_scanned(void) { return 5; }
+const h6_wifi_network_t *h6_wifi_found(int i) { return &nearby[i]; }
+static int odd_wifi;                    /* an adapter with no driver, and no other */
 void ecm_h6_stats(struct ecm_h6_stats *s) { memset(s, 0, sizeof *s); }
-int usb_h6_wifi_present(void) { return 1; }
+int usb_h6_wifi_present(void) { return !odd_wifi; }
 int h6_wifi_joined(void) { return 1; }
+static int joins, leaves, picked;
+const char *usb_h6_adapter(int which, int *supported)
+{
+    struct ecm_h6_stats wired;
+    ecm_h6_stats(&wired);
+    *supported = !(which && odd_wifi);
+    if (!which)
+        return wired.present && !odd_wifi ? "USB 10/100/1000 LAN" : 0;
+    return odd_wifi ? "802.11n WLAN Adapter 0bda:8176" : "802.11n WLAN Adapter";
+}
+void h6_link_choose(int which) { picked = which; }
+void h6_wifi_disconnect(void) { leaves++; }
+void h6_wifi_join_now(void) { joins++; }
+const char *h6_wifi_result(void) { return "Not connected."; }
 int net_present(void) { return 0; }
 void ns_status(net_status_t *s) { memset(s, 0, sizeof *s); }
 
@@ -277,14 +320,24 @@ static void picture(const char *name)
     fclose(f);
 }
 
-/* the popup opened afresh, on the Machine page */
-static void machine_page(void)
+/* the popup opened afresh, on the Network page */
+static void network_page(void)
 {
     h6_menu_close();
     poll();
     h6_menu_open();
     poll();
     click(540, 112);            /* its tab */
+}
+
+/* and on the Machine page */
+static void machine_page(void)
+{
+    h6_menu_close();
+    poll();
+    h6_menu_open();
+    poll();
+    click(664, 112);            /* its tab */
 }
 
 static const uint8_t id[16] = { 0x82, 0xc0, 0x00, 0x04, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc };
@@ -312,8 +365,7 @@ int main(int argc, char **argv)
 
     /* into Linux: two presses, and moving away takes the first one back */
     machine_page();
-    for (int i = 0; i < 4; i++)
-        key(DOWN, 0);
+    key(DOWN, 0);
     key(RETURN, 0);
     picture("linux-armed");
     CHECK(!to_linux);
@@ -322,10 +374,97 @@ int main(int argc, char **argv)
     key(RETURN, 0);
     CHECK(to_linux == 1);
 
+    /* Join now asks the machine to join, and needs no typing */
+    network_page();
+    picture("network");
+    odd_wifi = 1;
+    network_page();
+    picture("unsupported");
+    {
+        int before = picked;
+        click(130, 280);                          /* the Wi-Fi mark, with no adapter for it */
+        CHECK(picked == before);
+        int joined = joins, left = leaves;
+        click(424, 429), click(538, 429);         /* Join now and Disconnect, greyed */
+        CHECK(joins == joined && leaves == left);
+    }
+    odd_wifi = 0;
+    network_page();
+    click(637, 429);                              /* Details */
+    picture("details");
+    key(RETURN, 0);                               /* Save report */
+    {
+        struct file *r = find("baremetal/wifi-report.txt", 0);
+        CHECK(r != 0);
+        if (r) {
+            r->data[r->size] = 0;
+            char *t = (char *)r->data;
+            CHECK(strstr(t, "Join: ") && strstr(t, "joining (your network)") && strstr(t, "xx:xx:xx:xx:xx:xx"));
+            CHECK(!strstr(t, "HomeNet") && !strstr(t, "Neighbours") && !strstr(t, "08:be") && !strstr(t, "[H6]"));
+            r->there = 0;
+        }
+    }
+    key(0x29, 0);                                 /* Esc */
+    network_page();
+    key(DOWN, 0), key(RETURN, 0);                 /* the Wi-Fi mark */
+    CHECK(picked == 2);
+    for (int i = 0; i < 4; i++)
+        key(DOWN, 0);                             /* Join now */
+    key(RETURN, 0);
+    CHECK(joins == 1);
+    key(DOWN, 0), key(RETURN, 0);
+    CHECK(leaves == 1);
+    for (int i = 0; i < 2; i++)
+        key(UP, 0);                               /* Scan */
+    key(RETURN, 0);
+    CHECK(scans == 1);
+    picture("scan");
+    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0);   /* the second name, "Upstairs" */
+    {
+        char name[33], word[64];
+        CHECK(!saved_wifi(id, name, word) && !strcmp(name, "Upstairs"));
+    }
+    find("baremetal/wifi.txt", 0)->there = 0;     /* none for what follows */
+    network_page();
+    for (int i = 0; i < 1; i++)
+        key(UP, 0);                               /* the Ethernet mark */
+    key(RETURN, 0);
+    CHECK(picked == 1 && leaves == 1);
+    click(424, 429);                              /* Join now, greyed */
+    CHECK(joins == 1);
+    key(DOWN, 0), key(RETURN, 0);
+    CHECK(picked == 2);
+    CHECK(find("baremetal/network.txt", 0) && strstr((char *)find("baremetal/network.txt", 0)->data, "use=wifi\n"));
+    find("baremetal/network.txt", 0)->there = 0;    /* none for what follows */
+    /* an address set by hand: checked, and kept in network.txt */
+    network_page();
+    click(990, 188);                              /* Manual */
+    click(1050, 229);                             /* IP address */
+    key(DEL, 0);
+    type_text("192.168.1.999");
+    key(RETURN, 0);
+    key(DEL, 0);
+    type_text("192.168.1.50");
+    key(RETURN, 0);
+    {
+        struct file *f = find("baremetal/network.txt", 0);
+        CHECK(f != 0);
+        if (f) {
+            f->data[f->size] = 0;
+            CHECK(strstr((char *)f->data, "address=manual\n") && strstr((char *)f->data, "ip=192.168.1.50\n"));
+        }
+    }
+    picture("manual");
+    click(830, 188);                              /* Automatic */
+    find("baremetal/network.txt", 0)->there = 0;
+    renamed = 0;
+    network_page();
+    machine_page();
+    picture("machine");
+
     /* remote access: a switch with no password asks for one; the file holds a hash and not the password */
     machine_page();
-    for (int i = 0; i < 5; i++)
-        key(DOWN, 0);                           /* Web/API */
+    key(DOWN, 0), key(DOWN, 0);                 /* Web/API */
     key(RETURN, 0);                             /* on without a password */
     {
         struct file *a = find("baremetal/api.txt", 0);
@@ -379,7 +518,8 @@ int main(int argc, char **argv)
 
     /* the name: Down to it, Return, the field emptied, typed */
     machine_page();
-    key(DOWN, 0);
+    for (int i = 0; i < 5; i++)
+        key(DOWN, 0);                     /* the name */
     key(RETURN, 0);
     key(DEL, 0);
     type_text("-amiga_ 1200.");           /* what a name cannot have is not taken */
@@ -421,12 +561,13 @@ int main(int argc, char **argv)
     write_fails = 0;
 
     /* Wi-Fi: the SSID by keyboard, the passphrase by mouse */
-    key(DOWN, 0);
+    network_page();
+    key(DOWN, 0), key(DOWN, 0);
     key(RETURN, 0);
     type_text("The Workshop's WiFi");
     key(RETURN, 0);
     CHECK(!saved_wifi(id, ssid, pass) && !strcmp(ssid, "The Workshop's WiFi") && !pass[0]);
-    click(600, 550);            /* the passphrase box */
+    click(600, 378);            /* the passphrase box */
     type_text("short12");
     key(RETURN, 0);             /* 7: refused */
     CHECK(!saved_wifi(id, ssid, pass) && !pass[0]);
@@ -439,7 +580,7 @@ int main(int argc, char **argv)
     key(RETURN, 0);
     CHECK(strlen(long_pass) == 63);
     CHECK(!saved_wifi(id, ssid, pass) && !strcmp(pass, long_pass) && !strcmp(ssid, "The Workshop's WiFi"));
-    picture("machine");
+    picture("network-filled");
 
     /* a new start, as far as the screen goes: all is read back off the stick */
     struct file *w = find("baremetal/wifi.txt", 0);
@@ -448,9 +589,10 @@ int main(int argc, char **argv)
     memcpy(first, w->data, sizeof first);
     for (uint32_t i = 0; w && i + 8 <= w->size; i++)
         CHECK(memcmp(w->data + i, "correct ", 8) && memcmp(w->data + i, "Workshop", 8));
-    machine_page();
+    network_page();
     picture("reopened");
-    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0), key(RETURN, 0);        /* the SSID saved as it is shown */
+    key(DOWN, 0), key(DOWN, 0);   /* the SSID */
+    key(RETURN, 0), key(RETURN, 0);        /* the SSID saved as it is shown */
     CHECK(!saved_wifi(id, ssid, pass) && !strcmp(ssid, "The Workshop's WiFi") && !strcmp(pass, long_pass));
     CHECK(memcmp(first, w->data, sizeof first));                        /* afresh each time */
 
@@ -466,22 +608,25 @@ int main(int argc, char **argv)
     /* another machine's file, or a damaged one: the fields stay empty, and what is saved next holds only the new */
     static const uint8_t other[16] = { 1 };
     h6_menu_secret(other, 1);
-    machine_page();
-    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0);
+    network_page();
+    key(DOWN, 0), key(DOWN, 0);
+    key(RETURN, 0);
     type_text("new");
     key(RETURN, 0);
     CHECK(!saved_wifi(other, ssid, pass) && !strcmp(ssid, "new") && !pass[0]);
     w->data[30] ^= 1;
-    machine_page();
-    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0), key(RETURN, 0);
+    network_page();
+    key(DOWN, 0), key(DOWN, 0);
+    key(RETURN, 0), key(RETURN, 0);
     CHECK(!saved_wifi(other, ssid, pass) && !ssid[0] && !pass[0]);
 
     /* no chip ID: nothing is saved */
     static const uint8_t none[16] = { 0 };
     h6_menu_secret(none, 1);
     memcpy(first, w->data, sizeof first);
-    machine_page();
-    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0);
+    network_page();
+    key(DOWN, 0), key(DOWN, 0);
+    key(RETURN, 0);
     type_text("lost");
     key(RETURN, 0);
     CHECK(!memcmp(first, w->data, sizeof first));
@@ -490,17 +635,17 @@ int main(int argc, char **argv)
     /* a network.txt from a PC, with CR LF; a bad one */
     struct file *n = find("baremetal/network.txt", 1);
     n->size = (uint32_t)sprintf((char *)n->data, "hostname=from-pc\r\n");
-    machine_page();
+    network_page();
     CHECK(!strcmp(h6_menu_hostname(), "from-pc"));
     n->size = (uint32_t)sprintf((char *)n->data, "hostname=-bad-\n");
-    machine_page();
+    network_page();
     CHECK(!strcmp(h6_menu_hostname(), "a1200"));
 
     /* no stick: nothing to type in, and the zone's arrows do nothing */
     stick_in = 0;
     poll();
-    machine_page();
-    key(DOWN, 0), key(RETURN, 0), type_text("abc"), key(RETURN, 0);
+    network_page();
+    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0), type_text("abc"), key(RETURN, 0);
     CHECK(!strcmp(h6_menu_hostname(), "a1200"));
     picture("no-stick");
 

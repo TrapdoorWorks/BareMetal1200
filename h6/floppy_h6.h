@@ -22,6 +22,12 @@ int h6_menu_showing(void);
 void h6_menu_secret(const uint8_t chip_id[16], uint64_t seed);
 /* the Wi-Fi network and passphrase the stick has: 1 if both are set */
 int h6_menu_wifi(const char **name, const char **pass);
+/* the adapter picked on the screen: 1 Ethernet, 2 Wi-Fi, 0 neither yet */
+int h6_menu_link(void);
+/* with the address set by hand: 1, and ip, netmask, gateway and DNS server (0: none). Read with the name */
+int h6_menu_address(uint32_t address[4]);
+
+#define H6_VERSION  "0.1.0"
 /* the name for net_config_t.hostname, read off baremetal/network.txt at the first call with a stick in; */
 const char *h6_menu_hostname(void);
 /* and, defined there if at all, what is called when the name changes while the machine is up */

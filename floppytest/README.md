@@ -7,9 +7,10 @@ crosses the end of a standard double-density `.adf` image (901120 bytes, 80 cyli
 (blank), and a DMA write that runs past the end of the image never touches memory beyond it — bytes placed after the
 image stay untouched — while a write inside the image lands correctly and sets the drive's dirty flag.
 
-`screen.c` then tests the Machine page of `h6/floppy_h6.c`, the rest of the machine stood in for: the name on the
-network and the Wi-Fi fields typed and clicked, saved on a stick that is a few files in memory, and read back. Given a
-folder, `run.sh` also writes pictures of the screen there (`.ppm`).
+`screen.c` then tests the Network and Machine pages of `h6/floppy_h6.c`, the rest of the machine stood in for: the
+adapter marks, the name on the network, the Wi-Fi fields, the list of networks, the Details popup and its report, and an
+address set by hand, typed and clicked, saved on a stick that is a few files in memory, and read back. Given a folder,
+`run.sh` also writes pictures of the screen there (`.ppm`).
 
 Needs gcc, `patch` and `sed`; no other dependencies.
 

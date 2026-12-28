@@ -85,4 +85,24 @@ void h6_wifi_address(uint8_t mac[6]);
 int h6_wifi_receive(uint8_t *ether, int most);
 int h6_wifi_send(const uint8_t *ether, int length);     /* 0, or -1 */
 
+/* start_h6.c, for the Network page: join with the settings as they are now; and how the last try went */
+void h6_wifi_join_now(void);
+void h6_wifi_disconnect(void);
+/* net/net_ecm.c: which adapter carries the network: 1 Ethernet, 2 Wi-Fi, 0 the cable while it is in */
+void h6_link_choose(int which);
+/* Wi-Fi is picked, or nothing is and there is no cable: otherwise it is not to connect at all */
+int h6_link_wants_wifi(void);
+/* wifi_h6.c: no longer on the network, until h6_wifi_join() */
+void h6_wifi_leave(void);
+const char *h6_wifi_result(void);
+
+/* start_h6.c, for the details popup: how far the adapter got */
+enum { H6_WIFI_SAY_FIRMWARE, H6_WIFI_SAY_HEARD, H6_WIFI_SAY_YOURS, H6_WIFI_SAY_JOIN, H6_WIFI_SAY_TRAFFIC };
+void h6_wifi_detail(int what, char out[96]);
+
+/* start_h6.c, for the list of networks: listen afresh, then join again as set unless disconnected */
+void h6_wifi_scan_now(void);
+int h6_wifi_scanned(void);                  /* -1 while listening, else how many were heard */
+const h6_wifi_network_t *h6_wifi_found(int i);      /* strongest first */
+
 #endif

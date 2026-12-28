@@ -701,6 +701,11 @@ void h6_wifi_join(const h6_wifi_network_t *network, const char *passphrase, uint
     h6_sta_start(&sta, own_address, network->bssid, (const uint8_t *)network->ssid, n, psk, seed, now_ms());
 }
 
+void h6_wifi_leave(void)
+{
+    joining = 0;
+}
+
 int h6_wifi_joining(void)
 {
     return joining;

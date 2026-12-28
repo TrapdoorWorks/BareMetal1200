@@ -34,7 +34,7 @@ extern void *calloc(size_t n, size_t size);
 /* api_machine_t passes a ctx that there is no use for: there is one machine */
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
-#define VERSION     "0.1.0"
+#define VERSION     H6_VERSION
 #define FILE_MOST   2048                /* of api.txt */
 #define SEND_MOST   4096                /* bytes given to the network a turn */
 #define LEAVING     2                   /* connections answered and waiting for the other end to close */

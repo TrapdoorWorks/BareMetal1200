@@ -21,6 +21,7 @@
 #include "aga/chipset.h"
 #include "clock_h6.h"
 #include "floppy_h6.h"
+#include "log_h6.h"
 #include "audio_h6.h"
 #include "chip_h6.h"
 #include "gui_font.h"
@@ -604,12 +605,33 @@ static void walk(int way)
 
 /* ---- the machine's own settings: its name on the network, and Wi-Fi ---- */
 
-enum { NAME_HOST = 7, NAME_SSID, NAME_PASS, NAME_ACCESS };  /* naming, after the Hard files page's */
-enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_LINUX, AT_API, AT_FTP, AT_ACCESS, MACHINE_ROWS };  /* what is marked on the Machine page */
+enum { NAME_HOST = 7, NAME_SSID, NAME_PASS, NAME_ACCESS, NAME_IP, NAME_MASK, NAME_GATE, NAME_DNS };  /* naming, after the Hard files page's */
+enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_LINUX, AT_API, AT_FTP, AT_ACCESS, AT_JOIN, AT_LEAVE, AT_ETHER, AT_AIR, AT_DETAILS, AT_SAVE, AT_SHUT,
+       AT_AUTO, AT_MANUAL, AT_IP, AT_MASK, AT_GATE, AT_DNS,
+       AT_SCAN, AT_UNSCAN, AT_NET };         /* AT_NET and on: the rows of the list */  /* what is marked, on the Machine or Network page */
+/* each page's, from the top down */
+static const uint8_t machine_rows[] = { AT_ZONE, AT_LINUX, AT_API, AT_FTP, AT_ACCESS, AT_HOST };
+static const uint8_t network_rows[] = { AT_ETHER, AT_AIR, AT_SSID, AT_PASS, AT_SCAN, AT_JOIN, AT_LEAVE, AT_DETAILS,
+                                        AT_AUTO, AT_MANUAL, AT_IP, AT_MASK, AT_GATE, AT_DNS };
 static int linux_armed;                         /* pressed once: the next press restarts */
 static int machine_cursor;
 static volatile int want_machine;               /* what has been typed is to be taken */
 static volatile int want_access;                /* AT_API or AT_FTP: to be switched over, and saved */
+static volatile int want_link;                  /* the adapter picked, to be saved */
+static int link_choice;                         /* 0 none picked, 1 Ethernet, 2 Wi-Fi */
+static int details;                             /* the Wi-Fi details popup is up: AT_SAVE or AT_SHUT marked */
+static volatile int want_report;                /* to be written to the drive */
+static int listing;                             /* the list of networks is up: the row or button marked */
+#define LIST_ROWS   10
+static void draw_list(volatile uint32_t *tv);
+static int list_rows(uint8_t row[LIST_ROWS]);
+static int manual;                              /* the address is set by hand */
+static char by_hand[4][16];                     /* IP address, netmask, gateway, DNS server: "" for none */
+static const char *const by_hand_keys[4] = { "ip=", "netmask=", "gateway=", "dns=" };
+static void dotted(char out[16], uint32_t address);
+static int address_of(const char *text, uint32_t *out);
+static void report_write(void);
+static void draw_details(volatile uint32_t *tv);
 static h6_access_t access_now;                  /* baremetal/api.txt, the password as a hash */
 static char machine_note[H6_CONFIG_ERR_MAX];
 static const char *typed_why;                   /* why what is typed was not taken */
@@ -701,7 +723,11 @@ static void machine_load(int tell)
         return;
     machine_loaded = 1;
     int size = read_small("baremetal/network.txt", data, sizeof data);
-    for (int at = 0; at < size; ) {             /* a line "hostname=name" */
+    link_choice = 0;
+    manual = 0;
+    for (int i = 0; i < 4; i++)
+        by_hand[i][0] = 0;
+    for (int at = 0; at < size; ) {             /* lines "hostname=name", "use=wifi", "address=manual", "ip=..." */
         int end = at;
         while (end < size && data[end] != '\n' && data[end] != '\r')
             end++;
@@ -713,8 +739,29 @@ static void machine_load(int tell)
                 name[n] = (char)data[at + 9 + n];
             name[n] = 0;
         }
+        if (end - at == 8 && data[at] == 'u' && data[at + 4] == 'w')
+            link_choice = 2;                    /* use=wifi */
+        if (end - at == 12 && data[at] == 'u' && data[at + 4] == 'e')
+            link_choice = 1;                    /* use=ethernet */
+        if (end - at == 14 && data[at] == 'a' && data[at + 8] == 'm')
+            manual = 1;                         /* address=manual */
+        for (int i = 0; i < 4; i++) {
+            int k = 0;
+            while (by_hand_keys[i][k] && at + k < end && data[at + k] == (uint8_t)by_hand_keys[i][k])
+                k++;
+            if (!by_hand_keys[i][k] && end - at - k < 16) {
+                int length = end - at - k;
+                uint32_t unused;
+                for (int j = 0; j < length; j++)
+                    by_hand[i][j] = (char)data[at + k + j];
+                by_hand[i][length] = 0;
+                if (!address_of(by_hand[i], &unused))
+                    by_hand[i][0] = 0;
+            }
+        }
         at = end + 1;
     }
+    h6_link_choose(link_choice);
     size = read_small("baremetal/wifi.txt", data, sizeof data);
     if (size >= 0 && have_chip_id)
         h6_wifi_open(chip_id, data, (uint32_t)size, ssid, passphrase);
@@ -788,7 +835,8 @@ void h6_menu_access_convert(void)
 
 static void ask_machine(int what)
 {
-    const char *now = what == NAME_HOST ? host : what == NAME_SSID ? ssid : what == NAME_PASS ? passphrase : "";
+    const char *now = what == NAME_HOST ? host : what == NAME_SSID ? ssid : what == NAME_PASS ? passphrase :
+                      what >= NAME_IP ? by_hand[what - NAME_IP] : "";
 
     if (!usb_h6_disk_sectors())
         return;
@@ -801,6 +849,55 @@ static void ask_machine(int what)
     want_draw = 1;
 }
 
+/* "a.b.c.d" as a number: 1, or 0 when it is no address */
+static int address_of(const char *text, uint32_t *out)
+{
+    uint32_t value = 0;
+
+    for (int part = 0; part < 4; part++) {
+        uint32_t n = 0;
+        int digits = 0;
+        while (*text >= '0' && *text <= '9' && digits < 3)
+            n = n * 10 + (uint32_t)(*text++ - '0'), digits++;
+        if (!digits || n > 255 || (part < 3 && *text++ != '.'))
+            return 0;
+        value = value << 8 | n;
+    }
+    *out = value;
+    return !*text;
+}
+
+/* baremetal/network.txt: the name, the adapter if one has been picked, and an address set by hand */
+static int network_write(const char *name)
+{
+    static char lines[200];
+    int length = 0;
+
+    for (const char *p = "hostname="; *p; p++)
+        lines[length++] = *p;
+    for (const char *p = name; *p; p++)
+        lines[length++] = *p;
+    lines[length++] = '\n';
+    if (link_choice) {
+        for (const char *p = link_choice == 2 ? "use=wifi\n" : "use=ethernet\n"; *p; p++)
+            lines[length++] = *p;
+    }
+    if (manual) {
+        for (const char *p = "address=manual\n"; *p; p++)
+            lines[length++] = *p;
+    }
+    for (int i = 0; i < 4; i++) {               /* kept while automatic, for another time */
+        if (!by_hand[i][0])
+            continue;
+        for (const char *p = by_hand_keys[i]; *p; p++)
+            lines[length++] = *p;
+        for (const char *p = by_hand[i]; *p; p++)
+            lines[length++] = *p;
+        lines[length++] = '\n';
+    }
+    return machine_write("baremetal/network.txt", lines, (uint32_t)length);
+}
+
 /* what has been typed: checked, saved, and only then shown as the machine's */
 static void machine_accept(void)
 {
@@ -808,27 +905,32 @@ static void machine_accept(void)
 
     want_draw = 1;
     if (what == NAME_HOST) {
-        static char line[sizeof "hostname=" + HOST_MOST + 1];
         const char *name = n ? typed : "a1200";
-        int length = 0;
 
         if (n && !host_ok(typed, n)) {
             typed_why = "A name cannot start or end with a hyphen";
             return;
         }
-        for (const char *p = "hostname="; *p; p++)
-            line[length++] = *p;
-        for (const char *p = name; *p; p++)
-            line[length++] = *p;
-        line[length++] = '\n';
         naming = 0;
-        if (machine_write("baremetal/network.txt", line, (uint32_t)length) || same_text(name, host))
+        if (network_write(name) || same_text(name, host))
             return;
         int i = 0;
         for (; name[i]; i++)
             host[i] = name[i];
         host[i] = 0;
         h6_network_renamed();
+    } else if (what >= NAME_IP) {
+        uint32_t unused;
+
+        if (n && !address_of(typed, &unused)) {
+            typed_why = "Four numbers from 0 to 255, with dots: 192.168.1.50";
+            return;
+        }
+        naming = 0;
+        for (int i = 0; i <= n; i++)
+            by_hand[what - NAME_IP][i] = typed[i];
+        if (!network_write(host))
+            h6_network_renamed();               /* start_h6.c: configured afresh */
     } else if (what == NAME_ACCESS) {
         uint8_t salt[H6_SALT];
 
@@ -894,6 +996,20 @@ static int zone_save(void)
     char line[H6_CLOCK_FILE];
 
     return machine_write("baremetal/time.txt", line, (uint32_t)h6_clock_file(line));
+}
+
+int h6_menu_address(uint32_t address[4])
+{
+    for (int i = 0; i < 4; i++)
+        if (!address_of(by_hand[i], &address[i]))
+            address[i] = 0;
+    return manual && address[0] && address[1];
+}
+
+int h6_menu_link(void)
+{
+    machine_load(0);
+    return link_choice;
 }
 
 int h6_menu_wifi(const char **name, const char **pass)
@@ -1001,7 +1117,8 @@ int h6_settings_set(const char *name, const char *value, char *err, uint32_t roo
 /* a key while one of the machine's fields is being typed */
 static void type_machine(uint8_t k, int shift)
 {
-    int most = naming == NAME_HOST ? HOST_MOST : naming == NAME_SSID ? H6_WIFI_SSID_MOST : H6_WIFI_PASS_MOST;
+    int most = naming == NAME_HOST ? HOST_MOST : naming == NAME_SSID ? H6_WIFI_SSID_MOST :
+               naming >= NAME_IP ? 15 : H6_WIFI_PASS_MOST;
 
     if (k == KEY_ESCAPE) {
         naming = 0;
@@ -1014,6 +1131,8 @@ static void type_machine(uint8_t k, int shift)
     } else {
         char c = character(k, shift);
         if (naming == NAME_HOST && !host_ok((const char[]){ 'a', c, 'a' }, 3))
+            c = 0;
+        if (naming >= NAME_IP && c != '.' && (c < '0' || c > '9'))
             c = 0;
         if (c && typed_length < most) {
             typed[typed_length++] = c;
@@ -1033,11 +1152,141 @@ static void ask_linux(void)
     want_draw = 1;
 }
 
+static int ethernet_found(void)
+{
+    struct ecm_h6_stats wired;
+
+    ecm_h6_stats(&wired);
+    return wired.present;
+}
+
+/* which of the two marks is filled: what was picked, or with nothing picked what is carrying the network */
+static int wifi_picked(void)
+{
+    struct ecm_h6_stats wired;
+
+    ecm_h6_stats(&wired);
+    /* the pick, while its adapter is there; otherwise as if nothing had been picked */
+    if (link_choice == 2 && usb_h6_wifi_present())
+        return 1;
+    if (link_choice == 1 && wired.present)
+        return 0;
+    return !(wired.present && wired.link != 0) && usb_h6_wifi_present();
+}
+
 /* one of the page's fields or switches, clicked or Return pressed on it */
+/* neither mark is filled, there being nothing for it: then no address is to be set */
+static int none_marked(void)
+{
+    return wifi_picked() ? !usb_h6_wifi_present() : !ethernet_found();
+}
+
+/* a row of the Network page that cannot be chosen just now */
+static int row_off(int which)
+{
+    int supported;
+
+    if (which == AT_AIR)
+        return !usb_h6_wifi_present();          /* nothing to switch to */
+    if (which == AT_ETHER)
+        return !ethernet_found();
+    if (which == AT_DETAILS)
+        return !usb_h6_adapter(1, &supported);
+    if (which >= AT_AUTO && which <= AT_DNS && none_marked())
+        return 1;
+    if (which >= AT_IP && which <= AT_DNS)
+        return !manual;
+    if (which == AT_SCAN)
+        return !wifi_picked() || !usb_h6_wifi_present() || !usb_h6_disk_sectors();
+    return (which == AT_JOIN || which == AT_LEAVE) && (!wifi_picked() || !usb_h6_wifi_present());
+}
+
 static void choose_machine(int which)
 {
+    if ((which == AT_JOIN || which == AT_LEAVE) && row_off(which))
+        return;
+    if (which == AT_SCAN) {
+        if (!row_off(AT_SCAN)) {
+            h6_wifi_scan_now();
+            listing = AT_UNSCAN;                /* until there is a row to mark */
+        }
+        return;
+    }
+    if (which == AT_UNSCAN) {
+        listing = 0;
+        return;
+    }
+    if (which >= AT_NET && which < AT_NET + H6_WIFI_NETWORKS) {
+        const h6_wifi_network_t *n = h6_wifi_found(which - AT_NET);
+        listing = 0;
+        machine_note[0] = 0;
+        for (typed_length = 0; n->ssid[typed_length]; typed_length++)
+            typed[typed_length] = n->ssid[typed_length];
+        typed[typed_length] = 0;
+        naming = NAME_SSID;                     /* as if typed and Return pressed */
+        want_machine = 1;
+        machine_cursor = AT_PASS;
+        return;
+    }
+    if (which >= AT_AUTO && which <= AT_DNS && none_marked())
+        return;
+    if ((which == AT_AIR && !usb_h6_wifi_present()) || (which == AT_ETHER && !ethernet_found()))
+        return;
+    if (which == AT_DETAILS) {
+        machine_note[0] = 0;
+        details = AT_SAVE;
+        return;
+    }
+    if (which == AT_SHUT) {
+        details = 0;
+        return;
+    }
+    if (which == AT_SAVE) {
+        if (usb_h6_disk_sectors())
+            want_report = 1;
+        return;
+    }
+    if ((which == AT_JOIN || which == AT_LEAVE) && !wifi_picked())
+        return;
+    if (which == AT_JOIN) {
+        if (usb_h6_wifi_present())
+            h6_wifi_join_now();
+        return;
+    }
+    if (which == AT_LEAVE) {
+        h6_wifi_disconnect();
+        return;
+    }
+    if (which == AT_ETHER || which == AT_AIR) {
+        link_choice = which == AT_ETHER ? 1 : 2;
+        h6_link_choose(link_choice);
+        if (which == AT_AIR && usb_h6_wifi_present() && !h6_wifi_joined())     /* Ethernet: start_h6.c drops it */
+            h6_wifi_join_now();
+        if (usb_h6_disk_sectors())
+            want_link = 1;                      /* saved where the other writes are done */
+        return;
+    }
+    if (which == AT_AUTO || which == AT_MANUAL) {
+        if (which == AT_MANUAL && !manual && !by_hand[0][0] && net_present()) {
+            net_status_t got;               /* start from what the router gave, so nothing changes until typed */
+            ns_status(&got);
+            if (got.up) {
+                dotted(by_hand[0], got.ip);
+                dotted(by_hand[1], got.mask);
+                dotted(by_hand[2], got.gateway);
+                dotted(by_hand[3], got.dns[0]);
+            }
+        }
+        manual = which == AT_MANUAL;
+        want_link = 2;                          /* saved and applied where the other writes are done */
+        return;
+    }
     if (!usb_h6_disk_sectors())
         return;
+    if (which >= AT_IP && which <= AT_DNS) {
+        ask_machine(NAME_IP + which - AT_IP);
+        return;
+    }
     if (which == AT_API || which == AT_FTP)
         want_access = which;
     else if (which == AT_ACCESS)
@@ -1059,22 +1308,87 @@ static void access_switch(int which)
     access_write();
 }
 
-/* a key on the Machine page */
+static int row_off(int which);
+
+/* to the Machine or the Network page, its first row marked */
+static void machine_show(int to)
+{
+    page = to;
+    machine_cursor = to == 4 ? network_rows[0] : machine_rows[0];
+    for (int i = 1; to == 4 && i < (int)sizeof network_rows && row_off(machine_cursor); i++)
+        machine_cursor = network_rows[i];
+    details = listing = 0;
+    linux_armed = 0;
+}
+
+/* a key on the Machine or the Network page */
 static void press_machine(uint8_t k)
 {
+    const uint8_t *rows = page == 4 ? network_rows : machine_rows;
+    int count = page == 4 ? (int)sizeof network_rows : (int)sizeof machine_rows, at = 0;
+
+    while (at < count - 1 && rows[at] != machine_cursor)
+        at++;
+    if (listing) {                              /* as has the list */
+        uint8_t row[LIST_ROWS];
+        int rows_shown = list_rows(row), on = rows_shown;       /* rows_shown: the Close button */
+        for (int i = 0; i < rows_shown; i++)
+            if (listing == AT_NET + row[i])
+                on = i;
+        if (k == KEY_ESCAPE) {
+            listing = 0;
+        } else if (k == KEY_UP || k == KEY_DOWN) {
+            int step = k == KEY_UP ? -1 : 1, next = on;
+            do                                  /* round and round: the rows, then Close */
+                next = (next + step + rows_shown + 1) % (rows_shown + 1);
+            while (next < rows_shown && h6_wifi_found(row[next])->security != H6_WIFI_WPA2);
+            listing = next == rows_shown ? AT_UNSCAN : AT_NET + row[next];
+        } else if (k == KEY_RETURN || k == KEY_ENTER) {
+            choose_machine(listing);
+        }
+        want_draw = 1;
+        return;
+    }
+    if (details) {                              /* the popup has the keys until it is shut */
+        if (k == KEY_ESCAPE)
+            details = 0;
+        else if (k == KEY_LEFT || k == KEY_RIGHT || k == KEY_TAB)
+            details = details == AT_SAVE ? AT_SHUT : AT_SAVE;
+        else if (k == KEY_RETURN || k == KEY_ENTER)
+            choose_machine(details);
+        want_draw = 1;
+        return;
+    }
     if (k == KEY_ESCAPE) {
         want_close = 1;
     } else if (k == KEY_TAB) {
-        page = 2;
-        cursor = 0;
-        list_configs(edit_name);        /* the stick may have changed since this page was last up */
+        if (page == 4) {
+            machine_show(1);
+        } else {
+            page = 2;
+            cursor = 0;
+            list_configs(edit_name);    /* the stick may have changed since this page was last up */
+        }
         want_draw = 1;
     } else if (machine_cursor == AT_LINUX && (k == KEY_RETURN || k == KEY_ENTER)) {
         ask_linux();                    /* wants no stick */
     } else if (k == KEY_UP || k == KEY_DOWN) {
-        int to = machine_cursor + (k == KEY_UP ? -1 : 1);
+        at += k == KEY_UP ? -1 : 1;
         linux_armed = 0;
-        machine_cursor = to < 0 ? 0 : to >= MACHINE_ROWS ? MACHINE_ROWS - 1 : to;
+        at = at < 0 ? 0 : at >= count ? count - 1 : at;
+        while (row_off(rows[at])) {             /* greyed or not there: passed over */
+            if (k == KEY_DOWN && at == count - 1)
+                k = KEY_UP;
+            else if (k == KEY_UP && at == 0)
+                k = KEY_DOWN;
+            at += k == KEY_UP ? -1 : 1;
+        }
+        machine_cursor = rows[at];
+        want_draw = 1;
+    } else if ((machine_cursor == AT_JOIN || machine_cursor == AT_LEAVE || machine_cursor == AT_ETHER ||
+                machine_cursor == AT_AIR || machine_cursor == AT_DETAILS || machine_cursor == AT_AUTO ||
+                machine_cursor == AT_MANUAL || machine_cursor == AT_SCAN) && (k == KEY_RETURN || k == KEY_ENTER)) {
+        choose_machine(machine_cursor);        /* none of these wants a stick */
         want_draw = 1;
     } else if (!usb_h6_disk_sectors()) {
         return;
@@ -1699,7 +2013,7 @@ static void press_hardfiles(uint8_t k)
         want_close = 1;
     } else if (k == KEY_TAB) {
         if (hf_adf)
-            page = 1;
+            machine_show(4);
         else
             hf_enter(3);
     } else if (k == KEY_UP || k == KEY_DOWN) {
@@ -2297,7 +2611,7 @@ static void hf_work(void)
 
 static void press(uint8_t k, int shift)
 {
-    if (naming && page == 1) {
+    if (naming && (page == 1 || page == 4)) {
         type_machine(k, shift);
     } else if (naming) {
         if (naming >= NAME_HF_NEW && !hf_adf && (k == KEY_LEFT || k == KEY_RIGHT)) {
@@ -3208,6 +3522,25 @@ static void off_row(volatile uint32_t *tv, int x, int y, int w, const char *labe
     text(tv, x + 190, y + 5, w - 200, value, 0, FAINT, PANEL);
 }
 
+/* a button of the Wi-Fi row: faint, with nothing to click, while it cannot be chosen */
+static void row_button(volatile uint32_t *tv, int x, int y, int w, const char *label, int which)
+{
+    if (!row_off(which)) {
+        button(tv, x, y, w, label, machine_cursor == which, MACHINE, which);
+        return;
+    }
+    box(tv, x, y, w, 30, PANEL, 0);
+    text(tv, x + (w - width(label, 1)) / 2, y + (30 - GUI_HIGH) / 2, w - 8, label, 1, FAINT, PANEL);
+}
+
+/* a row of the Network page that only tells: its label as bright as the typed fields' beside it */
+static void told_row(volatile uint32_t *tv, int x, int y, int w, const char *label, const char *value, int greyed)
+{
+    off_row(tv, x, y, w, label, value);
+    if (!greyed)
+        text(tv, x, y + 5, 170, label, 0, INK, PANEL);
+}
+
 /* the Settings window, over the list */
 static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
 {
@@ -3787,6 +4120,29 @@ static void long_text(volatile uint32_t *tv, int x, int y, int wide, const char 
     }
 }
 
+/* a heading with a round mark before it: one of a pair, of which one is filled */
+static void radio(volatile uint32_t *tv, int x, int y, const char *label, int picked, int which)
+{
+    uint32_t face = machine_cursor == which ? ACCENT : PANEL;
+    int w = width(label, 1) + 38;
+
+    uint32_t ink = (which == AT_AIR && !usb_h6_wifi_present()) || (which == AT_ETHER && !ethernet_found()) ||
+                   ((which == AT_AUTO || which == AT_MANUAL) && none_marked()) ? FAINT : INK;
+
+    picked = picked && ink == INK;              /* no mark on what is not there */
+
+    fill(tv, x - 4, y - 3, w, GUI_HIGH + 6, face);
+    for (int j = -8; j <= 8; j++)
+        for (int i = -8; i <= 8; i++) {
+            int d = i * i + j * j;
+            if (d <= 72 && (d >= 42 || (picked && d <= 18)))
+                fill(tv, x + 8 + i, y + GUI_HIGH / 2 + j, 1, 1, ink);
+        }
+    text(tv, x + 26, y, w - 30, label, 1, ink, face);
+    if (ink == INK)
+        spot(x - 4, y - 3, w, GUI_HIGH + 6, MACHINE, which);
+}
+
 /* one of the machine's fields: its label and a box to click */
 static void field(volatile uint32_t *tv, int x, int y, int label_w, int w, int high, const char *label,
                   const char *value, int which)
@@ -3803,15 +4159,235 @@ static void field(volatile uint32_t *tv, int x, int y, int label_w, int w, int h
         spot(x + label_w, y, w, high, MACHINE, which);
 }
 
+/* the networks to show: named, each name once (the strongest), as many as fit */
+static int list_rows(uint8_t row[LIST_ROWS])
+{
+    int count = h6_wifi_scanned(), n = 0;
+
+    for (int i = 0; i < count && n < LIST_ROWS; i++) {
+        const char *name = h6_wifi_found(i)->ssid;
+        int seen = !name[0];
+        for (int j = 0; j < n && !seen; j++)
+            seen = same_text(name, h6_wifi_found(row[j])->ssid);
+        if (!seen)
+            row[n++] = (uint8_t)i;
+    }
+    return n;
+}
+
+static void draw_list(volatile uint32_t *tv)
+{
+    static const char *const security[] = { "open", "WEP", "WPA", "WPA2", "WPA3" };
+    int left = TV_W / 2 - 340, top = TV_H / 2 - 225;
+    uint8_t row[LIST_ROWS];
+    int count = h6_wifi_scanned(), rows_shown = list_rows(row);
+
+    spot_count = 0;                     /* nothing behind it can be clicked */
+    dim(tv);
+    box(tv, left, top, 680, 450, PANEL, 0);
+    fill(tv, left + 2, top + 2, 676, 3, ACCENT);
+    text(tv, left + 24, top + 22, 400, "Wi-Fi networks", 1, INK, PANEL);
+    if (count < 0)
+        text(tv, left + 24, top + 70, 630, "Listening. The Amiga waits a few seconds...", 0, INK, PANEL);
+    else if (!rows_shown)
+        text(tv, left + 24, top + 70, 630, "None heard.", 0, INK, PANEL);
+    for (int i = 0; i < rows_shown; i++) {
+        const h6_wifi_network_t *n = h6_wifi_found(row[i]);
+        int on = n->security == H6_WIFI_WPA2, y = top + 62 + i * 30;
+        uint32_t face = listing == AT_NET + row[i] ? ACCENT : PANEL, ink = on ? INK : FAINT;
+        fill(tv, left + 16, y - 3, 648, 29, face);
+        text(tv, left + 24, y, 360, n->ssid, 0, ink, face);
+        text(tv, left + 400, y, 120, n->signal > -60 ? "good" : n->signal > -75 ? "fair" : "weak", 0, ink, face);
+        text(tv, left + 530, y, 130, security[n->security], 0, ink, face);
+        if (on)
+            spot(left + 16, y - 3, 648, 29, MACHINE, AT_NET + row[i]);
+    }
+    text(tv, left + 24, top + 372, 630, "Only WPA2 networks can be joined.", 0, FAINT, PANEL);
+    button(tv, left + 476, top + 404, 180, "Close", listing == AT_UNSCAN, MACHINE, AT_UNSCAN);
+}
+
+static const char *const wifi_rows[] = {
+    "Adapter", "Firmware", "Networks", "Your network", "Join", "Address", "Traffic", "Socket", "Version"
+};
+#define WIFI_ROWS 9
+
+/* what is known of the Wi-Fi adapter, for the popup and the report */
+static void detail_line(int row, char out[96])
+{
+    int supported = 0, n = 0;
+    const char *name = usb_h6_adapter(1, &supported), *say = "";
+
+    out[0] = 0;
+    if (row == 0) {
+        say = name ? name : "none found";
+    } else if (row == 8) {
+        say = "BareMetal1200 " H6_VERSION;
+    } else if (row == 7) {
+        usb_h6_adapter_where(1, out);
+        return;
+    } else if (row == 5) {
+        say = "none";
+        if (h6_wifi_joined() && net_present()) {
+            net_status_t got;
+            ns_status(&got);
+            if (got.up) {
+                dotted(out, got.ip);
+                return;
+            }
+        }
+    } else if (!supported) {
+        say = row == 1 ? "there is no driver for this adapter" : "";
+    } else {
+        h6_wifi_detail(row < 5 ? row - 1 : H6_WIFI_SAY_TRAFFIC, out);
+        return;
+    }
+    for (; say[n] && n < 95; n++)
+        out[n] = say[n];
+    out[n] = 0;
+}
+
+static void draw_details(volatile uint32_t *tv)
+{
+    int left = TV_W / 2 - 340, top = TV_H / 2 - 225;
+    char line[96];
+
+    spot_count = 0;                     /* nothing behind it can be clicked */
+    dim(tv);
+    box(tv, left, top, 680, 450, PANEL, 0);
+    fill(tv, left + 2, top + 2, 676, 3, ACCENT);
+    text(tv, left + 24, top + 22, 400, "Wi-Fi details", 1, INK, PANEL);
+    for (int i = 0; i < WIFI_ROWS; i++) {
+        detail_line(i, line);
+        text(tv, left + 24, top + 62 + i * 31, 140, wifi_rows[i], 0, FAINT, PANEL);
+        text(tv, left + 176, top + 62 + i * 31, 480, line, 0, INK, PANEL);
+    }
+    text(tv, left + 24, top + 354, 632, !usb_h6_disk_sectors() ? "Plug in a USB drive to save a report." :
+         machine_note[0] ? machine_note : "The report goes to baremetal/wifi-report.txt on the drive.",
+         0, FAINT, PANEL);
+    button(tv, left + 24, top + 396, 180, "Save report", details == AT_SAVE, MACHINE, AT_SAVE);
+    button(tv, left + 476, top + 396, 180, "Close", details == AT_SHUT, MACHINE, AT_SHUT);
+}
+
+static int has_word(const char *line, const char *word)
+{
+    for (; *line; line++) {
+        int i = 0;
+        while (word[i] && line[i] == word[i])
+            i++;
+        if (!word[i])
+            return 1;
+    }
+    return 0;
+}
+
+static int hex(char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+static char report[H6_WRITE_MOST];
+static int report_size;
+
+/* one line more; when it is full the oldest lines of the log, after `keep` bytes, make room */
+static void report_add(const char *line, int keep)
+{
+    int n = 0;
+
+    while (line[n])
+        n++;
+    while (report_size + n + 2 > H6_WRITE_MOST && report_size > keep) {
+        int end = keep;
+        while (end < report_size && report[end++] != '\n')
+            ;
+        for (int i = end; i < report_size; i++)
+            report[keep + i - end] = report[i];
+        report_size -= end - keep;
+    }
+    if (report_size + n + 2 > H6_WRITE_MOST)
+        return;
+    for (int i = 0; i < n; i++)
+        report[report_size++] = line[i];
+    report[report_size++] = '\r';
+    report[report_size++] = '\n';
+}
+
+/*
+ * A line of the log, for a report that may be posted where anyone reads it: nothing that names a network (the list
+ * of those heard is left out whole), and no hardware addresses.
+ */
+static void report_log(char *line, int keep)
+{
+    if (!(has_word(line, "[WIFI]") || has_word(line, "[USB]")) || has_word(line, "[WIFI]   "))
+        return;
+    if (has_word(line, "[WIFI] joining "))
+        report_add("[WIFI] joining (your network)", keep);
+    else if (has_word(line, "is not a WPA2 network"))
+        report_add("[WIFI] (your network) is not a WPA2 network", keep);
+    else if (has_word(line, "was not heard"))
+        report_add("[WIFI] (your network) was not heard", keep);
+    else {
+        for (int i = 0; line[i]; i++) {         /* aa:bb:cc:dd:ee:ff */
+            int n = 0;
+            while (n < 17 && (n % 3 == 2 ? line[i + n] == ':' : hex(line[i + n])))
+                n++;
+            if (n == 17)
+                for (int k = 0; k < 17; k++)
+                    if (k % 3 != 2)
+                        line[i + k] = 'x';
+        }
+        report_add(line, keep);
+    }
+}
+
+static void report_write(void)
+{
+    static char chunk[512], line[200];
+    char value[96];
+    uint32_t from = 0, first, got;
+    int n = 0;
+
+    report_size = 0;
+    for (int row = 0; row < WIFI_ROWS; row++) {
+        int at = 0;
+        detail_line(row, value);
+        for (const char *p = wifi_rows[row]; *p; p++)
+            line[at++] = *p;
+        line[at++] = ':';
+        line[at++] = ' ';
+        for (const char *p = value; *p; p++)
+            line[at++] = *p;
+        line[at] = 0;
+        report_add(line, 0);
+    }
+    report_add("", 0);
+    int keep = report_size;
+    for (int rounds = 0; rounds < 256 && (got = h6_log_read(from, chunk, sizeof chunk, &first)) != 0; rounds++) {
+        for (uint32_t i = 0; i < got; i++) {
+            if (chunk[i] == '\n') {
+                line[n] = 0;
+                report_log(line, keep);
+                n = 0;
+            } else if (chunk[i] != '\r' && n < (int)sizeof line - 1) {
+                line[n++] = chunk[i];
+            }
+        }
+        from = first + got;
+    }
+    machine_write("baremetal/wifi-report.txt", report, (uint32_t)report_size);
+}
+
 /* the box a machine's field is typed in */
 static void draw_typing(volatile uint32_t *tv)
 {
     static const char *const titles[] = { "Name on the network", "Wi-Fi network name (SSID)", "Wi-Fi passphrase",
-                                          "Password for the web page, API and FTP" };
+                                          "Password for the web page, API and FTP",
+                                          "IP address", "Netmask", "Gateway", "DNS server" };
     static const char *const hints[] = {
         "Letters, digits and hyphens, up to 31. Empty: a1200", "Up to 32 characters. Empty: none",
         "8 to 63 characters. Empty: none",
-        "8 to 63 characters. Do not use one you use elsewhere: it is sent unencrypted"
+        "8 to 63 characters. Do not use one you use elsewhere: it is sent unencrypted",
+        "Such as 192.168.1.50. Pick one your router does not hand out", "Usually 255.255.255.0",
+        "Usually your router's address. Empty: none", "Often the same as the gateway. Empty: none"
     };
     int x = TV_W / 2 - 380, at = TV_H / 2 - 110, end_x, end_y;
 
@@ -3869,7 +4445,8 @@ static void draw(volatile uint32_t *tv)
     fill(tv, BOX_X + 2, BOX_Y + TITLE_H + 8, BOX_W - 4, 30, TITLE);
     tab(tv, BOX_X + 148, "Storage", 0);
     tab(tv, BOX_X + 272, "Floppies", 3);
-    tab(tv, BOX_X + 396, "Machine", 1);
+    tab(tv, BOX_X + 520, "Machine", 1);
+    tab(tv, BOX_X + 396, "Network", 4);
     tab(tv, BOX_X + 24, "Configs", 2);
     if (page == 2) {
         draw_configs(tv);
@@ -3881,14 +4458,64 @@ static void draw(volatile uint32_t *tv)
     }
 
     int foot = BOX_Y + BOX_H - 34;
-    {                                           /* the Machine page */
-        text(tv, BOX_X + 24, BOX_Y + 100, 300, "Network", 1, INK, PANEL);
-        char status[96];
-        network_status(status);
-        text(tv, BOX_X + 24, BOX_Y + 126, 560, status, 0, FAINT, PANEL);
-        /* what the stack has got by DHCP: not to be typed in yet */
+    int x = BOX_X + 24;
+    text(tv, x, foot, BOX_W - 48, machine_note[0] ? machine_note :
+         "Up and Down pick a field, Return types in it, Tab turns the page, Esc closes", 0,
+         machine_note[0] ? INK : FAINT, PANEL);
+    if (page == 4) {
+        struct ecm_h6_stats wired;
+        ecm_h6_stats(&wired);
+        int eth_ok = 0, air_ok = 0;
+        const char *eth = usb_h6_adapter(0, &eth_ok), *radio_name = usb_h6_adapter(1, &air_ok);
+        int air = wifi_picked();
+        radio(tv, x, BOX_Y + 100, "Ethernet", !air, AT_ETHER);
+        told_row(tv, x, BOX_Y + 128, 560, "Adapter", eth ? eth : "none found", 0);
+        char up[24] = "up";
+        if (wired.down_mbps) {                  /* as the adapter reports it */
+            char digits[12];
+            int n = 0, at = 2;
+            for (uint32_t v = wired.down_mbps; v; v /= 10)
+                digits[n++] = (char)('0' + v % 10);
+            up[at++] = ',';
+            up[at++] = ' ';
+            while (n)
+                up[at++] = digits[--n];
+            for (const char *p = " Mbps"; *p; p++)
+                up[at++] = *p;
+            up[at] = 0;
+        }
+        told_row(tv, x, BOX_Y + 160, 560, "Link", !wired.present ? "" : wired.dead ? "stopped after errors" :
+                wired.link == 1 ? up : wired.link == 0 ? "down: no cable" : "not known yet", 0);
+
+        radio(tv, x, BOX_Y + 202, "Wi-Fi", air, AT_AIR);
+        const char *wifi = !usb_h6_wifi_present() || !air ? "" : h6_wifi_joined() ? "Connected." : h6_wifi_result();
+        text(tv, x + 180, BOX_Y + 202, 460, wifi, 0, FAINT, PANEL);
+        told_row(tv, x, BOX_Y + 230, 560, "Adapter", radio_name ? radio_name : "none found", 0);
+        field(tv, x, BOX_Y + 264, 180, 380, 30, "SSID", ssid, AT_SSID);
+        field(tv, x, BOX_Y + 302, 180, 380, 52, "Passphrase", passphrase, AT_PASS);
+        /* one row, as wide as the boxes above */
+        row_button(tv, x + 180, BOX_Y + 364, 60, "Scan", AT_SCAN);
+        row_button(tv, x + 248, BOX_Y + 364, 96, "Join now", AT_JOIN);
+        row_button(tv, x + 352, BOX_Y + 364, 122, "Disconnect", AT_LEAVE);
+        row_button(tv, x + 482, BOX_Y + 364, 78, "Details", AT_DETAILS);
+        if (!usb_h6_disk_sectors())
+            text(tv, x + 180, BOX_Y + 398, 450, "Plug in a USB drive to change these.", 0, FAINT, PANEL);
+
+        if ((eth && !eth_ok) || (radio_name && !air_ok)) {      /* plugged in, and no driver for it */
+            text(tv, x, BOX_Y + 424, 660, eth && !eth_ok ?
+                 "That Ethernet adapter is not supported yet. Please ask for it, with" :
+                 "That Wi-Fi adapter is not supported yet. Please ask for it, with", 0, INK, PANEL);
+            text(tv, x, BOX_Y + 448, 660, "the name and numbers shown, at", 0, INK, PANEL);
+            text(tv, x, BOX_Y + 472, 660, "github.com/TrapdoorWorks/BareMetal1200/issues", 1, INK, PANEL);
+        }
+        int right = BOX_X + 710;
+        int no_ip = none_marked();
+        text(tv, right, BOX_Y + 100, 300, "IP Assignment", 1, no_ip ? FAINT : INK, PANEL);
+        radio(tv, right, BOX_Y + 128, "Automatic", !manual, AT_AUTO);
+        radio(tv, right + 160, BOX_Y + 128, "Manual", manual, AT_MANUAL);
+        /* what the stack has got by DHCP, or what has been typed */
         char address[4][16] = { "", "", "", "" };
-        if (net_present()) {
+        if (!manual && !no_ip && net_present()) {
             net_status_t got;
             ns_status(&got);
             if (got.up) {
@@ -3898,42 +4525,31 @@ static void draw(volatile uint32_t *tv)
                 dotted(address[3], got.dns[0]);
             }
         }
-        const char *const network[][2] = {
-            { "Addressing", "Automatic (DHCP)" }, { "IP address", address[0] }, { "Netmask", address[1] },
-            { "Gateway", address[2] }, { "DNS server", address[3] }, { "Time server (NTP)", "pool.ntp.org" },
-        };
-        for (int i = 0; i < 6; i++)
-            off_row(tv, BOX_X + 24, BOX_Y + 154 + i * 32, 560, network[i][0], network[i][1]);
-        /* the web page and API, FTP, and the one password of both */
-        {
-            int here = usb_h6_disk_sectors() != 0, set = access_now.password.rounds != 0;
-            text(tv, BOX_X + 24, BOX_Y + 364, 140, "Remote access", 0, here ? INK : FAINT, PANEL);
-            button(tv, BOX_X + 162, BOX_Y + 359, 128, access_now.api ? "Web/API: on" : "Web/API: off",
-                   machine_cursor == AT_API, MACHINE, AT_API);
-            button(tv, BOX_X + 296, BOX_Y + 359, 90, access_now.ftp ? "FTP: on" : "FTP: off",
-                   machine_cursor == AT_FTP, MACHINE, AT_FTP);
-            button(tv, BOX_X + 392, BOX_Y + 359, 192, set ? "Change password" : "Set password",
-                   machine_cursor == AT_ACCESS, MACHINE, AT_ACCESS);
+        static const char *const names[4] = { "IP address", "Netmask", "Gateway", "DNS server" };
+        for (int i = 0; i < 4; i++)
+            if (manual && !no_ip)
+                field(tv, right, BOX_Y + 164 + i * 32, 180, 190, 30, names[i], by_hand[i], AT_IP + i);
+            else
+                told_row(tv, right, BOX_Y + 164 + i * 32, 370, names[i], address[i], no_ip);
+        /* how far asking the router has got */
+        static uint64_t asking_since;
+        const char *progress = "";
+        int linked = wifi_picked() ? h6_wifi_joined() : wired.link != 0;
+        if (manual || no_ip || !linked || address[0][0]) {
+            asking_since = 0;
+            if (!manual && !no_ip)
+                progress = address[0][0] ? "Address received from the router." :
+                           wifi_picked() ? "Waiting for Wi-Fi." : "Waiting for the cable.";
+        } else {
+            uint64_t now, hz;
+            ticks(&now, &hz);
+            if (!asking_since)
+                asking_since = now;
+            progress = now - asking_since < 15 * hz ? "Asking the router for an address..." :
+                       "No answer from the router yet.";
         }
-        text(tv, BOX_X + 24, foot, BOX_W - 48, machine_note[0] ? machine_note :
-             "Up and Down pick a field, Return types in it, Tab turns the page, Esc closes", 0,
-             machine_note[0] ? INK : FAINT, PANEL);
-
-        /* Wi-Fi: what became of joining at start-up, and the name and password for it */
-        text(tv, BOX_X + 24, BOX_Y + 405, 60, "Wi-Fi", 1, INK, PANEL);
-        const char *wifi = !usb_h6_wifi_present() ? "No Wi-Fi adapter found." :
-                           h6_wifi_joined() ? "Connected. A plugged-in cable is used first." :
-                           "Not connected. It is joined at start-up.";
-        text(tv, BOX_X + 100, BOX_Y + 405, 510, wifi, 0, FAINT, PANEL);
-        button(tv, BOX_X + 620, BOX_Y + 398, 260, linux_armed ? "Press again to restart" : "Restart into Linux",
-               machine_cursor == AT_LINUX, MACHINE, AT_LINUX);
-        field(tv, BOX_X + 24, BOX_Y + 436, 130, BOX_W - 178, 30, "SSID", ssid, AT_SSID);
-        field(tv, BOX_X + 24, BOX_Y + 474, 130, BOX_W - 178, 52, "Passphrase", passphrase, AT_PASS);
-        text(tv, BOX_X + 154, BOX_Y + 534, BOX_W - 178, usb_h6_disk_sectors() ?
-             "Saved encrypted on the stick, to be read by this A1200 only." :
-             "Plug in a USB drive to change these.", 0, FAINT, PANEL);
-
-        int x = BOX_X + 620;
+        text(tv, right, BOX_Y + 300, 370, progress, 0, FAINT, PANEL);
+    } else {
         char zone[12], date[20];
         h6_clock_zone_text(zone);
         h6_clock_text(date);
@@ -3954,17 +4570,32 @@ static void draw(volatile uint32_t *tv)
         text(tv, x + 200, BOX_Y + 165, 115, zone, 0, INK, zone_face);
         text(tv, x, BOX_Y + 205, 130, "Date and time", 0, INK, PANEL);
         text(tv, x + 140, BOX_Y + 205, 240, date, 0, INK, PANEL);
+        off_row(tv, x, BOX_Y + 236, 560, "Time server (NTP)", "pool.ntp.org");
         if (!usb_h6_disk_sectors())
-            text(tv, x, BOX_Y + 245, 456, "Plug in a USB drive to change the zone.", 0, FAINT, PANEL);
+            text(tv, x, BOX_Y + 281, 456, "Plug in a USB drive to change the zone.", 0, FAINT, PANEL);
         else {
-            text(tv, x, BOX_Y + 245, 456, "Change the zone for summer time.", 0, FAINT, PANEL);
-            text(tv, x, BOX_Y + 271, 456, "Left and Right change it too.", 0, FAINT, PANEL);
+            text(tv, x, BOX_Y + 281, 456, "Change the zone for summer time.", 0, FAINT, PANEL);
+            text(tv, x, BOX_Y + 307, 456, "Left and Right change it too.", 0, FAINT, PANEL);
         }
-
-        text(tv, x, BOX_Y + 305, 456, "Name on the network", 1, INK, PANEL);
-        field(tv, x, BOX_Y + 336, 70, 380, 30, "Name", host, AT_HOST);
-        text(tv, x, BOX_Y + 372, 456, "Sent to the router, which may know it by this.", 0, FAINT, PANEL);
+        /* the web page and API, FTP, and the one password of both */
+        int right = BOX_X + 620, here = usb_h6_disk_sectors() != 0, set = access_now.password.rounds != 0;
+        text(tv, right, BOX_Y + 100, 300, "Remote access", 1, here ? INK : FAINT, PANEL);
+        button(tv, right, BOX_Y + 131, 128, access_now.api ? "Web/API: on" : "Web/API: off",
+               machine_cursor == AT_API, MACHINE, AT_API);
+        button(tv, right + 134, BOX_Y + 131, 90, access_now.ftp ? "FTP: on" : "FTP: off",
+               machine_cursor == AT_FTP, MACHINE, AT_FTP);
+        button(tv, right, BOX_Y + 171, 224, set ? "Change password" : "Set password",
+               machine_cursor == AT_ACCESS, MACHINE, AT_ACCESS);
+        text(tv, right, BOX_Y + 228, 456, "Name on the network", 1, INK, PANEL);
+        field(tv, right, BOX_Y + 259, 70, 380, 30, "Name", host, AT_HOST);
+        text(tv, right, BOX_Y + 295, 456, "Sent to the router, which may know it by this.", 0, FAINT, PANEL);
+        button(tv, x, BOX_Y + 360, 260, linux_armed ? "Press again to restart" : "Restart into Linux",
+               machine_cursor == AT_LINUX, MACHINE, AT_LINUX);
     }
+    if (page == 4 && details)
+        draw_details(tv);
+    if (page == 4 && listing)
+        draw_list(tv);
     if (naming)
         draw_typing(tv);
 }
@@ -4022,6 +4653,8 @@ static void click(void)
                 if (s->which == 2 && page != 2)
                     list_configs(edit_name);        /* the stick may have changed since this page was last up */
                 page = s->which;
+                if (page == 1 || page == 4)
+                    machine_show(page);
             }
             break;
         case CLOSE:
@@ -4120,7 +4753,7 @@ static void click(void)
             choose_machine(s->which);
             break;
         case YES:
-            if (page == 1) {
+            if (page == 1 || page == 4) {
                 want_machine = 1;
             } else if (page == 0 || page == 3) {
                 if (hf_asking)
@@ -4186,7 +4819,7 @@ static int menu_poll(volatile uint32_t *tv)
         want_load = want_save = want_default = want_named = want_delete = want_setup = want_ok = want_stop = 0;
         want_hf_name = want_hf_delete = want_hf_cancel = hf_asking = 0;
         want_swap = 0;
-        want_machine = want_access = machine_cursor = 0;
+        want_machine = want_access = want_link = want_report = details = listing = machine_cursor = 0;
         machine_note[0] = 0;
         machine_load(1);
         drop = -1;
@@ -4240,6 +4873,20 @@ static int menu_poll(volatile uint32_t *tv)
         if (naming >= NAME_HOST)
             machine_accept();
     }
+    if (want_report) {
+        want_report = 0;
+        report_write();
+        want_draw = 1;
+    }
+    if (want_link) {
+        int apply = want_link == 2;
+        want_link = 0;
+        if (usb_h6_disk_sectors())
+            network_write(host);
+        if (apply)
+            h6_network_renamed();
+        want_draw = 1;
+    }
     if (want_access) {
         int which = want_access;
         want_access = 0;
@@ -4252,7 +4899,7 @@ static int menu_poll(volatile uint32_t *tv)
         want_draw = 1;
         zone_save();
     }
-    if (page == 1) {                        /* its clock moves */
+    if (page == 1 || page == 4) {           /* the clock, and what the network says, move */
         static int shown;
         uint64_t now, hz;
         ticks(&now, &hz);
@@ -4459,7 +5106,7 @@ int h6_menu_busy(void)
     if (!up)
         return 0;                   /* what was being asked when it closed is gone with it */
     return naming || asking || setup_asking || hf_asking || drop >= 0 || want_ok || want_save || want_default ||
-           want_named || want_delete || want_setup || want_use || want_machine || want_access || want_swap || want_close ||
+           want_named || want_delete || want_setup || want_use || want_machine || want_access || want_link || want_report || want_swap || want_close ||
            want_hf_name || want_hf_delete || want_hf_cancel || (settings && !unedited());
 }
 

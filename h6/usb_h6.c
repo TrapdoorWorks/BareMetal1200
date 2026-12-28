@@ -1422,6 +1422,152 @@ static void wifi_start(struct device *d, int total)
     kprintf("[USB] Wi-Fi adapter, %d send pipes\n", air.out_pipes);
 }
 
+/* what the adapters call themselves, for the settings screen */
+static struct named {
+    int slot;                                   /* 0: none */
+    char text[72];                              /* the maker, then the product */
+    int product_at;
+} adapters[2][2];                               /* [Ethernet, Wi-Fi][not supported, supported] */
+
+/* one of a device's strings, added at out: how many characters. Writes over data */
+static int string_read(struct device *d, int string, char *out, int most)
+{
+    int n = 0;
+
+    if (string && control(d, 0x80, 6, 0x300 | string, 0x409, 255) >= 4)
+        for (int i = 2; i + 1 < data8(0) && n < most; i += 2)
+            out[n++] = data8(i) >= 32 && data8(i) < 127 && !data8(i + 1) ? (char)data8(i) : '?';
+    while (n && out[n - 1] == ' ')
+        n--;
+    return n;
+}
+
+/* the maker and product of a device (strings: their indexes, maker high), or with no product its numbers; a driverless one has both. Writes over data */
+static void adapter_note(struct device *d, int which, int supported, int string, uint16_t vendor, uint16_t product,
+                         const char *name)
+{
+    struct named *a = &adapters[which][supported];
+    char maker[24];
+    int m = name ? 0 : string_read(d, string >> 8, maker, sizeof maker - 1), n = 0, p;
+
+    maker[m] = 0;
+    if (name) {
+        while (name[n] && n < 32)
+            a->text[n] = name[n], n++;
+        p = 0;
+    } else {
+        p = m ? m + 1 : 0;                  /* room for "maker " before it */
+        n = string_read(d, string & 255, a->text + p, 32);
+        a->text[p + n] = 0;
+        int i = 0;
+        while (i < m && n >= m && (a->text[p + i] | 32) == (maker[i] | 32))
+            i++;
+        if (m && i == m) {                  /* the product says the maker itself */
+            for (i = 0; i < n; i++)
+                a->text[i] = a->text[p + i];
+            p = 0;
+        } else if (m) {
+            for (i = 0; i < m; i++)
+                a->text[i] = maker[i];
+            a->text[m] = ' ';
+        }
+        n += p;
+    }
+    while (n && a->text[n - 1] == ' ')
+        n--;
+    a->product_at = p < n ? p : n;
+    if (!supported || !n) {
+        if (n)
+            a->text[n++] = ' ';
+        for (int shift = 28; shift >= 0; shift -= 4) {
+            a->text[n++] = "0123456789abcdef"[(((uint32_t)vendor << 16 | product) >> shift) & 15];
+            if (shift == 16)
+                a->text[n++] = ':';
+        }
+    }
+    a->text[n] = 0;
+    a->slot = d->slot;
+}
+
+static int has(const char *text, const char *word)
+{
+    for (; *text; text++) {
+        int i = 0;
+        while (word[i] && (text[i] | 32) == (word[i] | 32))
+            i++;
+        if (!word[i])
+            return 1;
+    }
+    return 0;
+}
+
+/* a device nothing has taken: is it a network adapter? Known numbers first, then what it calls itself */
+static void adapter_unknown(struct device *d, int string, uint16_t vendor, uint16_t product)
+{
+    static const struct { uint16_t vendor, product; uint8_t wifi; } known[] = {
+        { 0x0bda, 0x8176, 1 }, { 0x0bda, 0x8178, 1 }, { 0x0bda, 0x8812, 1 }, { 0x148f, 0x5370, 1 },
+        { 0x148f, 0x7601, 1 }, { 0x0cf3, 0x9271, 1 }, { 0x0b95, 0x772b, 0 }, { 0x0b95, 0x1790, 0 },
+        { 0x0424, 0xec00, 0 }, { 0x0a46, 0x9601, 0 }, { 0x0fe6, 0x9700, 0 },
+    };
+    int which = -1;
+
+    for (int i = 0; i < (int)(sizeof known / sizeof known[0]); i++)
+        if (known[i].vendor == vendor && known[i].product == product)
+            which = known[i].wifi;
+    adapter_note(d, 0, 0, string, vendor, product, 0);      /* read once, then put where it belongs */
+    const char *text = adapters[0][0].text + adapters[0][0].product_at;     /* not the maker's name */
+    if (which < 0)
+        which = has(text, "802.11") || has(text, "wlan") || has(text, "wi-fi") || has(text, "wifi") ? 1 :
+                has(text, "ethernet") || has(text, "lan") ? 0 : -1;
+    if (which == 1)
+        adapters[1][0] = adapters[0][0];
+    if (which != 0)
+        adapters[0][0].slot = 0;
+    if (which >= 0)
+        kprintf("[USB] %s adapter with no driver here: %s\n", which ? "Wi-Fi" : "network", adapters[which][0].text);
+}
+
+const char *usb_h6_adapter(int which, int *supported)
+{
+    for (int i = 1; i >= 0; i--) {
+        struct named *a = &adapters[which][i];
+        if (a->slot && devices[a->slot].slot) {
+            *supported = i;
+            return a->text;
+        }
+    }
+    return 0;
+}
+
+void usb_h6_adapter_where(int which, char out[24])
+{
+    const char *say = "";
+    int port = 0, n = 0;
+
+    for (int i = 1; i >= 0; i--) {
+        struct named *a = &adapters[which][i];
+        if (!a->slot || !devices[a->slot].slot)
+            continue;
+        struct device *d = &devices[a->slot];
+        if (d->root_port >= EHCI_ROOT) {
+            say = (d->root_port - EHCI_ROOT) / 16 % 2 ? "internal socket" : "socket 1";
+        } else {
+            say = "hub, port ";
+            port = d->depth ? (d->route >> (4 * (d->depth - 1))) & 15 : d->root_port;
+        }
+        break;
+    }
+    while (say[n]) {
+        out[n] = say[n];
+        n++;
+    }
+    if (port >= 10)
+        out[n++] = (char)('0' + port / 10);
+    if (port)
+        out[n++] = (char)('0' + port % 10);
+    out[n] = 0;
+}
+
 static void enumerate(int root_port, int speed, uint32_t route, int depth, int tt_slot, int tt_port)
 {
     int max0 = speed == SPEED_SUPER ? 512 : speed == SPEED_HIGH ? 64 : 8;
@@ -1502,13 +1648,21 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
     if (control(d, 0x80, 6, 0x100, 0, 18) != 18)
         return;
 
+    for (int i = 0; i < 4; i++)                 /* this number is another device's now */
+        if ((&adapters[0][0])[i].slot == d->slot)
+            (&adapters[0][0])[i].slot = 0;
+
     int device_class = data8(4);
     int configs = data8(17);
+    int string = data8(14) << 8 | data8(15);    /* its maker and what it calls itself */
     uint16_t vendor = data8(8) | (data8(9) << 8), product = data8(10) | (data8(11) << 8);
     kprintf("[USB] device %04x:%04x\n", vendor, product);
 
-    if (device_class != 9 && configs > 1 && !ecm_h6_present() && net_other_config(d, configs))
+    if (device_class != 9 && configs > 1 && !ecm_h6_present() && net_other_config(d, configs)) {
+        if (ecm_h6_present())
+            adapter_note(d, 0, 1, string, vendor, product, 0);
         return;
+    }
 
     if (control(d, 0x80, 6, 0x200, 0, 9) != 9)
         return;
@@ -1528,6 +1682,7 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
     /* Realtek's 8188EUS, under its own numbers or Edimax's */
     if ((vendor == 0x7392 && product == 0xb811) || (vendor == 0x0bda && product == 0x8179)) {
         wifi_start(d, total);
+        adapter_note(d, 1, 1, string, vendor, product, 0);
         return;
     }
 
@@ -1592,14 +1747,22 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
         stick_start(d, in, in_packet, out, out_packet);
 
     /* an adapter with CDC-ECM as its only configuration; last, as starting it reuses the buffer just read */
-    if (!storage && !n && !ecm_h6_present()) {
+    if (!storage && !n) {
         static uint8_t descriptor[512];
         struct ecm_h6_config c;
 
         for (int i = 0; i < total; i++)
             descriptor[i] = data8(i);
-        if (ecm_h6_parse(descriptor, total, &c))
+        if (ecm_h6_parse(descriptor, total, &c)) {
+            if (ecm_h6_present())
+                return;                         /* a second one: left alone */
             net_start(d, &c);
+            if (ecm_h6_present()) {
+                adapter_note(d, 0, 1, string, vendor, product, 0);
+                return;
+            }
+        }
+        adapter_unknown(d, string, vendor, product);
     }
 }
 
@@ -1750,6 +1913,8 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
     stick.slot = 0;
     net.slot = 0;
     wifi = 0;
+    for (int i = 0; i < 4; i++)
+        (&adapters[0][0])[i].slot = 0;
     ecm_h6_reset();
     ehci_h6_forget_all();
     for (int i = 0; i < EHCI_BUSES; i++)

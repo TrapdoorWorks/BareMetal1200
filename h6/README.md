@@ -173,18 +173,23 @@ urgent/out-of-band data, and a couple of AmiTCP-specific table-size quirks), not
   call, `ns_take_events()`/`ns_ready()` say what changed — nothing calls back into the caller directly).
   **`net/net_sock.c`** is the socket layer proper: each TCP socket gets a receive ring sized to its own window (so
   one connection can't starve the others of buffers), UDP sockets ring whole datagrams behind an 8-byte header.
-- **`net/net_ecm.c`** implements `net_frame.h` (what the stack needs from an Ethernet driver) on top of
-  `ecm_h6.c`/`.h` — USB CDC-ECM (written for the Realtek RTL8153, `0bda:8153`, configuration 2); also builds against
-  a mocked adapter on a PC (`ecmtest/`). A NIC unplugged and replugged (or the cable pulled and reinserted) does not
-  reliably reacquire a DHCP lease yet — a known issue, not yet fixed.
+- **`net/net_ecm.c`** implements `net_frame.h` (what the stack needs from a network adapter) on top of `ecm_h6.c`/`.h`
+  — USB CDC-ECM (written for the Realtek RTL8153, `0bda:8153`, configuration 2) — and of Wi-Fi (below); it also builds
+  against mocked adapters on a PC (`ecmtest/`). `h6_link_choose()` holds the adapter picked on the Network tab. Only
+  that one is used while it is plugged in; with nothing picked, or the picked one missing, a cable with a link comes
+  first. A NIC unplugged and replugged (or the cable pulled and reinserted) does not reliably reacquire a DHCP lease
+  yet — a known issue, not yet fixed.
+- **`wifi_h6.c`** drives a Realtek RTL8188EU (registers and their order from Linux's `rtl8xxxu`), with its firmware read
+  from `baremetal/firmware/rtl8188eufw.bin`; **`wifi_sta_h6.c`** and **`wifi_crypto_h6.c`** join a WPA2 network.
+  `start_h6.c` does the listening and joining, both at start and for the screen's Scan, Join now and Disconnect.
 - **`net/net_port_h6.c`** is the bare-metal side of `net_port.h` (locking, entropy from the cycle counter) — per its
   own comment, **not yet tried on a machine**. `net/net_libc.c` fills in the handful of libc functions lwIP needs
   that Emu68 doesn't provide.
 - **`net/lwipopts.h`**, **`net/net_config.h`**, **`net/arch/cc.h`** are lwIP 2.2.1 configuration: no OS, IPv4 only,
   raw API, everything statically allocated, AArch64 big-endian target description.
-- `start_h6.c`'s `network_start()`/`clock_start()` bring an Ethernet adapter up by DHCP automatically when one is
-  plugged in, whenever the running configuration's `network` setting allows it, and hold Kickstart's boot for up to
-  8 seconds waiting for NTP if a cable is in.
+- `start_h6.c`'s `network_start()`/`clock_start()` bring the adapter up automatically, by DHCP or with the address
+  typed on the Network tab (`baremetal/network.txt`), whenever the running configuration's `network` setting allows it,
+  and hold Kickstart's boot for up to 8 seconds waiting for NTP if a cable is in.
 
 ## Licensing note
 

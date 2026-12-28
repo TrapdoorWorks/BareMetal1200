@@ -459,6 +459,16 @@ void h6_ftp_reboot(void) { h6_reboot_request(); }
 static h6_wifi_network_t joined_to;             /* the network last joined, to go straight back to */
 static int joined_before;
 static uint32_t wifi_woken;                     /* usb_h6_wifi_generation() of the adapter last woken */
+static const char *wifi_said = "Not connected.";     /* for the Network page */
+static uint64_t join_at;                        /* Join now was pressed: when to do it, after the screen has said so */
+static int wakes_in_a_row;
+static const char *d_firmware = "not started";  /* for the details popup: how far the adapter got */
+static int d_version = -1, d_revision, d_heard = -1, d_channel, d_signal;
+static const char *d_trouble;
+static h6_wifi_network_t found[H6_WIFI_NETWORKS];
+static int found_count, scan_asked;             /* the Scan button: until the listening is done */
+static int off_for_cable;                       /* Ethernet has the mark: not connected */
+static int stay_off;                            /* Disconnect was pressed: until Join now, or the next start */
 
 /* join the network set on the Machine page, if it was heard, and wait a little for it. The passphrase is not logged */
 static void wifi_join(const h6_wifi_network_t *found, int count)
@@ -466,6 +476,7 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
     const char *name, *pass;
 
     if (!h6_menu_wifi(&name, &pass)) {
+        wifi_said = "Give a network name and passphrase.";
         kprintf("[WIFI] no network and passphrase set: not joining\n");
         return;
     }
@@ -476,9 +487,11 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
         if (name[k] || found[i].ssid[k])
             continue;
         if (found[i].security != H6_WIFI_WPA2) {
+            wifi_said = "Not connected: not a WPA2 network.";
             kprintf("[WIFI] %s is not a WPA2 network\n", name);
             return;
         }
+        d_channel = found[i].channel, d_signal = found[i].signal;
         uint64_t hz, start = counter_now(&hz);
         kprintf("[WIFI] joining %s on channel %d\n", name, found[i].channel);
         joined_to = found[i];
@@ -491,12 +504,15 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
         }
         if (h6_wifi_joined()) {
             kprintf("[WIFI] joined after %u ms\n", (unsigned)((counter_now(&hz) - start) * 1000 / hz));
+            wifi_said = "Not connected: the connection was lost.";
         } else {
             h6_wifi_counts_t n;
             uint32_t done, failed;
             int code;
             h6_wifi_counts(&n);
             usb_h6_wifi_sent(&done, &failed, &code);
+            wifi_said = "Not connected: check the passphrase.";
+            d_trouble = h6_wifi_trouble();
             kprintf("[WIFI] not joined: %s\n", h6_wifi_trouble() ? h6_wifi_trouble() : "no answer yet");
             kprintf("[WIFI] sent %u (refused %u), USB took %u (failed %u, code %d); heard %u from it, %u to us\n",
                     n.sent, n.refused, done, failed, code, n.heard, n.to_us);
@@ -507,6 +523,7 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
         }
         return;
     }
+    wifi_said = "Not connected: that network was not heard.";
     kprintf("[WIFI] %s was not heard\n", name);
 }
 
@@ -526,10 +543,22 @@ static void wifi_wake(void)
     if (!usb_h6_wifi_present())
         return;
     wifi_woken = usb_h6_wifi_generation();
+    d_firmware = "not started";
+    d_version = d_heard = -1;
+    d_channel = 0;
+    d_trouble = 0;
+    h6_menu_link();                             /* reads what was picked */
+    if (!h6_link_wants_wifi()) {
+        off_for_cable = 1;
+        wifi_said = "Off.";
+        return;
+    }
     if (!firmware_size) {
         if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) ||
             h6_config_file("firmware/rtl8188eufw.bin", &file) != 1 || file.size > sizeof firmware ||
             share_read(&file, 0, firmware, (uint32_t)file.size) != (int32_t)file.size) {
+            wifi_said = "No firmware on the stick.";
+            d_firmware = "no firmware file on the USB drive";
             kprintf("[WIFI] no firmware: put rtl8188eufw.bin in baremetal/firmware/ on the stick\n");
             return;
         }
@@ -537,15 +566,17 @@ static void wifi_wake(void)
     }
     bus.out_pipes = usb_h6_wifi_out_pipes();
     if (h6_wifi_wake(&bus, firmware, firmware_size, &info, &why)) {
+        d_firmware = why;
         kprintf("[WIFI] %s\n", why);
         return;
     }
     kprintf("[WIFI] firmware %d.%d running, address %02x:%02x:%02x:%02x:%02x:%02x\n", info.version, info.revision,
             info.mac[0], info.mac[1], info.mac[2], info.mac[3], info.mac[4], info.mac[5]);
 
-    static h6_wifi_network_t found[H6_WIFI_NETWORKS];
+    d_version = info.version, d_revision = info.revision;
     static const char *const security[] = { "open", "WEP", "WPA", "WPA2", "WPA3" };
     if (h6_wifi_radio(&why)) {
+        d_trouble = why;
         kprintf("[WIFI] %s\n", why);
         return;
     }
@@ -562,12 +593,19 @@ static void wifi_wake(void)
         }
     }
     int count = h6_wifi_scan(found, H6_WIFI_NETWORKS);
+    d_heard = count;
     kprintf("[WIFI] %d networks heard\n", count);
     for (int i = 0; i < count; i++)
         kprintf("[WIFI]   %d dBm  channel %d  %s  %02x:%02x:%02x:%02x:%02x:%02x  %s\n", found[i].signal,
                 found[i].channel, security[found[i].security], found[i].bssid[0], found[i].bssid[1],
                 found[i].bssid[2], found[i].bssid[3], found[i].bssid[4], found[i].bssid[5],
                 found[i].ssid[0] ? found[i].ssid : "(name not told)");
+    found_count = count;
+    scan_asked = 0;
+    if (stay_off) {                             /* listened only: Disconnect still holds */
+        wifi_said = "Disconnected.";
+        return;
+    }
     wifi_join(found, count);
 }
 
@@ -807,7 +845,7 @@ static int net_eth_link_now(void)
     return (ecm_h6_present() && ecm_h6_link() != 0) || h6_wifi_joined();
 }
 
-/* the network, when an adapter is plugged in: an address by DHCP. The configurations cannot say otherwise yet */
+/* the network, when an adapter is plugged in: an address by DHCP, or the one set on the Network page */
 static void network_start(void)
 {
     static net_config_t dhcp = { .lan = 1, .dhcp = 1, .ntp = "pool.ntp.org" };
@@ -817,6 +855,9 @@ static void network_start(void)
     for (; name[i] && i < sizeof dhcp.hostname - 1; i++)
         dhcp.hostname[i] = name[i];
     dhcp.hostname[i] = 0;
+    uint32_t by_hand[4] = { 0 };
+    dhcp.dhcp = !h6_menu_address(by_hand);
+    dhcp.ip = by_hand[0], dhcp.mask = by_hand[1], dhcp.gateway = by_hand[2], dhcp.dns[0] = by_hand[3];
     if (ecm_h6_present() || h6_wifi_joining())
         h6_net_configure(&dhcp);
 }
@@ -828,28 +869,155 @@ static void network_start(void)
  */
 void h6_wifi_again(void)
 {
-    uint32_t now = usb_h6_wifi_generation();
-
-    if (!now || now == wifi_woken)
-        return;
-
     static uint64_t last;
-    static int in_a_row;
+    uint32_t now = usb_h6_wifi_generation();
     uint64_t hz, at = counter_now(&hz);
 
+    if (!h6_link_wants_wifi()) {                /* Ethernet has the mark: drop it, and do not connect */
+        if (!off_for_cable) {
+            off_for_cable = 1;
+            join_at = 0;
+            h6_wifi_leave();
+            wifi_said = "Off.";
+            kprintf("[WIFI] off: Ethernet is in use\n");
+        }
+        return;
+    }
+    if (off_for_cable) {                        /* Wi-Fi's turn again */
+        off_for_cable = 0;
+        wifi_woken = 0;
+    }
+    if (join_at) {
+        if (at < join_at)
+            return;
+        join_at = 0;
+        wakes_in_a_row = 0;
+        wifi_woken = 0;
+        joined_before = 0;                  /* listen again: the settings may name another network */
+    }
+    if (!now || now == wifi_woken || (stay_off && !scan_asked)) {
+        scan_asked = 0;
+        return;
+    }
+
     if (at - last > 60 * hz)
-        in_a_row = 0;
-    if (in_a_row == 3) {
+        wakes_in_a_row = 0;
+    if (wakes_in_a_row == 3) {
         wifi_woken = now;
+        wifi_said = "The adapter keeps dropping out: try another socket.";
         kprintf("[WIFI] the adapter keeps dropping out: not waking it again, try another socket\n");
         return;
     }
-    in_a_row++;
-    kprintf("[WIFI] the adapter is back: waking it\n");
+    wakes_in_a_row++;
+    wifi_said = "Not connected.";
+    kprintf("[WIFI] waking the adapter again\n");
     wifi_wake();
+    scan_asked = 0;                             /* also when it did not get as far as listening */
     last = counter_now(&hz);
     if (!net_present())
         network_start();
+}
+
+void h6_wifi_join_now(void)
+{
+    uint64_t hz, at = counter_now(&hz);
+
+    stay_off = 0;
+    wifi_said = "Joining. The Amiga waits a few seconds...";
+    join_at = at + hz / 2;
+}
+
+void h6_wifi_scan_now(void)
+{
+    uint64_t hz, at = counter_now(&hz);
+
+    found_count = 0;
+    scan_asked = 1;
+    join_at = at + hz / 2;                      /* the screen shows that it is listening first */
+}
+
+int h6_wifi_scanned(void)
+{
+    return scan_asked ? -1 : found_count;
+}
+
+const h6_wifi_network_t *h6_wifi_found(int i)
+{
+    return &found[i];
+}
+
+void h6_wifi_disconnect(void)
+{
+    stay_off = 1;
+    join_at = 0;
+    h6_wifi_leave();
+    wifi_said = "Disconnected.";
+    kprintf("[WIFI] disconnected from the settings screen\n");
+}
+
+static char *add(char *at, char *end, const char *text)
+{
+    while (*text && at < end)
+        *at++ = *text++;
+    *at = 0;
+    return at;
+}
+
+static char *add_number(char *at, char *end, int value)
+{
+    char digits[12];
+    int n = sizeof digits - 1;
+    uint32_t v = value < 0 ? -(uint32_t)value : (uint32_t)value;
+
+    digits[n] = 0;
+    do
+        digits[--n] = (char)('0' + v % 10);
+    while (v /= 10);
+    if (value < 0)
+        digits[--n] = '-';
+    return add(at, end, digits + n);
+}
+
+void h6_wifi_detail(int what, char out[96])
+{
+    char *at = out, *end = out + 95;
+
+    out[0] = 0;
+    if (what == H6_WIFI_SAY_FIRMWARE) {
+        if (d_version < 0) {
+            add(at, end, d_firmware);
+            return;
+        }
+        at = add_number(add(at, end, "running, version "), end, d_version);
+        add_number(add(at, end, "."), end, d_revision);
+    } else if (what == H6_WIFI_SAY_HEARD) {
+        if (d_heard >= 0)
+            add(add_number(at, end, d_heard), end, " heard");
+        else
+            add(at, end, d_version < 0 ? "not listened yet" : "not listened for: joined as before");
+    } else if (what == H6_WIFI_SAY_YOURS) {
+        if (d_channel) {
+            at = add_number(add(at, end, "heard on channel "), end, d_channel);
+            at = add_number(add(at, end, ", "), end, d_signal);
+            add(at, end, d_signal > -60 ? " dBm, good" : d_signal > -75 ? " dBm, fair" : " dBm, weak");
+        } else {
+            add(at, end, d_heard >= 0 ? "not heard, or not tried" : "");
+        }
+    } else if (what == H6_WIFI_SAY_JOIN) {
+        add(at, end, h6_wifi_joined() ? "joined" : d_trouble ? d_trouble : wifi_said);
+    } else {
+        h6_wifi_counts_t n;
+        h6_wifi_counts(&n);
+        at = add_number(add(at, end, "sent "), end, (int)n.sent);
+        at = add_number(add(at, end, ", refused "), end, (int)n.refused);
+        at = add_number(add(at, end, ", heard "), end, (int)n.heard);
+        add_number(add(at, end, ", to us "), end, (int)n.to_us);
+    }
+}
+
+const char *h6_wifi_result(void)
+{
+    return wifi_said;
 }
 
 /* floppy_h6.c: the name was changed on the screen, or another stick has another */
@@ -935,6 +1103,15 @@ void platform_post_init()
         h6_write_seed(seed ^ counter_now(&hz));
     }
     h6_cp_init(stick_raw, files_raw, usb_h6_disk_flush);
+    int link = h6_menu_link();
+    if ((!link || (link == 2 && !usb_h6_wifi_present())) && ecm_h6_present()) { /* a moment for the cable to show */
+        uint64_t hz, start = counter_now(&hz);
+        while (ecm_h6_link() != 1 && counter_now(&hz) - start < 6 * hz) {
+            usb_h6_poll();
+            usb_h6_service_ports();
+            usb_h6_service_hubs();
+        }
+    }
     wifi_wake();
     network_start();
     h6_menu_access_convert();

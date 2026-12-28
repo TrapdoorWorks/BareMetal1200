@@ -1,13 +1,30 @@
 # Network features
 
-With a USB Ethernet adapter (CDC-ECM, such as an RTL8153) the A1200 gets an address by DHCP and answers as `a1200` and
-`a1200.local`. The name can be changed on the settings screen's Machine tab.
+With a USB Ethernet or Wi-Fi adapter the A1200 gets an address and answers as `a1200` and `a1200.local`. The name can
+be changed on the settings screen's Machine tab.
 
-**New and not yet tried on a real machine.** Built and tested on a PC and in QEMU. Try it on copies of your files first.
+**New and lightly tried.** Built and tested on a PC and in QEMU, and partly on one real machine. Try it on copies of
+your files first.
+
+## The Network tab
+
+The left side picks the adapter, the right side how the address is got. Put a USB stick in first: the choices are kept
+on it.
+
+- **Ethernet** and **Wi-Fi**: the one with the mark is used, and only that one. With Ethernet picked, Wi-Fi is not
+  joined. If the picked adapter is not plugged in, the mark goes to the other one until it is back. With nothing picked,
+  a cable with a link is used first, otherwise Wi-Fi.
+- Each shows the adapter's maker and name, or `none found`. One with no driver yet is named with its ID numbers: please
+  ask for it in the [issues](https://github.com/TrapdoorWorks/BareMetal1200/issues).
+- **IP Assignment**: **Automatic** asks the router (DHCP) and shows how far that has got. **Manual** takes an IP
+  address, netmask, gateway and DNS server you type.
+
+Ethernet needs an adapter of the CDC-ECM kind, such as a Realtek RTL8153. It also shows whether the link is up, and at
+what speed. Unplugging the adapter or the cable and plugging it back in may not get an address again: restart if so.
 
 ## Turning it on
 
-On the settings screen's Machine tab: **Set password** (8 to 63 characters), then switch **Web/API** and **FTP** on or
+On the settings screen's Machine tab, under Remote access: **Set password** (8 to 63 characters), then switch **Web/API** and **FTP** on or
 off. The change takes effect at once. Without a password every API call is answered 401 and FTP refuses the login.
 
 The stick's `baremetal/api.txt` holds a salted hash of the password, not the password. A line `password=...` written
@@ -64,8 +81,23 @@ installed rather than updated). With an older one it starts Linux.
 
 ## Wi-Fi
 
-The Machine tab takes an SSID and passphrase and keeps them encrypted in `baremetal/wifi.txt`. There is no Wi-Fi driver
-yet: nothing connects.
+The driver is for adapters with a Realtek RTL8188EU or EUS chip (USB ID `0bda:8179`, or Edimax's `7392:b811`). Others
+are not supported yet. Put the chip's firmware on the stick as `baremetal/firmware/rtl8188eufw.bin`, as
+[linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) distributes it.
+
+1. On the Network tab, pick **Wi-Fi**.
+2. **Scan** lists the networks in range (the Amiga waits a few seconds). Pick yours, or type its name in **SSID**: a
+   hidden network has to be typed.
+3. Type the **Passphrase** and press **Join now**.
+
+Only WPA2 networks can be joined: not open, WEP or WPA3-only ones. The passphrase is kept encrypted in
+`baremetal/wifi.txt` and joined again at each start. **Disconnect** leaves the network.
+
+**Details** shows the adapter, firmware, signal, address and traffic counts. **Save report** writes them, with the log's
+Wi-Fi and USB lines, to `baremetal/wifi-report.txt`. Network names and MAC addresses are left out of the report, and the
+passphrase is never in it. Read it before you send it.
+
+Plug the adapter in before power-on if it is not seen.
 
 ## Disk images
 

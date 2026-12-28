@@ -38,6 +38,14 @@ int usb_h6_wifi_receive(void *ctx, const uint8_t **data, uint32_t timeout_us);
 void usb_h6_wifi_sent(uint32_t *done, uint32_t *failed, int *code);
 int usb_h6_wifi_send(void *ctx, int pipe, const uint8_t *data, int length);
 
+/*
+ * The network adapter plugged in, by the name it gives itself: which 0 Ethernet, 1 Wi-Fi. *supported: 0 for one
+ * there is no driver for, whose numbers follow its name. 0 with none.
+ */
+const char *usb_h6_adapter(int which, int *supported);
+/* and where it is: "socket 1", "internal socket" or "hub, port N" */
+void usb_h6_adapter_where(int which, char out[24]);
+
 /* read or write sectors; waits until it is done. 0, or -1 */
 int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write);
 
