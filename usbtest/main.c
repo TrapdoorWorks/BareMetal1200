@@ -90,6 +90,7 @@ void main(void)
 {
     uintptr_t xhci = pci(0x0c0330, BAR), ehci = pci(0x0c0320, BAR + 0x10000);
     uint32_t sectors = 0;
+    uintptr_t ohci = pci(0x0c0310, BAR + 0x20000);
 
     if (!xhci) {
         kprintf("no xHCI\n");
@@ -98,6 +99,8 @@ void main(void)
     kprintf("found %d\n", usb_h6_init(xhci, 0x44000000, 0x100000));
     if (ehci) {
         usb_h6_ehci(ehci);
+        if (ohci)
+            usb_h6_ohci(ohci);
         kprintf("EHCI started\n");
     }
     for (;;) {

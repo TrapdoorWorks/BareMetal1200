@@ -21,7 +21,7 @@ the same kind of processor cores (Cortex-A53).
 | Sound over HDMI | works on the machine (`h6/audio_h6.c`): Paula at 48 kHz, two short notes at the start |
 | Mouse and keyboard | our own USB driver (`h6/usb_h6.c`, tested in QEMU by `usbtest/run.sh`); mouse and keyboard work on a machine, 2026-12-24 |
 | USB sticks | one stick, for the boot files and the hard drive |
-| The other two USB sockets | the leftmost and the internal one by the floppy drive (`h6/ehci_h6.c`): drives, network and Wi-Fi adapters, not a mouse or keyboard plugged straight in. on a machine, 2026-12-27: a wired adapter is as fast in the internal one as in the others, a Wi-Fi adapter works there but slowly, and the leftmost dropped it once after start |
+| The other two USB sockets | the leftmost and the internal one by the floppy drive (`h6/ehci_h6.c`, and `h6/ohci_h6.c` for slower devices such as a mouse). On a machine, 2026-12-27: a mouse in the leftmost, the boot drive and a wired adapter in the internal one. A Wi-Fi adapter works in the internal one but slowly, and the leftmost dropped it once after start |
 | Hard drive | a Gayle IDE drive, from an image file (below) |
 | Gamepads and joysticks | USB HID and XInput pads as joysticks or CD32 pads, in the ports a configuration names; tested on a PC (`padtest/run.sh`), not yet on a machine |
 | AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; floppy drives DF0 and DF1 that read disk images; a USB mouse and keyboard |

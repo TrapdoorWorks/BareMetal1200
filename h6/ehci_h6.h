@@ -13,7 +13,8 @@
 
 #include <stdint.h>
 
-#define EHCI_BUSES      2
+#define EHCI_BUSES      4           /* 0 and 1 the EHCI controllers, 2 and 3 their OHCI companions */
+#define OHCI_BUS        2
 #define EHCI_DEVICES    8           /* on both buses together; numbered from 0 */
 
 /* from usb_h6.c: memory the controller and the CPU see the same way, zeroed; 0 when there is none */
@@ -24,13 +25,15 @@ void usb_h6_poll(void);
 void ehci_h6_forget_all(void);
 /* reset the controller at these registers and start it. Its bus number, or -1 */
 int ehci_h6_add(uintptr_t regs);
+/* then its companion, the OHCI controller of the same socket. Its bus number, or -1 */
+int ehci_h6_add_companion(uintptr_t regs);
 
 int ehci_h6_ports(int bus);                         /* 0 for a bus not added */
 int ehci_h6_port_changed(int bus, int port);        /* 1 once when something came or went */
 int ehci_h6_port_connected(int bus, int port);
 int ehci_h6_port_enabled(int bus, int port);      /* a disconnect turns this off */
 uint32_t ehci_h6_port_status(int bus, int port);    /* PORTSC, for the log */
-int ehci_h6_port_reset(int bus, int port);          /* 1 when a high-speed device is there and enabled */
+int ehci_h6_port_reset(int bus, int port);          /* the speed of what is enabled there (1 full, 2 low, 3 high), or 0 */
 
 /* a device and its endpoint 0. speed: as usb_h6.c numbers them (1 full, 2 low, 3 high); tt: the high-speed hub a
    slower device is behind. Called again when the address or the packet size is known. 0 when there is no room */

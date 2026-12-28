@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "ehci_h6.h"
+#include "ohci_h6.h"
 #include "support.h"
 
 #define USBCMD          0x00
@@ -34,6 +35,7 @@
 #define PORT_OCC        (1u << 5)
 #define PORT_PR         (1u << 8)
 #define PORT_PP         (1u << 12)
+#define PORT_OWNER      (1u << 13)          /* the socket is the companion's until the device leaves */
 #define PORT_W1C        (PORT_CSC | PORT_PEDC | PORT_OCC)
 
 #define TERMINATE       1u
@@ -58,9 +60,9 @@ static struct bus {
     uintptr_t op;
     int ports;
     uintptr_t async, periodic;              /* the first queue head of each schedule */
-} buses[EHCI_BUSES];
+} buses[OHCI_BUS];
 static int bus_count;
-static int resetting[EHCI_BUSES];      /* the port being reset: a change then is our own doing */
+static int resetting[OHCI_BUS];      /* the port being reset: a change then is our own doing */
 
 static struct pipe {
     int bus, periodic;                      /* fixed once the queue head is in a schedule */
@@ -111,6 +113,16 @@ void ehci_h6_forget_all(void)
 {
     bus_count = 0;
     pipe_count = 0;
+    ohci_h6_forget_all();
+    for (int i = 0; i < EHCI_DEVICES; i++)
+        devs[i].bus = 0;
+}
+
+int ehci_h6_add_companion(uintptr_t regs)
+{
+    int bus = ohci_h6_add(regs);
+
+    return bus < 0 ? -1 : OHCI_BUS + bus;
 }
 
 /* a queue head that is in a schedule and does nothing */
@@ -128,7 +140,7 @@ static uintptr_t idle_qh(void)
 
 int ehci_h6_add(uintptr_t regs)
 {
-    if (bus_count >= EHCI_BUSES)
+    if (bus_count >= OHCI_BUS)
         return -1;
 
     struct bus *b = &buses[bus_count];
@@ -173,11 +185,16 @@ int ehci_h6_add(uintptr_t regs)
 
 int ehci_h6_ports(int bus)
 {
+    if (bus >= OHCI_BUS)
+        return ohci_h6_ports(bus - OHCI_BUS);
     return bus >= 0 && bus < bus_count ? buses[bus].ports : 0;
 }
 
 int ehci_h6_port_changed(int bus, int port)
 {
+    if (bus >= OHCI_BUS)
+        return ohci_h6_port_changed(bus - OHCI_BUS, port);
+
     uintptr_t reg = buses[bus].op + PORTSC(port);
     uint32_t sc = rd32le(reg);
 
@@ -189,21 +206,30 @@ int ehci_h6_port_changed(int bus, int port)
 
 int ehci_h6_port_connected(int bus, int port)
 {
+    if (bus >= OHCI_BUS)
+        return ohci_h6_port_connected(bus - OHCI_BUS, port);
     return rd32le(buses[bus].op + PORTSC(port)) & PORT_CCS;
 }
 
 int ehci_h6_port_enabled(int bus, int port)
 {
+    if (bus >= OHCI_BUS)
+        return ohci_h6_port_enabled(bus - OHCI_BUS, port);
     return rd32le(buses[bus].op + PORTSC(port)) & PORT_PED;
 }
 
 uint32_t ehci_h6_port_status(int bus, int port)
 {
+    if (bus >= OHCI_BUS)
+        return ohci_h6_port_status(bus - OHCI_BUS, port);
     return rd32le(buses[bus].op + PORTSC(port));
 }
 
 int ehci_h6_port_reset(int bus, int port)
 {
+    if (bus >= OHCI_BUS)
+        return ohci_h6_port_reset(bus - OHCI_BUS, port);
+
     uintptr_t reg = buses[bus].op + PORTSC(port);
     uint32_t sc = rd32le(reg);
 
@@ -221,8 +247,10 @@ int ehci_h6_port_reset(int bus, int port)
     }
     sc = rd32le(reg);
     if (sc & PORT_PED)
-        return 1;
-    kprintf("[USB] a slower device straight in an EHCI socket: not handled, put it behind a hub\n");
+        return SPEED_HIGH;
+    if (sc & PORT_CCS)
+        /* a slower one: the companion sees it appear, and takes it from there */
+        wr32le(reg, (sc & ~PORT_W1C) | PORT_OWNER);
     return 0;
 }
 
@@ -308,6 +336,10 @@ static struct pipe *pipe_new(int dev, int dci, int periodic)
 
 int ehci_h6_device(int dev, int bus, int address, int speed, int packet0, int tt_address, int tt_port)
 {
+    if (dev >= 0 && dev < EHCI_DEVICES && bus >= OHCI_BUS) {
+        devs[dev].bus = bus;
+        return ohci_h6_device(dev, bus - OHCI_BUS, address, speed, packet0);
+    }
     if (dev < 0 || dev >= EHCI_DEVICES || bus < 0 || bus >= bus_count)
         return 0;
     devs[dev].bus = bus;
@@ -326,6 +358,10 @@ int ehci_h6_device(int dev, int bus, int address, int speed, int packet0, int tt
 
 void ehci_h6_close(int dev)
 {
+    if (devs[dev].bus >= OHCI_BUS) {
+        ohci_h6_close(dev);
+        return;
+    }
     for (int i = 0; i < pipe_count; i++)
         if (pipes[i].used && pipes[i].dev == dev) {
             pipe_clear(&pipes[i]);
@@ -336,6 +372,9 @@ void ehci_h6_close(int dev)
 
 int ehci_h6_open(int dev, int dci, int packet, int interrupt)
 {
+    if (devs[dev].bus >= OHCI_BUS)
+        return ohci_h6_open(dev, dci, packet, interrupt);
+
     struct pipe *p = pipe_new(dev, dci, interrupt);
 
     if (!p)
@@ -379,6 +418,9 @@ static uint32_t qtd_most(uintptr_t buffer, uint32_t length)
 
 uintptr_t ehci_h6_submit(int dev, int dci, uintptr_t buffer, uint32_t length)
 {
+    if (devs[dev].bus >= OHCI_BUS)
+        return ohci_h6_submit(dev, dci, buffer, length);
+
     struct pipe *p = pipe_find(dev, dci);
     int in = dci & 1;
     uint32_t n = 0, rest = length;
@@ -414,6 +456,9 @@ uintptr_t ehci_h6_submit(int dev, int dci, uintptr_t buffer, uint32_t length)
 
 uintptr_t ehci_h6_control(int dev, uint64_t setup, uintptr_t buffer, uint32_t length)
 {
+    if (devs[dev].bus >= OHCI_BUS)
+        return ohci_h6_control(dev, setup, buffer, length);
+
     struct pipe *p = pipe_find(dev, 1);
     int in = (setup & 0x80) != 0;
     uint32_t n = length ? 3 : 2;
@@ -442,6 +487,11 @@ uintptr_t ehci_h6_control(int dev, uint64_t setup, uintptr_t buffer, uint32_t le
 
 void ehci_h6_reset_pipe(int dev, int dci)
 {
+    if (devs[dev].bus >= OHCI_BUS) {
+        ohci_h6_reset_pipe(dev, dci);
+        return;
+    }
+
     struct pipe *p = pipe_find(dev, dci);
 
     if (p)
@@ -509,4 +559,5 @@ void ehci_h6_poll(void (*done)(int dev, int dci, int code, uintptr_t id, uint32_
         for (int k = 0; k < QTDS && pipes[i].used && pipes[i].take != pipes[i].put; k++)
             if (!pipe_poll(&pipes[i], done))
                 break;
+    ohci_h6_poll(done);
 }

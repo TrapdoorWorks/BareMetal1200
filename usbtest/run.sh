@@ -8,7 +8,7 @@ out=${1:-/tmp/usbtest}
 mkdir -p "$out"
 aarch64-linux-gnu-gcc -mbig-endian -mgeneral-regs-only -mstrict-align -ffreestanding -nostdlib -static -O2 -Wall -Wextra \
     -I"$here" -I"$here/../h6" -Wl,-Ttext=0x40080000 -Wl,--build-id=none \
-    "$here/start.S" "$here/main.c" "$here/../h6/usb_h6.c" "$here/../h6/ehci_h6.c" "$here/../h6/queue_h6.c" "$here/../h6/kept_h6.c" "$here/../h6/perf_h6.c" "$here/../h6/ecm_h6.c" "$here/../h6/pad_h6.c" -o "$out/usbtest.elf"
+    "$here/start.S" "$here/main.c" "$here/../h6/usb_h6.c" "$here/../h6/ehci_h6.c" "$here/../h6/ohci_h6.c" "$here/../h6/queue_h6.c" "$here/../h6/kept_h6.c" "$here/../h6/perf_h6.c" "$here/../h6/ecm_h6.c" "$here/../h6/pad_h6.c" -o "$out/usbtest.elf"
 rm -f "$out/serial.txt"
 {
     sleep 6
@@ -42,3 +42,23 @@ rm -f "$out/ehci.txt"
     -device usb-storage,bus=e.0,port=1,drive=d,id=s -device usb-mouse,bus=e.0,port=2,id=m > "$out/monitor2.txt" 2>&1 || true
 echo "--- EHCI"
 cat "$out/ehci.txt"
+
+# slower devices straight in an EHCI socket: handed to the OHCI companion; pulled out and put back
+rm -f "$out/ohci.txt"
+{
+    sleep 9
+    echo "mouse_move 6 -2"; sleep 1
+    echo "sendkey b"; sleep 1
+    echo "device_del m"; sleep 2
+    echo "device_add usb-mouse,bus=e.0,port=2,id=m,usb_version=1"; sleep 3
+    echo "mouse_move -3 5"; sleep 1
+    echo quit
+} | timeout -s KILL 60 qemu-system-aarch64 -machine virt,highmem=off -cpu cortex-a53 -m 256 -display none \
+    -accel tcg,thread=single -kernel "$out/usbtest.elf" -serial "file:$out/ohci.txt" -monitor stdio \
+    -blockdev "driver=file,node-name=d,filename=$out/stick.img" \
+    -device qemu-xhci,id=x -device ich9-usb-ehci1,id=e -device pci-ohci,masterbus=e.0,firstport=0,num-ports=3 \
+    -device usb-storage,bus=e.0,port=1,drive=d,id=s -device usb-mouse,bus=e.0,port=2,id=m,usb_version=1 \
+    -device usb-kbd,bus=e.0,port=3,id=k,usb_version=1 > "$out/monitor3.txt" 2>&1 || true
+echo "--- OHCI"
+cat "$out/ohci.txt"
+grep -a "^Error\|qemu-system" "$out/monitor3.txt" || true

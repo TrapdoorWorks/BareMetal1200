@@ -541,12 +541,13 @@ void usb_h6_poll(void)
 
         event(type, code, slot, dci, param, status);
     }
-    if (ehci_h6_ports(0)) {
+    if (ehci_h6_ports(0) || ehci_h6_ports(OHCI_BUS)) {
         ehci_h6_poll(ehci_done);
         for (int b = 0; b < EHCI_BUSES; b++)
             for (int p = 1; p <= ehci_h6_ports(b); p++)
                 if (ehci_h6_port_changed(b, p)) {
-                    kprintf("[USB] EHCI socket %d changed, port %08x\n", b + 1, ehci_h6_port_status(b, p));
+                    kprintf("[USB] %s socket %d changed, port %08x\n", b < OHCI_BUS ? "EHCI" : "OHCI", b % 2 + 1,
+                            ehci_h6_port_status(b, p));
                     ehci_pending[b] |= 1 << (p - 1);
                 }
     }
@@ -1672,23 +1673,39 @@ static void ehci_changed(int bus, int p)
             root_gone(root);                /* it came out and went back in */
         }
     delay_ms(100);
-    if (ehci_h6_port_reset(bus, p))
-        enumerate(root, SPEED_HIGH, 0, 0, 0, 0);
+    int speed = ehci_h6_port_reset(bus, p);
+    if (speed)
+        enumerate(root, speed, 0, 0, 0, 0);
 }
+
+static void scan(int bus);
 
 /* start an EHCI controller and what is plugged into it; after usb_h6_init() */
 void usb_h6_ehci(uintptr_t regs)
 {
     int bus = ehci_h6_add(regs);
 
-    if (bus < 0)
-        return;
+    if (bus >= 0)
+        scan(bus);
+}
+
+/* after usb_h6_ehci() of the same socket: the controller for slower devices straight in it */
+void usb_h6_ohci(uintptr_t regs)
+{
+    int bus = ehci_h6_add_companion(regs);
+
+    if (bus >= 0)
+        scan(bus);
+}
+
+static void scan(int bus)
+{
     delay_ms(500);
     for (int p = 1; p <= ehci_h6_ports(bus); p++) {
         ehci_h6_port_changed(bus, p);       /* what is there now is not news */
         ehci_pending[bus] &= ~(1 << (p - 1));
         if (ehci_h6_port_connected(bus, p)) {
-            kprintf("[USB] EHCI socket %d, something in it\n", bus + 1);
+            kprintf("[USB] %s socket %d, something in it\n", bus < OHCI_BUS ? "EHCI" : "OHCI", bus % 2 + 1);
             ehci_changed(bus, p);
         }
     }
@@ -1715,7 +1732,8 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
     wifi = 0;
     ecm_h6_reset();
     ehci_h6_forget_all();
-    ehci_pending[0] = ehci_pending[1] = 0;
+    for (int i = 0; i < EHCI_BUSES; i++)
+        ehci_pending[i] = 0;
     for (int i = 0; i <= SLOTS; i++)
         devices[i].slot = 0;
 

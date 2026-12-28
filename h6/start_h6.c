@@ -327,7 +327,9 @@ static void usb_start_h6(void)
     map_device(0x05311000);                     /* EHCI3, likewise */
     usb_h6_power_on_ehci();
     usb_h6_ehci(0x05101000);
+    usb_h6_ohci(0x05101400);                    /* a mouse or keyboard straight in one of the two */
     usb_h6_ehci(0x05311000);
+    usb_h6_ohci(0x05311400);
 }
 
 /* QEMU's virt machine, started with highmem=off and an xHCI controller on its PCI bus */
