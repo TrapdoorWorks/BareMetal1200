@@ -263,6 +263,18 @@ def large(img):
     check(r.returncode == 0, 'curl delete %s' % r.stderr)
 
 
+def speed(img):
+    """/speed.txt writes a file, reads it back, deletes it and says how fast."""
+    server = Server(img)
+    f = connect()
+    said = get(f, 'speed.txt').decode('latin-1')
+    check('the data came back right' in said, 'speed test: ' + said.strip())
+    check('speed.tmp' not in names(f), 'speed test leaves no file')
+    f.quit()
+    server.stop()
+    fsck(img)
+
+
 def interrupted(img):
     """the old file survives every way an upload can end badly, and the room comes back"""
     old = emu68(1)
@@ -610,7 +622,7 @@ def lockout(img):
 for kind, size, cluster in [('fat32', 64, 512), ('fat32b', 300, 4096), ('exfat', 64, 4096), ('exfat2', 64, 512)]:
     img = image(kind, size, cluster)
     server = Server(img)
-    for name, test in [('basics', lambda: basics(img, cluster)), ('large', lambda: large(img)),
+    for name, test in [('basics', lambda: basics(img, cluster)), ('large', lambda: large(img)), ('speed', lambda: speed(img)),
                        ('interrupted', lambda: interrupted(img)), ('power cut', lambda: power_cut(img)),
                        ('full', lambda: full(img, cluster)), ('traversal', lambda: traversal(img)),
                        ('guards', lambda: guards(img)), ('lockout', lambda: lockout(img))]:

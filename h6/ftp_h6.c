@@ -468,8 +468,105 @@ static void log_info(uint64_t size, int directory, ftp_info_t *out)
 
 /* ---- what the server asks: reading ---- */
 
+/*
+ * Reading /speed.txt times the drive: SPEED_BYTES made here in memory are written to a new file, read back, compared
+ * and the file deleted. The network and the Amiga wait meanwhile.
+ */
+#define SPEED           "/speed.txt"
+#define SPEED_FILE      "baremetal/speed.tmp"
+#define SPEED_BYTES     0x800000u
+#define SPEED_TEXT      120             /* the answer's length, padded: a client may ask before the test has run */
+static uint8_t block[0x10000];
+
+static uint64_t milliseconds(void)
+{
+#ifdef __aarch64__
+    uint64_t t, f;
+    __asm__ volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(t));
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(f));
+    return t / (f / 1000);
+#else
+    return 0;
+#endif
+}
+
+static uint8_t speed_byte(uint32_t at)
+{
+    return (uint8_t)(at * 7 + (at >> 9) + (at >> 16));
+}
+
+static uint32_t speed_rate(uint64_t ms)         /* in KB a second */
+{
+    return (uint32_t)((uint64_t)(SPEED_BYTES / 1024) * 1000 / (ms ? ms : 1));
+}
+
+static int speed_test(const char **why)
+{
+    share_entry_t e;
+    uint32_t n = 0;
+
+    if (up.open || h6_job_active())
+        return refuse(why, 450, "A file is still being made");
+    int r = look(why);
+    if (r)
+        return r;
+    if (share_lookup(0, SPEED_FILE, &e) == 1)
+        return refuse(why, 550, "baremetal/speed.tmp is there already: delete it first");
+
+    h6_store_hold(1);
+    uint64_t began = milliseconds(), writing = 0;
+    int bad = h6_stream_begin(&job, stick, SPEED_FILE, reason, sizeof reason);
+    for (uint32_t at = 0; !bad && at < SPEED_BYTES; at += sizeof block) {
+        uint64_t made = milliseconds();
+        for (uint32_t i = 0; i < sizeof block; i++)
+            block[i] = speed_byte(at + i);
+        began += milliseconds() - made;                 /* making the data is not writing it */
+        bad = h6_stream_write(&job, block, sizeof block, reason, sizeof reason);
+    }
+    if (!bad)
+        bad = h6_stream_end(&job, reason, sizeof reason);
+    if (!bad) {
+        store->flush();
+        writing = milliseconds() - began;
+    }
+    h6_store_hold(0);
+    changed();
+    if (bad)
+        return written(why);
+
+    uint64_t reading = 0;
+    int wrong = look(why) || share_lookup(0, SPEED_FILE, &e) != 1 || e.size != SPEED_BYTES;
+    for (uint32_t at = 0; !wrong && at < SPEED_BYTES; at += sizeof block) {
+        uint64_t asked = milliseconds();
+        wrong = share_read(&e, at, block, sizeof block) != (int32_t)sizeof block;
+        reading += milliseconds() - asked;
+        for (uint32_t i = 0; !wrong && i < sizeof block; i++)
+            wrong = block[i] != speed_byte(at + i);
+    }
+    int stayed = h6_delete_file(stick, SPEED_FILE, reason, sizeof reason);
+    changed();
+
+    n = 0;
+    put_text(&n, "8 MB written at ");
+    put_number(&n, speed_rate(writing));
+    put_text(&n, " KB/s, read at ");
+    put_number(&n, speed_rate(reading));
+    put_text(&n, wrong ? " KB/s, WHAT CAME BACK IS WRONG" : " KB/s, the data came back right");
+    if (stayed)
+        put_text(&n, ", speed.tmp stayed");
+    while (n < SPEED_TEXT - 2)
+        text[n++] = ' ';
+    text[n++] = '\r';
+    text[n++] = '\n';
+    return 0;
+}
+
 static int fs_stat(const char *path, ftp_info_t *info, const char **why)
 {
+    if (same(path, SPEED)) {
+        log_info(SPEED_TEXT, 0, info);
+        return 0;
+    }
     const char *log = in_logs(path);
     place_t p;
 
@@ -551,7 +648,13 @@ static int fs_read_open(const char *path, uint64_t *size, const char **why)
     place_t p;
 
     down.open = 0;
-    if (log) {
+    if (same(path, SPEED)) {
+        int r = speed_test(why);
+        if (r)
+            return r;
+        down.open = 2;
+        down.length = SPEED_TEXT;
+    } else if (log) {
         int32_t n = snapshot(log);
         if (n < 0)
             return refuse(why, 550, "There is no such file");
