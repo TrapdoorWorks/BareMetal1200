@@ -1,11 +1,12 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * Wi-Fi, stage 1: wake a Realtek RTL8188EU. The registers and the order they are written in are those of Linux's
+ * Wi-Fi: wake a Realtek RTL8188EU, set up its radio and list the networks it hears. The registers and the order they are written in are those of Linux's
  * rtl8xxxu driver (core.c and 8188e.c, GPL-2.0, Copyright (c) 2014 - 2017 Jes Sorensen and others). The firmware is
  * Realtek's own, read from the stick (baremetal/firmware/rtl8188eufw.bin, as linux-firmware distributes it).
  */
 #include "wifi_h6.h"
+#include "wifi_tables_h6.h"
 
 #define SYS_ISO_CTRL    0x0000
 #define SYS_FUNC        0x0002
@@ -160,6 +161,26 @@ static void reset_8051(void)
     put16(SYS_FUNC, f | 0x0400u);
 }
 
+/* the chip's transmit memory divided between its queues, by how many pipes there are to fill them */
+static void queues(int pipes)
+{
+    enum { LOW = 1, NORMAL = 2, HIGH = 3 };
+    uint32_t hq = 0x29, nq = pipes > 1 ? 0x1c : 0, lq = pipes > 2 ? 0x1c : 0;
+
+    put32(0x0214, nq);
+    put32(0x0200, 1u << 31 | hq | lq << 8 | (0xa9 - hq - lq - nq - 1) << 16);
+
+    int vo = HIGH, vi = HIGH, be = HIGH, bk = HIGH, mg = HIGH, hi = HIGH;
+    if (pipes == 2)
+        be = bk = NORMAL;
+    else if (pipes > 2) {
+        be = bk = LOW;
+        vi = NORMAL;
+    }
+    put16(0x010c, (get16(0x010c) & 7) | vo << 4 | vi << 6 | be << 8 | bk << 10 | mg << 12 | hi << 14);
+    put16(0x0116, 0x25ff);                                     /* where the receive memory ends */
+}
+
 static int download(const uint8_t *code, uint32_t size, const char **why)
 {
     put8(SYS_FUNC + 1, get8(SYS_FUNC + 1) | 4);
@@ -228,11 +249,286 @@ int h6_wifi_wake(const h6_wifi_bus_t *to, const uint8_t *firmware, uint32_t size
     }
     for (int i = 0; i < 6; i++)
         info->mac[i] = map[0xd7 + i];
-    if (power_on(why) || download(firmware + FW_HEADER, size - FW_HEADER, why))
+    if (power_on(why))
+        return -1;
+    queues(to->out_pipes);
+    if (download(firmware + FW_HEADER, size - FW_HEADER, why))
         return -1;
     if (broken) {
         *why = "the adapter stopped answering";
         return -1;
     }
     return 0;
+}
+
+/* ---- the radio --------------------------------------------------------------------------------------------------- */
+
+#define COUNT(a)    (sizeof (a) / sizeof *(a))
+
+static void modify8(uint16_t a, uint32_t clear, uint32_t set)  { put8(a, (get8(a) & ~clear) | set); }
+static void modify32(uint16_t a, uint32_t clear, uint32_t set) { put32(a, (get32(a) & ~clear) | set); }
+
+/* the radio chip behind the baseband: 8 bits of address, 20 of value */
+static void rf_put(uint32_t reg, uint32_t value)
+{
+    put32(0x0840, reg << 20 | (value & 0xfffff));
+    bus->wait_us(bus->ctx, 1);
+}
+
+static uint32_t rf_get(uint32_t reg)
+{
+    uint32_t a = get32(0x0824);
+    uint32_t b = (a & ~0x7f800000u) | reg << 23 | 1u << 31;
+
+    a &= ~(1u << 31);
+    put32(0x0824, a);
+    bus->wait_us(bus->ctx, 10);
+    put32(0x0824, b);
+    bus->wait_us(bus->ctx, 100);
+    put32(0x0824, a | 1u << 31);
+    bus->wait_us(bus->ctx, 10);
+    return get32(get32(0x0820) & 0x100 ? 0x08b8 : 0x08a0) & 0xfffff;
+}
+
+/* the list of free transmit memory pages, linked by hand */
+static int link_pages(void)
+{
+    for (uint32_t i = 0; i <= 175; i++) {
+        uint32_t next = i < 0xa9 ? i + 1 : i == 0xa9 ? 0xff : i < 175 ? i + 1 : 0xaa;
+        put32(0x01e0, 1u << 30 | i << 8 | next);
+        if (!until(0x01e0, 3u << 30, 0, 20, 1))
+            return -1;
+    }
+    return 0;
+}
+
+/* the radio's own trimming of its oscillator tank */
+static void calibrate_lc(void)
+{
+    uint32_t lstf = get32(0x0d00), mode = 0;
+
+    if (lstf & 0x70000000u) {
+        put32(0x0d00, lstf & ~0x70000000u);
+        mode = rf_get(0x00);
+        rf_put(0x00, (mode & 0x8ffff) | 0x10000);
+    } else {
+        put8(0x0522, 0xff);
+    }
+    rf_put(0x18, rf_get(0x18) | 0x08000);
+    bus->wait_us(bus->ctx, 100000);
+    if (lstf & 0x70000000u) {
+        put32(0x0d00, lstf);
+        rf_put(0x00, mode);
+    } else {
+        put8(0x0522, 0);
+    }
+}
+
+int h6_wifi_radio(const char **why)
+{
+    broken = 0;
+    *why = "the adapter stopped answering";
+
+    for (uint32_t i = 0; i < COUNT(mac_table) && !broken; i++)
+        put8(mac_table[i].reg, mac_table[i].val);
+    put16(0x04ca, 0x0707);
+
+    put16(SYS_FUNC, get16(SYS_FUNC) | 0x2003);                 /* the baseband out of reset */
+    put8(0x001f, 0x07);                                        /* the radio on */
+    put8(SYS_FUNC, 0x17);
+    for (uint32_t i = 0; i < COUNT(phy_table) && !broken; i++) {
+        put32(phy_table[i].reg, phy_table[i].val);
+        bus->wait_us(bus->ctx, 1);
+    }
+    for (uint32_t i = 0; i < COUNT(agc_table) && !broken; i++) {
+        put32(agc_table[i].reg, agc_table[i].val);
+        bus->wait_us(bus->ctx, 1);
+    }
+
+    uint32_t env = get16(0x0870) & 0x10;
+    modify32(0x0860, 0, 1u << 20);
+    bus->wait_us(bus->ctx, 1);
+    modify32(0x0860, 0, 1u << 4);
+    bus->wait_us(bus->ctx, 1);
+    modify32(0x0824, 0x400, 0);
+    bus->wait_us(bus->ctx, 1);
+    modify32(0x0824, 0x800, 0);
+    bus->wait_us(bus->ctx, 1);
+    for (uint32_t i = 0; i < COUNT(radio_table) && !broken; i++) {
+        static const uint32_t pause[] = { 1, 5, 50, 1000, 5000, 50000 };    /* registers 0xf9 to 0xfe */
+        if (radio_table[i].reg >= 0xf9 && radio_table[i].reg <= 0xfe)
+            bus->wait_us(bus->ctx, pause[radio_table[i].reg - 0xf9]);
+        else
+            rf_put(radio_table[i].reg, radio_table[i].val);
+    }
+    put16(0x0870, (get16(0x0870) & ~0x10u) | env);
+    put32(0x0870, 0x07000760);                                 /* the aerial's switches */
+
+    put8(0x0424, 0xaa);                                        /* where transmit memory's queues start */
+    put8(0x0425, 0xaa);
+    put8(0x045d, 0xaa);
+    put8(0x0114, 0xaa);
+    put8(0x0209, 0xaa);
+    put8(0x0104, 0x11);                                        /* pages of 128 bytes */
+    if (link_pages()) {
+        *why = "the chip's page list was not taken";
+        return -1;
+    }
+    put16(CR, get16(CR) | 0x00c0);                             /* the MAC receives and transmits */
+    modify32(0x020c, 0, 1u << 9);
+    put8(0x04d3, 0x01);
+    put8(0x060f, 4);                                           /* signal details come with each packet */
+
+    /* what to pass on: management and broadcast, with the signal details; one packet to a transfer */
+    put32(0x0608, 0xf000600eu);
+    put32(0x0620, 0xffffffffu);
+    put32(0x0624, 0xffffffffu);
+    put16(0x0550, 0x1010);
+    modify8(0xfe55, 1u << 3, 0);
+    modify8(0x010c, 1u << 2, 0);
+
+    modify32(0x0800, 0, 3u << 24);                             /* both kinds of modulation */
+    modify8(0x004e, 0, 0x80);
+    put8(0x0423, 0xff);
+    modify8(0x0040, 1u << 5, 0);
+    calibrate_lc();
+    rf_put(0x42, 0x37cf8);
+    put8(0xfe58, 0);
+
+    put8(0x001f, 0x07);
+    modify32(0x0c04, 0xff, 0x11);                              /* one aerial, each way */
+    put8(0x0522, 0);
+    put16(0x06a4, 0xffff);
+    put16(0x06a0, 0xffff);
+    modify32(0x0c50, 0x7f, 0x1e);
+    return broken ? -1 : 0;
+}
+
+/* 20 MHz wide, on channel 1 to 13 */
+static void tune(int channel)
+{
+    put8(0x0603, get8(0x0603) | 0x04);
+    modify32(0x0800, 1, 0);
+    modify32(0x0900, 1, 0);
+    rf_put(0x18, (rf_get(0x18) & ~0x3ffu) | (uint32_t)channel);
+    rf_put(0x18, rf_get(0x18) | 0xc00);
+}
+
+/* ---- what is heard ------------------------------------------------------------------------------------------------ */
+
+static uint32_t word(const uint8_t *p)
+{
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* the received power from the baseband's report: CCK (the four slowest rates) reports gains, OFDM the power */
+static int signal_of(const uint8_t *report, int rate)
+{
+    static const int8_t lna[8] = { 29, 20, 12, 3, -6, -15, -24, -33 };
+
+    if (rate < 4)
+        return lna[report[5] >> 5] - 2 * (report[5] & 0x1f);
+    return (report[4] >> 1 & 0x7f) - 110;
+}
+
+/* a beacon or an answer to a probe: who it is, and how to join */
+static void announce(const uint8_t *f, int length, int channel, int signal, h6_wifi_network_t *found, int *count,
+                     int most)
+{
+    h6_wifi_network_t n;
+    int i, rsn = 0, wpa = 0, sae = 0, psk = 0;
+
+    if (length < 36 || (f[0] != 0x80 && f[0] != 0x50))
+        return;
+    for (i = 0; i < 33; i++)
+        n.ssid[i] = 0;
+    for (i = 0; i < 6; i++)
+        n.bssid[i] = f[16 + i];
+    n.channel = (uint8_t)channel;
+    n.signal = (int8_t)(signal < -127 ? -127 : signal > 0 ? 0 : signal);
+
+    for (int at = 36; at + 2 <= length && at + 2 + f[at + 1] <= length; at += 2 + f[at + 1]) {
+        int id = f[at], len = f[at + 1];
+        const uint8_t *v = f + at + 2;
+
+        if (id == 0 && len <= 32)
+            for (i = 0; i < len; i++)
+                n.ssid[i] = (char)(v[i] >= 0x20 && v[i] != 0x7f ? v[i] : v[i] ? '?' : 0);
+        else if (id == 3 && len == 1)
+            n.channel = v[0];           /* heard from a neighbouring channel: this is its own */
+        else if (id == 48 && len >= 8) {
+            rsn = 1;
+            int pairs = v[6] | v[7] << 8, p = 8 + 4 * pairs;
+            if (p + 2 <= len)
+                for (int k = v[p] | v[p + 1] << 8, q = p + 2; k-- && q + 4 <= len; q += 4) {
+                    sae |= v[q + 3] == 8;
+                    psk |= v[q + 3] == 2 || v[q + 3] == 6;
+                }
+        } else if (id == 221 && len >= 4 && v[0] == 0x00 && v[1] == 0x50 && v[2] == 0xf2 && v[3] == 0x01)
+            wpa = 1;
+    }
+    n.security = rsn ? sae && !psk ? H6_WIFI_WPA3 : H6_WIFI_WPA2 : wpa ? H6_WIFI_WPA :
+                 f[34] & 0x10 ? H6_WIFI_WEP : H6_WIFI_OPEN;
+
+    for (i = 0; i < *count; i++) {
+        int same = 0;
+        while (same < 6 && found[i].bssid[same] == n.bssid[same])
+            same++;
+        if (same == 6)
+            break;
+    }
+    if (i == *count) {
+        if (*count >= most)
+            return;
+        (*count)++;
+    } else if (found[i].signal > n.signal) {
+        return;                         /* keep what was heard best */
+    }
+    found[i] = n;
+}
+
+void h6_wifi_heard(const uint8_t *data, int length, int channel, h6_wifi_network_t *found, int *count, int most)
+{
+    while (length >= 24) {
+        uint32_t d0 = word(data), packets = data[10], size = d0 & 0x3fff;
+        uint32_t info = (d0 >> 16 & 0xf) * 8, shift = d0 >> 24 & 3;
+        uint32_t end = 24 + info + shift + size;
+
+        if (end > (uint32_t)length)
+            return;
+        int bad = d0 >> 14 & 3, report = (word(data + 12) >> 14 & 3) != 0;
+        if (!bad && !report && size >= 4) {
+            int signal = d0 >> 26 & 1 && info >= 8 ? signal_of(data + 24, data[12] & 0x3f) : -127;
+            announce(data + 24 + info + shift, (int)size - 4, channel, signal, found, count, most);
+        }
+        end = (end + 127) & ~127u;      /* the next of several in one transfer */
+        if (packets < 2 || end >= (uint32_t)length)
+            return;
+        data += end;
+        length -= (int)end;
+    }
+}
+
+int h6_wifi_scan(h6_wifi_network_t *found, int most)
+{
+    int count = 0;
+
+    broken = 0;
+    for (int channel = 1; channel <= 13 && !broken; channel++) {
+        tune(channel);
+        uint64_t until_us = bus->now_us(bus->ctx) + 250000;    /* beacons are about 100 ms apart */
+        while (bus->now_us(bus->ctx) < until_us) {
+            const uint8_t *data;
+            int got = bus->receive(bus->ctx, &data, 20000);
+            if (got > 0)
+                h6_wifi_heard(data, got, channel, found, &count, most);
+        }
+    }
+    for (int i = 1; i < count; i++)
+        for (int k = i; k > 0 && found[k].signal > found[k - 1].signal; k--) {
+            h6_wifi_network_t t = found[k];
+            found[k] = found[k - 1];
+            found[k - 1] = t;
+        }
+    return count;
 }

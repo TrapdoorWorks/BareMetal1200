@@ -14,6 +14,10 @@ typedef struct {
     /* a vendor register transfer of len bytes at addr: the bytes moved, or -1 */
     int (*reg)(void *ctx, int write, uint16_t addr, void *buf, int len);
     void (*wait_us)(void *ctx, uint32_t us);
+    /* the next transfer from the adapter's receive pipe: its bytes, with *data at them, or 0 if none came in time */
+    int (*receive)(void *ctx, const uint8_t **data, uint32_t timeout_us);
+    uint64_t (*now_us)(void *ctx);
+    int out_pipes;                      /* how many bulk OUT endpoints the adapter has */
     void *ctx;
 } h6_wifi_bus_t;
 
@@ -29,5 +33,24 @@ typedef struct {
  */
 int h6_wifi_wake(const h6_wifi_bus_t *bus, const uint8_t *firmware, uint32_t size, h6_wifi_info_t *info,
                  const char **why);
+
+#define H6_WIFI_NETWORKS        32
+
+typedef struct {
+    char ssid[33];                      /* empty: the network does not say its name */
+    uint8_t bssid[6];
+    uint8_t channel;
+    int8_t signal;                      /* dBm, roughly */
+    uint8_t security;                   /* H6_WIFI_* */
+} h6_wifi_network_t;
+
+enum { H6_WIFI_OPEN, H6_WIFI_WEP, H6_WIFI_WPA, H6_WIFI_WPA2, H6_WIFI_WPA3 };
+
+/* after h6_wifi_wake(): the radio set up, for listening. 0, or -1 with *why */
+int h6_wifi_radio(const char **why);
+/* listen on channels 1 to 13 and list who announces itself, strongest first: how many, at most most */
+int h6_wifi_scan(h6_wifi_network_t *found, int most);
+/* what one transfer from the receive pipe says, added to the list: for h6_wifi_scan() and the test */
+void h6_wifi_heard(const uint8_t *data, int length, int channel, h6_wifi_network_t *found, int *count, int most);
 
 #endif

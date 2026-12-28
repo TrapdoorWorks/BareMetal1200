@@ -23,6 +23,9 @@ uint32_t usb_h6_disk_sectors(void);
 int usb_h6_wifi_present(void);
 int usb_h6_wifi_reg(void *ctx, int write, uint16_t addr, void *buf, int len);
 void usb_h6_wifi_wait(void *ctx, uint32_t us);
+int usb_h6_wifi_out_pipes(void);
+uint64_t usb_h6_wifi_now(void *ctx);
+int usb_h6_wifi_receive(void *ctx, const uint8_t **data, uint32_t timeout_us);
 
 /* read or write sectors; waits until it is done. 0, or -1 */
 int usb_h6_disk(uint32_t lba, uint32_t count, void *data, int write);

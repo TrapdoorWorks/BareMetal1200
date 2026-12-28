@@ -444,11 +444,11 @@ int h6_ftp_in_use(const char *path)
 int h6_ftp_screen_busy(void) { return h6_menu_busy(); }
 void h6_ftp_reboot(void) { h6_reboot_request(); }
 
-/* wifi_h6.c, stage 1: if there is an adapter, wake it with the firmware on the stick, and say how it went */
+/* wifi_h6.c, stages 1 and 2: if there is an adapter, wake it with the firmware on the stick, and list what it hears */
 static void wifi_wake(void)
 {
     static uint8_t firmware[H6_WIFI_FIRMWARE_MOST] __attribute__((aligned(64)));
-    static const h6_wifi_bus_t bus = { usb_h6_wifi_reg, usb_h6_wifi_wait, 0 };
+    static h6_wifi_bus_t bus = { usb_h6_wifi_reg, usb_h6_wifi_wait, usb_h6_wifi_receive, usb_h6_wifi_now, 0, 0 };
     share_entry_t file;
     h6_wifi_info_t info;
     const char *why;
@@ -461,12 +461,27 @@ static void wifi_wake(void)
         kprintf("[WIFI] no firmware: put rtl8188eufw.bin in baremetal/firmware/ on the stick\n");
         return;
     }
+    bus.out_pipes = usb_h6_wifi_out_pipes();
     if (h6_wifi_wake(&bus, firmware, (uint32_t)file.size, &info, &why)) {
         kprintf("[WIFI] %s\n", why);
         return;
     }
     kprintf("[WIFI] firmware %d.%d running, address %02x:%02x:%02x:%02x:%02x:%02x\n", info.version, info.revision,
             info.mac[0], info.mac[1], info.mac[2], info.mac[3], info.mac[4], info.mac[5]);
+
+    static h6_wifi_network_t found[H6_WIFI_NETWORKS];
+    static const char *const security[] = { "open", "WEP", "WPA", "WPA2", "WPA3" };
+    if (h6_wifi_radio(&why)) {
+        kprintf("[WIFI] %s\n", why);
+        return;
+    }
+    int count = h6_wifi_scan(found, H6_WIFI_NETWORKS);
+    kprintf("[WIFI] %d networks heard\n", count);
+    for (int i = 0; i < count; i++)
+        kprintf("[WIFI]   %d dBm  channel %d  %s  %02x:%02x:%02x:%02x:%02x:%02x  %s\n", found[i].signal,
+                found[i].channel, security[found[i].security], found[i].bssid[0], found[i].bssid[1],
+                found[i].bssid[2], found[i].bssid[3], found[i].bssid[4], found[i].bssid[5],
+                found[i].ssid[0] ? found[i].ssid : "(name not told)");
 }
 
 /* on only if baremetal/api.txt says so */

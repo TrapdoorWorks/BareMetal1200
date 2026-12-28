@@ -143,6 +143,18 @@ static struct net {
     uintptr_t step_trb;                 /* whose completion ends the step */
 } net;
 
+static struct device *wifi;               /* a Realtek 8188EU, set up and waiting for wifi_h6.c */
+
+/* its receive pipe: one transfer is asked for at a time, and stays asked for until something arrives */
+#define WIFI_RECEIVE    16384u
+static struct wifi_pipe {
+    int dci, out_pipes, asked;
+    struct ring ring;
+    uintptr_t buffer;
+    volatile int code;
+    uint32_t left;
+} air;
+
 /* the completion being waited for */
 static uint64_t wait_trb;
 static int wait_code;
@@ -423,6 +435,12 @@ void usb_h6_poll(void)
             }
         }
 
+        if (type == EV_TRANSFER && wifi && slot == wifi->slot && dci == air.dci) {
+            air.left = status & 0xffffff;
+            air.code = code;
+            continue;
+        }
+
         if (type == EV_TRANSFER && stick.slot && slot == stick.slot && (dci == stick.in || dci == stick.out)) {
             stick.left = status & 0xffffff;
             stick.code = code;
@@ -505,8 +523,6 @@ static int control(struct device *d, int reqtype, int request, int value, int in
     }
     return -1;
 }
-
-static struct device *wifi;               /* a Realtek 8188EU, set up and waiting for wifi_h6.c */
 
 static uint8_t data8(int i)
 {
@@ -1183,6 +1199,43 @@ static int net_other_config(struct device *d, int configs)
     return 0;
 }
 
+/* the receive pipe and the number of send pipes, from the configuration descriptor just read into data */
+static void wifi_start(struct device *d, int total)
+{
+    int in_address = 0, in_packet = 0;
+
+    air.out_pipes = 0;
+    for (int at = 0; at + 7 <= total && data8(at) >= 2; at += data8(at)) {
+        if (data8(at + 1) != 5 || (data8(at + 3) & 3) != 2)
+            continue;
+        if (data8(at + 2) & 0x80) {
+            in_address = data8(at + 2);
+            in_packet = data8(at + 4) | (data8(at + 5) << 8);
+        } else {
+            air.out_pipes++;
+        }
+    }
+    air.asked = 0;
+    air.code = 0;
+    air.buffer = alloc(WIFI_RECEIVE, WIFI_RECEIVE);
+    if (!in_address || !air.out_pipes || !air.buffer || !ring_new(&air.ring)) {
+        kprintf("[USB] the Wi-Fi adapter could not be set up\n");
+        return;
+    }
+    air.dci = 2 * (in_address & 15) + 1;
+    if (air.dci > d->entries)
+        d->entries = air.dci;
+    input_clear(1 | (1u << air.dci));
+    slot_context(d, 0, 0);
+    endpoint_context(air.dci, 6, in_packet, 0, &air.ring, 3072);
+    if (command(input, (TRB_CONFIGURE << 10) | ((uint32_t)d->slot << 24), NULL) != CC_SUCCESS) {
+        kprintf("[USB] the controller did not accept the Wi-Fi adapter\n");
+        return;
+    }
+    wifi = d;
+    kprintf("[USB] Wi-Fi adapter, %d send pipes\n", air.out_pipes);
+}
+
 static void enumerate(int root_port, int speed, uint32_t route, int depth, int tt_slot, int tt_port)
 {
     int slot = 0;
@@ -1252,8 +1305,7 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
 
     /* Realtek's 8188EUS, under its own numbers or Edimax's */
     if ((vendor == 0x7392 && product == 0xb811) || (vendor == 0x0bda && product == 0x8179)) {
-        wifi = d;
-        kprintf("[USB] Wi-Fi adapter\n");
+        wifi_start(d, total);
         return;
     }
 
@@ -1520,6 +1572,41 @@ void usb_h6_power_on(void)
 int usb_h6_wifi_present(void)
 {
     return wifi != 0;
+}
+
+int usb_h6_wifi_out_pipes(void)
+{
+    return air.out_pipes;
+}
+
+uint64_t usb_h6_wifi_now(void *ctx)
+{
+    (void)ctx;
+    return now_us();
+}
+
+int usb_h6_wifi_receive(void *ctx, const uint8_t **data_out, uint32_t timeout_us)
+{
+    (void)ctx;
+    if (!wifi)
+        return 0;
+    if (!air.asked) {
+        air.code = 0;
+        push(&air.ring, air.buffer, WIFI_RECEIVE, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+        doorbell(wifi->slot, air.dci);
+        air.asked = 1;
+    }
+    uint64_t end = now_us() + timeout_us;
+    while (!air.code && now_us() < end)
+        usb_h6_poll();
+    if (!air.code)
+        return 0;
+    air.asked = 0;
+    if (!wifi || (air.code != CC_SUCCESS && air.code != CC_SHORT))
+        return 0;                       /* a halted pipe stays so: nothing more is heard */
+    barrier();
+    *data_out = (const uint8_t *)air.buffer;
+    return (int)(WIFI_RECEIVE - air.left);
 }
 
 /* Realtek's registers: request 5, the address as the value */

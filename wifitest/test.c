@@ -30,6 +30,8 @@ static int reg(void *ctx, int write, uint16_t addr, void *buf, int len)
         return len;
     }
     memcpy(regs + addr, buf, (size_t)len);
+    if (addr == 0x1e0)
+        regs[0x1e3] &= 0x3f;                        /* a page link is taken at once */
     regs[0x05] &= (uint8_t)~1;                      /* MAC enable falls at once */
     regs[0x06] |= 0x02;                             /* power ready */
     if (addr == 0x33 && !(regs[0x33] & 0x80)) {     /* an efuse byte asked for */
@@ -64,9 +66,100 @@ static uint32_t pack(uint32_t at, uint32_t offset, const uint8_t *bytes)
     return at + 8;
 }
 
+static uint8_t air[512];
+static int air_length;
+static uint64_t clock_us;
+
+static int receive(void *ctx, const uint8_t **data, uint32_t timeout_us)
+{
+    (void)ctx;
+    clock_us += timeout_us;
+    *data = air;
+    return air_length;
+}
+
+static uint64_t now_us(void *ctx)
+{
+    (void)ctx;
+    return clock_us;
+}
+
+/* a received beacon at air + at: its transfer length */
+static int beacon(int at, const char *name, int bssid, int channel, int security, int packets)
+{
+    uint8_t *d = air + at, *f = d + 24 + 32;
+    int n = 36, len = (int)strlen(name);
+
+    memset(d, 0, 24 + 32 + 128);
+    f[0] = 0x80;
+    f[21] = (uint8_t)bssid;
+    f[34] = security ? 0x10 : 0;
+    f[n++] = 0;
+    f[n++] = (uint8_t)len;
+    memcpy(f + n, name, (size_t)len);
+    n += len;
+    f[n++] = 3;
+    f[n++] = 1;
+    f[n++] = (uint8_t)channel;
+    if (security == H6_WIFI_WPA2 || security == H6_WIFI_WPA3) {
+        static const uint8_t rsn[20] = { 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0 };
+        f[n++] = 48;
+        f[n++] = 20;
+        memcpy(f + n, rsn, 20);
+        if (security == H6_WIFI_WPA3)
+            f[n + 17] = 8;
+        n += 20;
+    }
+    int size = n + 4;
+    d[0] = (uint8_t)size;
+    d[1] = (uint8_t)(size >> 8);
+    d[2] = 4;                                       /* 32 bytes of signal report */
+    d[3] = 1 << 2;                                  /* and it is there */
+    d[10] = (uint8_t)packets;
+    d[12] = 4;                                      /* an OFDM rate */
+    d[28] = 100;                                    /* -60 dBm */
+    return 24 + 32 + size;
+}
+
+static void listening(void)
+{
+    static h6_wifi_network_t found[4];
+    const char *why = 0;
+    int count = 0;
+
+    int first = beacon(0, "Home", 1, 6, H6_WIFI_WPA2, 2);
+    int next = (first + 127) & ~127;
+    int total = next + beacon(next, "", 2, 11, H6_WIFI_OPEN, 0);
+    h6_wifi_heard(air, total, 6, found, &count, 4);
+    CHECK(count == 2 && !strcmp(found[0].ssid, "Home") && found[0].channel == 6 && found[0].security == H6_WIFI_WPA2);
+    CHECK(found[0].signal == -60 && found[0].bssid[5] == 1);
+    CHECK(!found[1].ssid[0] && found[1].channel == 11 && found[1].security == H6_WIFI_OPEN);
+
+    for (int cut = 0; cut < total; cut++) {         /* short and damaged transfers are only ignored */
+        uint8_t *copy = malloc((size_t)cut + 1);
+        memcpy(copy, air, (size_t)cut);
+        h6_wifi_heard(copy, cut, 1, found, &count, 4);
+        free(copy);
+    }
+    for (int i = 0; i < 20000; i++) {
+        uint8_t junk[200];
+        for (int k = 0; k < 200; k++)
+            junk[k] = (uint8_t)rand();
+        junk[1] &= 0x01;
+        junk[24 + (junk[2] & 15) * 8 < 200 ? 24 + (junk[2] & 15) * 8 : 0] = 0x80;
+        h6_wifi_heard(junk, 200, 1, found, &count, 4);
+    }
+    CHECK(count <= 4);
+
+    air_length = beacon(0, "Secure", 3, 1, H6_WIFI_WPA3, 0);
+    CHECK(!h6_wifi_radio(&why));
+    count = h6_wifi_scan(found, 4);
+    CHECK(count == 1 && !strcmp(found[0].ssid, "Secure") && found[0].security == H6_WIFI_WPA3);
+}
+
 static int wake(h6_wifi_info_t *info, const char **why)
 {
-    const h6_wifi_bus_t bus = { reg, wait_us, 0 };
+    static const h6_wifi_bus_t bus = { reg, wait_us, receive, now_us, 2, 0 };
     memset(regs, 0, sizeof regs);
     memset(pages, 0, sizeof pages);
     regs[0x06] = 0x02;
@@ -98,6 +191,7 @@ int main(void)
     CHECK(!memcmp(info.mac, mac, 6) && info.version == 0x1c);
     CHECK(!memcmp(pages, firmware + 32, sizeof firmware - 32));
     CHECK(regs[0x80] & 0x40);
+    listening();
 
     never_starts = 1;
     CHECK(wake(&info, &why) == -1 && !strcmp(why, "the firmware did not start"));
