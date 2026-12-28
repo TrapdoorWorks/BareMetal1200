@@ -118,7 +118,7 @@ async function press(label, which = 0, root = ids.view) {
     await press("Settings...");
     ["System", "Drives", "Sound", "Network", "OK", "Cancel", "Apply"].forEach((l) => assert(buttons(l).length === 1, l));
     /* nothing but the settings while they are open */
-    ["Configs", "Hard files", "Machine"].forEach((l) => assert(buttons(l).length === 0, l));
+    ["Configs", "Storage", "Machine"].forEach((l) => assert(buttons(l).length === 0, l));
     page.settings().video = "ntsc";
     calls.length = 0;
     await press("Cancel");
@@ -213,7 +213,7 @@ async function press(label, which = 0, root = ids.view) {
                       warning: true, busy: false, progress: 0, error: "" }];
     await page.start("right");
     await settle();
-    await press("Hard files");
+    await press("Storage");
     assert(ids.view.textContent.includes("85% of 256 MB used. NEARLY FULL"));
     calls.length = 0;
     await press("New...");

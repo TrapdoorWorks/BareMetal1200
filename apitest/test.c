@@ -764,6 +764,8 @@ static void test_calls(void)
     }
     CHECK(call("PUT", "/v1/hardfiles/w.hdf:tovhd") == 200 && !strcmp(disk_call, "hd tovhd|w.hdf||500"));
     CHECK(call("PUT", "/v1/floppies/a.adf:tovhd") == 404);
+    CHECK(call("PUT", "/v1/hardfiles/Games:newfolder") == 200 && !strncmp(disk_call, "hd mkdir|Games|", 15));
+    CHECK(call("PUT", "/v1/floppies/Games:newfolder") == 404);
     CHECK(call("PUT", "/v1/hardfiles/w.vhd:new?size=250") == 200 && !strcmp(disk_call, "hd new|w.vhd||250"));
     CHECK(call("PUT", "/v1/hardfiles/w.vhd:new?size=big") == 400);
     CHECK(call("GET", "/v1/hardfiles:job") == 200 && HAS("\"busy\":true,\"percent\":40"));

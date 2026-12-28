@@ -416,10 +416,11 @@ function button(label, onclick, off, on) {
     return make("button", { type: "button", textContent: label, onclick: onclick, disabled: !!off, className: on ? "on" : "" });
 }
 
-function select(options, value, onchange) {
+function select(options, value, onchange, disabled) {
     var element = make("select", { onchange: function () { onchange(element.value); } },
         options.map(function (o) { return make("option", { value: o[0], textContent: o[1] }); }));
     element.value = value;
+    element.disabled = !!disabled;
     return element;
 }
 
@@ -612,7 +613,7 @@ function checkpointText(drive) {
 /* look again while one is being taken or merged */
 function watchHard() {
     window.clearTimeout(hardTimer);
-    if (page !== "Hard files" || !hardDrives.some(function (d) { return d.busy; }))
+    if (page !== "Storage" || !hardDrives.some(function (d) { return d.busy; }))
         return;
     hardTimer = window.setTimeout(function () {
         refresh().then(function () {
@@ -659,7 +660,7 @@ function watchFile() {
 
 var newSize = "500", newKind = ".vhd";
 
-/* the drive files in harddrives, as the screen's Hard files page lists them */
+/* the drives in harddrives: hard files, and folders */
 function drawFiles() {
     var call = function (method, name, verb, said, long) {
         act(api(method, "/v1/hardfiles/" + encodeURIComponent(name) + verb).then(function () {
@@ -674,19 +675,26 @@ function drawFiles() {
         return hardDrives.filter(function (d) { return d.image === "harddrives/" + name; })
             .map(function (d) { return d.name; }).join(" ");
     };
-    /* folders, which can be drives too, are not files to manage here */
-    var names = files.hardfiles.filter(function (path) { return /\.(vhd|hdf)$/i.test(path); })
+    var isFile = function (name) { return /\.(vhd|hdf)$/i.test(name); };
+    var names = files.hardfiles.filter(function (path) { return path.indexOf("harddrives/") === 0; })
         .map(function (path) { return path.slice(path.indexOf("/") + 1); });
-    var list = fileList("hardfiles", names, used);
+    var list = fileList("hardfiles", names, function (name) {
+        return isFile(name) ? used(name) : ("folder " + used(name)).trim();
+    });
     var file = marked.hardfiles;
-    /* the running Amiga's own are left alone, and those in folders are not managed from here */
-    var off = !file || file.indexOf("/") >= 0 || (info.state !== "stopped" && !!used(file));
+    /* the running Amiga's own are left alone; folders, and what is in them, are not managed from here but by FTP */
+    var off = !file || !isFile(file) || file.indexOf("/") >= 0 || (info.state !== "stopped" && !!used(file));
     return make("div", {}, [
-        names.length ? list : make("div", { className: "faint", textContent: "No hard files yet: New makes one" }),
+        names.length ? list : make("div", { className: "faint", textContent: "Nothing here yet: New makes one" }),
         make("div", { className: "bar actions" }, [
             button("New...", function () {
-                var name = askFile("Name of the new hard file (it is blank: partition it with HDToolBox)", "");
-                if (name) {
+                var folder = newKind === "folder";
+                var name = askFile(folder ? "Name of the new folder"
+                    : "Name of the new hard file (it is blank: partition it with HDToolBox)", "");
+                if (name && folder) {
+                    marked.hardfiles = name;
+                    call("PUT", name, ":newfolder", "Made.");
+                } else if (name) {
                     var full = name.replace(/\.(vhd|hdf)$/i, "") + newKind;
                     marked.hardfiles = full;
                     call("PUT", full, ":new?size=" + newSize, "", true);
@@ -714,8 +722,8 @@ function drawFiles() {
         make("div", { className: "row" }, [
             make("label", { textContent: "A new one is" }),
             select([["100", "100 MB"], ["250", "250 MB"], ["500", "500 MB"], ["1000", "1 GB"], ["2000", "2 GB"]], newSize,
-                function (value) { newSize = value; }),
-            select([[".vhd", ".vhd"], [".hdf", ".hdf"]], newKind, function (value) { newKind = value; })
+                function (value) { newSize = value; }, newKind === "folder"),
+            select([[".vhd", "VHD"], [".hdf", "HDF"], ["folder", "Folder"]], newKind, function (value) { newKind = value; draw(); })
         ])
     ]);
 }
@@ -791,7 +799,7 @@ function go(name) {
     page = name;
     edit = null;
     say("");
-    if (name === "Configs" || name === "Floppies" || name === "Hard files")
+    if (name === "Configs" || name === "Floppies" || name === "Storage")
         act(loadFiles());                   /* the stick may have new disks */
     else
         draw();
@@ -962,7 +970,7 @@ function draw() {
         return;
     state.appendChild(document.createTextNode(info.state === "stopped" ? "stopped" : "running " + info.config));
 
-    var names = ["Configs", "Hard files", "Floppies", "Machine"];
+    var names = ["Configs", "Storage", "Floppies", "Machine"];
     if (info.capabilities.indexOf("log") >= 0)
         names.push("Log");
     /* a configuration's settings stand alone: OK or Cancel is the way back to the other pages */
@@ -973,7 +981,7 @@ function draw() {
     }
     view.appendChild(tabBar(names, page, go));
     view.appendChild(page === "Floppies" ? drawFloppies() : page === "Log" ? drawLog()
-                     : page === "Hard files" ? drawHardFiles() : page === "Machine" ? drawMachine() : drawConfigs());
+                     : page === "Storage" ? drawHardFiles() : page === "Machine" ? drawMachine() : drawConfigs());
     watchHard();
 }
 

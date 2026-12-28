@@ -45,7 +45,7 @@ them. A folder has no checkpoints.
 
 ## Hard drive checkpoints (VHD only)
 
-With the Amiga off, the settings screen's Hard files tab, the web page or the API can take a checkpoint of a drive,
+With the Amiga off, the settings screen's Storage tab, the web page or the API can take a checkpoint of a drive,
 go back to it (Revert) or keep the changes (Merge). Changes go into `NAME.avhd` beside the drive.
 
 **While a drive has a checkpoint, do not let Linux or Amiberry write its .vhd**: they see the drive without the newer

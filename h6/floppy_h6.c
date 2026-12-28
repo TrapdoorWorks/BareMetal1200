@@ -2036,6 +2036,29 @@ static void type_name(const char *name, int n)
     typed[n] = 0;
 }
 
+/* an empty folder in harddrives, for a drive that is a folder: for the API and the web page */
+static int new_folder(const char *name, char *err, uint32_t room)
+{
+    static char path[sizeof HF_FOLDER + HF_NAME + 8];
+    share_entry_t e;
+
+    if (!disk_name(name) || name_ends(name, ".vhd") || name_ends(name, ".hdf") || name_ends(name, ".avhd"))
+        return settings_no(err, room, "that cannot be the name of a folder", -1);
+    if (share_open(raw_read))
+        return settings_no(err, room, "there is no stick", -2);
+    path[0] = 0;
+    put_text(path, sizeof path, HF_FOLDER);
+    put_text(path, sizeof path, name);
+    if (share_lookup(0, path, &e) == 1)
+        return settings_no(err, room, "there is one with that name already", -2);
+    const h6_store_t *store = h6_store(stick_rw, usb_h6_disk_flush, 0);
+    if (store->make_dir(path) || usb_h6_disk_flush())
+        return settings_no(err, room, "the folder could not be made", -2);
+    want_lists = 1;
+    want_draw = 1;
+    return 0;
+}
+
 int h6_disk_file(int hard, const char *what, const char *name, const char *to, uint32_t mb, char *err, uint32_t room)
 {
     int copy = same_text(what, "copy"), rename = same_text(what, "rename"), new = same_text(what, "new");
@@ -2045,6 +2068,8 @@ int h6_disk_file(int hard, const char *what, const char *name, const char *to, u
         return settings_no(err, room, "there is no stick", -2);
     if (naming || hf_asking || job_on)
         return settings_no(err, room, "the A1200's screen is busy with a file", -2);
+    if (hard && same_text(what, "mkdir"))
+        return new_folder(name, err, room);
     const char *typing = new ? name : to;
     int n = new || copy || rename ? disk_name(typing) : 0;
     if ((new || copy || rename) && !n)
@@ -3831,7 +3856,7 @@ static void draw(volatile uint32_t *tv)
     button(tv, BOX_X + BOX_W - 42, BOX_Y + 6, 32, "X", 0, CLOSE, 0);
 
     fill(tv, BOX_X + 2, BOX_Y + TITLE_H + 8, BOX_W - 4, 30, TITLE);
-    tab(tv, BOX_X + 148, "Hard files", 0);
+    tab(tv, BOX_X + 148, "Storage", 0);
     tab(tv, BOX_X + 272, "Floppies", 3);
     tab(tv, BOX_X + 396, "Machine", 1);
     tab(tv, BOX_X + 24, "Configs", 2);

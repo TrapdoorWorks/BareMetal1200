@@ -17,7 +17,7 @@
  *   PUT  /v1/drives/hdN:checkpoint[?size=MB], :revert, :merge         only with the Amiga off
  *   GET  /v1/floppies, /v1/roms, /v1/hardfiles, /v1/shared
  *   PUT  /v1/floppies/NAME:new, :copy?to=NAME, :rename?to=NAME; DELETE /v1/floppies/NAME
- *   the same below /v1/hardfiles/, :new?size=MB and :tovhd (an .hdf); GET /v1/hardfiles:job while a file is written
+ *   the same below /v1/hardfiles/, :new?size=MB, :newfolder and :tovhd (an .hdf); GET /v1/hardfiles:job while a file is written
  *   GET  /v1/configs
  *   GET, PUT, DELETE /v1/configs/NAME
  *   PUT  /v1/configs/NAME:start, :default[?clear=1], :rename?to=NAME
@@ -769,6 +769,8 @@ static void call_disk(api_t *a, int hard, const char *rest)
         what = "delete";
     else if (hard && verb && method == HTTP_PUT && equal(verb, "tovhd"))
         what = "tovhd";
+    else if (hard && verb && method == HTTP_PUT && equal(verb, "newfolder"))
+        what = "mkdir";
     else if (verb && method == HTTP_PUT && equal(verb, "new")) {
         what = "new";
         if (query_number(a->http.query, "size", &mb) < 0) {
