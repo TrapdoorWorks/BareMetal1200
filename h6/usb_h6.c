@@ -542,14 +542,20 @@ void usb_h6_poll(void)
         event(type, code, slot, dci, param, status);
     }
     if (ehci_h6_ports(0) || ehci_h6_ports(OHCI_BUS)) {
+        static uint64_t looked;
+
         ehci_h6_poll(ehci_done);
-        for (int b = 0; b < EHCI_BUSES; b++)
-            for (int p = 1; p <= ehci_h6_ports(b); p++)
-                if (ehci_h6_port_changed(b, p)) {
-                    kprintf("[USB] %s socket %d changed, port %08x\n", b < OHCI_BUS ? "EHCI" : "OHCI", b % 2 + 1,
-                            ehci_h6_port_status(b, p));
-                    ehci_pending[b] |= 1 << (p - 1);
-                }
+        /* their ports' registers ten times a second is plenty, and every look costs a read from the controller */
+        if (now_us() - looked >= 100000) {
+            looked = now_us();
+            for (int b = 0; b < EHCI_BUSES; b++)
+                for (int p = 1; p <= ehci_h6_ports(b); p++)
+                    if (ehci_h6_port_changed(b, p)) {
+                        kprintf("[USB] %s socket %d changed, port %08x\n", b < OHCI_BUS ? "EHCI" : "OHCI", b % 2 + 1,
+                                ehci_h6_port_status(b, p));
+                        ehci_pending[b] |= 1 << (p - 1);
+                    }
+        }
     }
     ecm_h6_service();
     wr32le(rt + 0x20, 2 | 1);                       /* IE stays on; IP (write-1-to-clear) so the interrupter does
