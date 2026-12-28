@@ -575,7 +575,7 @@ int h6_wifi_scan(h6_wifi_network_t *found, int most)
 #define DESCRIPTOR      32
 
 static h6_sta_t sta;
-static int joining, data_rate, management_rate;
+static int joining, data_rate;
 static const uint8_t *waiting;          /* packets of the last transfer not yet looked at */
 static int waiting_length;
 
@@ -627,6 +627,7 @@ static void set_up_to_send(void)
     put16(0x04f0, 0xcdf0);
     modify8(0x00a3, 0x07, 0);                                  /* no dozing */
     modify32(0x0420, 0, 1u << 12);                             /* management frames are acknowledged */
+    modify8(0x0550, 0, 0x19);                                  /* its clock runs, not set from beacons */
 }
 
 static void transmit(void *ctx, const uint8_t *frame, int length, int kind)
@@ -640,10 +641,11 @@ static void transmit(void *ctx, const uint8_t *frame, int length, int kind)
         return;
     dw[0] = (uint32_t)length | (uint32_t)DESCRIPTOR << 16 | (uint32_t)(0x8c | everyone) << 24;
     dw[1] = (data ? 0x00u : 0x12u) << 8;                       /* best effort, or management's queue */
-    dw[2] = 1u << 16 | (data ? 0 : 1u << 19);                  /* on its own; report on the joining ones */
+    dw[2] = 1u << 16 | (data ? 0 : 1u << 19) | 3u << 24;       /* on its own; report on the joining ones; */
+    dw[7] = 1u << 29;                                          /* any aerial, as Linux's driver says */
     dw[3] = (uint32_t)(frame[22] >> 4 | frame[23] << 4) << 16; /* the sequence number */
     dw[4] = 1u << 8;                                           /* at the rate given here */
-    dw[5] = (data ? (uint32_t)data_rate | 0x0001ff00u : (uint32_t)management_rate) | 1u << 17 | 12u << 18;
+    dw[5] = (data ? (uint32_t)data_rate | 0x0001ff00u : 0) | 1u << 17 | 12u << 18;
     uint16_t sum = 0;
     for (int i = 0; i < 8; i++) {
         for (int k = 0; k < 4; k++)
@@ -746,47 +748,6 @@ int h6_wifi_receive(uint8_t *ether, int most)
 void h6_wifi_counts(h6_wifi_counts_t *out)
 {
     *out = counts;
-}
-
-void h6_wifi_probe(int rate, uint32_t *to_us, uint32_t *others)
-{
-    static const uint8_t rates[] = { 0, 0, 1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24 };
-    static uint8_t ask[24 + sizeof rates];
-    uint32_t filter = get32(0x0608);
-
-    *to_us = *others = 0;
-    ask[0] = 0x40;                                             /* a probe request, to everyone, for any name */
-    for (int i = 0; i < 6; i++) {
-        ask[4 + i] = ask[16 + i] = 0xff;
-        ask[10 + i] = own_address[i];
-    }
-    for (uint32_t i = 0; i < sizeof rates; i++)
-        ask[24 + i] = rates[i];
-    put32(0x0608, filter | 1);                                 /* take in what is addressed to others too */
-    management_rate = rate;
-    for (int round = 0; round < 5 && !broken; round++) {
-        transmit(0, ask, sizeof ask, H6_STA_MANAGEMENT);
-        uint64_t until_us = bus->now_us(bus->ctx) + 100000;
-        while (bus->now_us(bus->ctx) < until_us) {
-            const uint8_t *data;
-            packet_t p;
-            int got = bus->receive(bus->ctx, &data, 10000);
-            while (got > 0 && next_packet(&data, &got, &p)) {
-                if (p.length < 24 || p.frame[0] != 0x50)
-                    continue;
-                int same = 0;
-                while (same < 6 && p.frame[4 + same] == own_address[same])
-                    same++;
-                if (same == 6)
-                    (*to_us)++;
-                else
-                    (*others)++;
-            }
-        }
-    }
-    management_rate = 0;
-    waiting_length = 0;
-    put32(0x0608, filter);
 }
 
 int h6_wifi_send(const uint8_t *ether, int length)

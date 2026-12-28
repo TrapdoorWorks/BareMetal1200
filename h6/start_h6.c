@@ -486,12 +486,6 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
                     n.report[0], n.report[1], n.report[2], n.report[3], n.report[4], n.report[5], n.report[6],
                     n.report[7]);
             kprintf("[WIFI] crystal trim %02x, power %02x and %02x\n", n.trim, n.cck, n.ofdm);
-            for (int rate = 0; rate <= 4; rate += 4) {
-                uint32_t to_us, others;
-                h6_wifi_probe(rate, &to_us, &others);
-                kprintf("[WIFI] asking who is there at %u Mbps: %u answers to us, %u to others\n", rate ? 6u : 1u,
-                        to_us, others);
-            }
         }
         return;
     }
