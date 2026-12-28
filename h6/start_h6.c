@@ -579,6 +579,8 @@ static void wifi_wake(void)
     kprintf("[WIFI] firmware %d.%d running, address %02x:%02x:%02x:%02x:%02x:%02x\n", info.version, info.revision,
             info.mac[0], info.mac[1], info.mac[2], info.mac[3], info.mac[4], info.mac[5]);
 
+    if (info.restarted)
+        kprintf("[WIFI] its processor had to be reset to start\n");
     d_version = info.version, d_revision = info.revision;
     static const char *const security[] = { "open", "WEP", "WPA", "WPA2", "WPA3" };
     if (h6_wifi_radio(&why)) {

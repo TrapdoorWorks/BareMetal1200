@@ -253,6 +253,11 @@ static void older_chip(void)
     CHECK(regs[0xe09] == 0x2b && regs[0xe10] == 0x27 + 2 + 0x0e && regs[0xe00] == 0x27 + 3 + 0x0c);
     h6_wifi_leave();
 
+    never_starts = 1;
+    CHECK(h6_wifi_wake(&bus, firmware, sizeof firmware, &info, &why) == -1 &&
+          !strncmp(why, "the firmware did not start: dl ", 31) && strstr(why, " cfg 00000000 ok 0"));
+    never_starts = 0;
+
     firmware[0] = 0xe1;
     CHECK(h6_wifi_wake(&bus, firmware, sizeof firmware, &info, &why) == -1 &&
           !strcmp(why, "that is not the firmware for this chip"));

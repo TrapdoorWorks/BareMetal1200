@@ -1172,6 +1172,20 @@ static int flush_now(void)
     uint64_t at = ticks();
     int failed = scsi(cdb, 10, 0, 0);
     h6_perf_add(H6_PERF_STICK_FLUSH, ticks() - at);
+    if (failed > 0) {
+        /* why it says no: "no such command" (5) is nothing lost, it has no cache to be told about */
+        static const uint8_t sense[6] = { 0x03, 0, 0, 0, 18, 0 };
+        int key = -1;
+        if (!scsi(sense, 6, 18, 1))
+            key = ((const volatile uint8_t *)stick.buffer)[2] & 15;
+        static int told = -2;
+        if (key != told) {
+            told = key;
+            kprintf("[USB] the stick refused a flush, sense key %d\n", key);
+        }
+        if (key == 5)
+            return 0;
+    }
     return failed ? -1 : 0;
 }
 
@@ -2144,6 +2158,12 @@ int usb_h6_wifi_reg(void *ctx, int write, uint16_t addr, void *buf, int len)
         for (int i = 0; i < len; i++)
             ((volatile uint8_t *)data)[i] = b[i];
     int got = control(wifi, write ? 0x40 : 0xc0, 5, addr, 0, len);
+    static uint32_t told;                       /* the first that fails, once for each time it is set up */
+    if (got != len && told != wifi_setups) {
+        told = wifi_setups;
+        kprintf("[USB] Wi-Fi %s of register %04x, %d bytes, failed: got %d, code %d\n", write ? "write" : "read", addr,
+                len, got, wait_code);
+    }
     if (!write)
         for (int i = 0; i < got && i < len; i++)
             b[i] = data8(i);

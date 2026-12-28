@@ -30,6 +30,7 @@ typedef struct {
     uint8_t mac[6];
     uint16_t version, revision;         /* of the firmware */
     uint32_t chip;                      /* REG_SYS_CFG */
+    uint8_t restarted;                  /* RTL8188CUS: its processor had to be reset for the firmware to start */
 } h6_wifi_info_t;
 
 /*

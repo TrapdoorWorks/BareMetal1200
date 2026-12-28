@@ -88,12 +88,15 @@ The driver is for adapters with these Realtek chips. Others are not supported ye
 | Chip | USB ID | Firmware on the stick |
 |---|---|---|
 | RTL8188EU, EUS | `0bda:8179`, or Edimax's `7392:b811` | `baremetal/firmware/rtl8188eufw.bin` (linux-firmware's `rtlwifi/`) |
-| RTL8188CUS (not yet tried on a machine) | `0bda:8176` | `baremetal/firmware/rtl8192cufw_TMSC.bin` (linux-firmware's `rtlwifi/`) |
+| RTL8188CUS (not yet working on a machine) | `0bda:8176` | `baremetal/firmware/rtl8192cufw_TMSC.bin` (linux-firmware's `rtlwifi/`) |
 
 1. On the Network tab, make **Wi-Fi** the preferred interface.
 2. **Scan** lists the networks in range (the Amiga waits a few seconds). Pick yours, or type its name in **SSID**: a
    hidden network has to be typed.
 3. Type the **Passphrase** and press **Join now**.
+
+**Details** shows how far the adapter got. Its **Show log** puts the USB and Wi-Fi log on the screen, with network names
+and hardware addresses left out, and **Save report** writes both to `baremetal/wifi-report.txt`.
 
 Only WPA2 networks can be joined: not open, WEP or WPA3-only ones. **Disconnect** leaves the network.
 

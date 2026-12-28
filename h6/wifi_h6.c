@@ -45,6 +45,7 @@ static const h6_wifi_bus_t *bus;
 static int broken;
 static int cu;                                       /* an RTL8188CUS, not an RTL8188EU */
 static uint32_t sys_cfg;
+static uint8_t restarted;                            /* its processor had to be reset to start */
 static uint8_t cu_cck[3], cu_ht40[3], cu_ht20_diff[3], cu_ofdm_diff[3];
 static uint8_t own_address[6], cck_power[6], ofdm_power[5];
 static h6_wifi_counts_t counts;
@@ -263,6 +264,50 @@ static void queues_cu(int pipes)
     put16(0x0116, 0x27ff);
 }
 
+static int link_pages(uint32_t frames, uint32_t end);
+
+/* the RTL8188CUS's transmit memory laid out, which is done before its processor is given anything to run */
+static int memory_cu(const char **why)
+{
+    put8(0x0424, CU_PAGES + 1);                                /* where transmit memory's queues start */
+    put8(0x0425, CU_PAGES + 1);
+    put8(0x045d, CU_PAGES + 1);
+    put8(0x0114, CU_PAGES + 1);
+    put8(0x0209, CU_PAGES + 1);
+    put8(0x0104, 0x11);                                        /* pages of 128 bytes */
+    if (link_pages(CU_PAGES, 255)) {
+        *why = "the chip's page list was not taken";
+        return -1;
+    }
+    return 0;
+}
+
+/* " name value" in hexadecimal, for a report */
+static char *noted(char *at, const char *name, uint32_t value, int digits)
+{
+    while (*name)
+        *at++ = *name++;
+    while (digits--)
+        *at++ = "0123456789abcdef"[value >> (4 * digits) & 15];
+    return at;
+}
+
+/* why the RTL8188CUS's firmware did not start, with what its registers said then */
+static const char *not_started(void)
+{
+    static char said[96];
+    uint32_t dl = get32(MCU_FW_DL), func = get16(SYS_FUNC), cr = get16(CR);
+    int stopped = broken;
+    char *at = noted(said, "the firmware did not start: dl ", dl, 8);
+
+    at = noted(at, " fn ", func, 4);
+    at = noted(at, " cr ", cr, 4);
+    at = noted(at, " cfg ", sys_cfg, 8);
+    at = noted(at, stopped ? " silent " : " ok ", (uint32_t)stopped, 1);
+    *at = 0;
+    return said;
+}
+
 static int download(const uint8_t *code, uint32_t size, const char **why)
 {
     put8(SYS_FUNC + 1, get8(SYS_FUNC + 1) | 4);
@@ -296,9 +341,13 @@ static int download(const uint8_t *code, uint32_t size, const char **why)
         return -1;
     }
     put32(MCU_FW_DL, (get32(MCU_FW_DL) | FW_DL_READY) & ~WINT_INIT_READY);
+    /* the RTL8188CUS first as rtlwifi does it, telling its processor no more than that the code is there */
+    if (cu && until(MCU_FW_DL, WINT_INIT_READY, WINT_INIT_READY, 1000, 100))
+        return 0;
     reset_8051();
+    restarted = cu;
     if (!until(MCU_FW_DL, WINT_INIT_READY, WINT_INIT_READY, 1000, 100)) {
-        *why = "the firmware did not start";
+        *why = cu ? not_started() : "the firmware did not start";
         return -1;
     }
     return 0;
@@ -311,6 +360,7 @@ int h6_wifi_wake(const h6_wifi_bus_t *to, const uint8_t *firmware, uint32_t size
 
     bus = to;
     broken = 0;
+    restarted = 0;
     cu = to->chip == H6_WIFI_8188CUS;
     *why = "the adapter stopped answering";
     if (size <= FW_HEADER || size > H6_WIFI_FIRMWARE_MOST || (firmware[1] != 0x88) ||
@@ -361,16 +411,21 @@ int h6_wifi_wake(const h6_wifi_bus_t *to, const uint8_t *firmware, uint32_t size
     }
     if (cu ? power_on_cu(why) : power_on(why))
         return -1;
-    if (cu)
+    if (cu) {
+        modify16(CR, 0, 0x0200);                               /* the block that does keys, too */
         queues_cu(to->out_pipes);
-    else
+        if (memory_cu(why))
+            return -1;
+    } else {
         queues(to->out_pipes);
+    }
     if (download(firmware + FW_HEADER, size - FW_HEADER, why))
         return -1;
     if (broken) {
         *why = "the adapter stopped answering";
         return -1;
     }
+    info->restarted = restarted;
     return 0;
 }
 
@@ -465,7 +520,7 @@ static void registers(const struct radio_setting *table, uint32_t entries)
 }
 
 /* h6_wifi_radio() for the RTL8188CUS */
-static int radio_cu(const char **why)
+static int radio_cu(void)
 {
     for (uint32_t i = 0; i < COUNT(cu_mac_table) && !broken; i++)
         put8(cu_mac_table[i].reg, cu_mac_table[i].val);
@@ -487,17 +542,6 @@ static int radio_cu(const char **why)
     put32(0x0804, 0x00000003);
     put32(0x0870, 0x07000760);                                 /* the aerial's and the amplifier's switches */
     put32(0x0860, 0x66f60210);
-
-    put8(0x0424, CU_PAGES + 1);                                /* where transmit memory's queues start */
-    put8(0x0425, CU_PAGES + 1);
-    put8(0x045d, CU_PAGES + 1);
-    put8(0x0114, CU_PAGES + 1);
-    put8(0x0209, CU_PAGES + 1);
-    put8(0x0104, 0x11);                                        /* pages of 128 bytes */
-    if (link_pages(CU_PAGES, 255)) {
-        *why = "the chip's page list was not taken";
-        return -1;
-    }
 
     put8(0xfe40, 0xe0);                                        /* the USB side's known troubles */
     put8(0xfe41, 0x8d);
@@ -546,7 +590,7 @@ int h6_wifi_radio(const char **why)
     broken = 0;
     *why = "the adapter stopped answering";
     if (cu)
-        return radio_cu(why);
+        return radio_cu();
 
     for (uint32_t i = 0; i < COUNT(mac_table) && !broken; i++)
         put8(mac_table[i].reg, mac_table[i].val);
