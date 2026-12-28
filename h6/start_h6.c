@@ -535,8 +535,9 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
 static void wifi_wake(void)
 {
     static uint8_t firmware[H6_WIFI_FIRMWARE_MOST] __attribute__((aligned(64)));
-    static h6_wifi_bus_t bus = { usb_h6_wifi_reg, usb_h6_wifi_wait, usb_h6_wifi_receive, usb_h6_wifi_now, 0, usb_h6_wifi_send, 0 };
+    static h6_wifi_bus_t bus = { usb_h6_wifi_reg, usb_h6_wifi_wait, usb_h6_wifi_receive, usb_h6_wifi_now, 0, usb_h6_wifi_send, 0, 0 };
     static uint32_t firmware_size;
+    static int firmware_chip;                   /* which chip's file that is */
     share_entry_t file;
     h6_wifi_info_t info;
     const char *why;
@@ -554,16 +555,20 @@ static void wifi_wake(void)
         wifi_said = "Off.";
         return;
     }
-    if (!firmware_size) {
+    bus.chip = usb_h6_wifi_chip();
+    const char *file_name = bus.chip == H6_WIFI_8188CUS ? "firmware/rtl8192cufw_TMSC.bin" : "firmware/rtl8188eufw.bin";
+    if (!firmware_size || firmware_chip != bus.chip) {
+        firmware_size = 0;
         if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) ||
-            h6_config_file("firmware/rtl8188eufw.bin", &file) != 1 || file.size > sizeof firmware ||
+            h6_config_file(file_name, &file) != 1 || file.size > sizeof firmware ||
             share_read(&file, 0, firmware, (uint32_t)file.size) != (int32_t)file.size) {
             wifi_said = "No firmware on the stick.";
             d_firmware = "no firmware file on the USB drive";
-            kprintf("[WIFI] no firmware: put rtl8188eufw.bin in baremetal/firmware/ on the stick\n");
+            kprintf("[WIFI] no firmware: put %s in baremetal/ on the stick\n", file_name);
             return;
         }
         firmware_size = (uint32_t)file.size;
+        firmware_chip = bus.chip;
     }
     bus.out_pipes = usb_h6_wifi_out_pipes();
     if (h6_wifi_wake(&bus, firmware, firmware_size, &info, &why)) {

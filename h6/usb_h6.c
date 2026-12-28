@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "wifi_h6.h"
 #include "kept_h6.h"
 #include "perf_h6.h"
 #include "queue_h6.h"
@@ -149,7 +150,8 @@ static struct net {
     uintptr_t step_trb;                 /* whose completion ends the step */
 } net;
 
-static struct device *wifi;               /* a Realtek 8188EU, set up and waiting for wifi_h6.c */
+static struct device *wifi;               /* a Realtek adapter, set up and waiting for wifi_h6.c */
+static int wifi_chip;                     /* which of H6_WIFI_* it is */
 static uint32_t wifi_setups;              /* how many times one has been: it starts from nothing each time */
 
 /*
@@ -1679,8 +1681,10 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
         return;
     }
 
-    /* Realtek's 8188EUS, under its own numbers or Edimax's */
-    if ((vendor == 0x7392 && product == 0xb811) || (vendor == 0x0bda && product == 0x8179)) {
+    /* Realtek's 8188EUS, under its own numbers or Edimax's, and the older 8188CUS */
+    int eus = (vendor == 0x7392 && product == 0xb811) || (vendor == 0x0bda && product == 0x8179);
+    if (eus || (vendor == 0x0bda && product == 0x8176)) {
+        wifi_chip = eus ? H6_WIFI_8188EU : H6_WIFI_8188CUS;
         wifi_start(d, total);
         adapter_note(d, 1, 1, string, vendor, product, 0);
         return;
@@ -2058,6 +2062,11 @@ int usb_h6_wifi_present(void)
 uint32_t usb_h6_wifi_generation(void)
 {
     return wifi ? wifi_setups : 0;
+}
+
+int usb_h6_wifi_chip(void)
+{
+    return wifi_chip;
 }
 
 int usb_h6_wifi_out_pipes(void)

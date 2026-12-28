@@ -81,9 +81,14 @@ installed rather than updated). With an older one it starts Linux.
 
 ## Wi-Fi
 
-The driver is for adapters with a Realtek RTL8188EU or EUS chip (USB ID `0bda:8179`, or Edimax's `7392:b811`). Others
-are not supported yet. Put the chip's firmware on the stick as `baremetal/firmware/rtl8188eufw.bin`, as
-[linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) distributes it.
+The driver is for adapters with these Realtek chips. Others are not supported yet. Put the chip's firmware on the stick,
+under the name given, as [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git)
+distributes it.
+
+| Chip | USB ID | Firmware on the stick |
+|---|---|---|
+| RTL8188EU, EUS | `0bda:8179`, or Edimax's `7392:b811` | `baremetal/firmware/rtl8188eufw.bin` (linux-firmware's `rtlwifi/`) |
+| RTL8188CUS (not yet tried on a machine) | `0bda:8176` | `baremetal/firmware/rtl8192cufw_TMSC.bin` (linux-firmware's `rtlwifi/`) |
 
 1. On the Network tab, make **Wi-Fi** the preferred interface.
 2. **Scan** lists the networks in range (the Amiga waits a few seconds). Pick yours, or type its name in **SSID**: a
