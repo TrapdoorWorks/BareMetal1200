@@ -29,7 +29,7 @@ It does this by patching trapdoor-linux's generated `BOOTCMD` with a Python scri
   `baremetal/roms/kick31.rom` if none is named or found — importing only the one
   variable asked for from each file, so no other key in a configuration can shadow a
   variable this script relies on;
-- the same AXI/PLL clock-switch dance as `fel/uEnv-emu68-1800.txt` before handing off
+- the same AXI/PLL clock-switch dance as `fel/uEnv-emu68-rom.txt` before handing off
   to Emu68 with `booti`;
 - loading Linux from the NAND again afterwards, since the stick load has overwritten it.
 

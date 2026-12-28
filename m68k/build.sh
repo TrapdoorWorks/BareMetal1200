@@ -1,5 +1,5 @@
 #!/bin/sh
-# Assemble each .s here into an Amiga hunk file, padded to 4096 bytes (fel/uEnv-emu68.txt says that size), and each
+# Assemble each .s here into an Amiga hunk file, padded to 4096 bytes, and each
 # amiga/*.s into a program for the Amiga shell (not padded).
 # Needs binutils-m68k-linux-gnu. Usage: m68k/build.sh [output folder]
 set -e

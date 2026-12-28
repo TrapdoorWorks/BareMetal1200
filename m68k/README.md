@@ -12,14 +12,13 @@ is required because the hunk files below have no relocation table.
 Emu68 starts each of these with the screen already set up (`%a0` points at it, 1280x720,
 4 bytes a pixel, stored blue/green/red/unused). Each `.s` file here (except `amiga/`)
 is assembled, converted to a raw binary, wrapped in a one-hunk Amiga "hunk" executable
-(header, code, end mark), and padded to 4096 bytes — the size `fel/uEnv-emu68.txt`'s
-`booti` call loads — then written out under the source file's name with no extension
-(e.g. `bars.s` -> `out/bars`, which `fel/start.cmd` copies to `bars.hunk`).
+(header, code, end mark), and padded to 4096 bytes, then written out under the source file's name with `.hunk` added
+(e.g. `bars.s` -> `out/bars.hunk`). `start.cmd` no longer runs them.
 
 | File | What it does |
 |---|---|
-| `bars.s` | Colour bars (8 bars x 600 lines) and a white square sliding along the bottom. The default test picture `fel/start.cmd` loads. |
-| `speed.s` | Three timed loops (register maths, memory copy, multiply/divide) plus the ARM clock, read through Emu68's `movec` control registers (0x0e0 counter rate, 0x0e1 counter, 0x0e5 ARM cycle counter). Draws the results on screen in a small bitmap font. Run with `start.cmd speed`, which also switches the boot loader to `uEnv-emu68-1800.txt` (1.8 GHz). |
+| `bars.s` | Colour bars (8 bars x 600 lines) and a white square sliding along the bottom. |
+| `speed.s` | Three timed loops (register maths, memory copy, multiply/divide) plus the ARM clock, read through Emu68's `movec` control registers (0x0e0 counter rate, 0x0e1 counter, 0x0e5 ARM cycle counter). Draws the results on screen in a small bitmap font. |
 | `chips.s` | Draws through the real Amiga chip registers at `0xdff000` instead of the framebuffer Emu68 hands over: three bitplanes of colour bars, copper-list stripes below them, and a square moved every few frames by the blitter. Only polls the beam position; no interrupts. |
 | `irq.s` | Same idea as `chips.s` but driven by interrupts instead of polling: the 68000 sits in `STOP`, and three squares each move from their own source — the vertical blank, a CIA-A timer (~22 Hz), a CIA-B timer (~11 Hz). |
 

@@ -3,7 +3,7 @@ name: build
 
 on:
   push:
-    paths: ['h6/**', 'hdmi/**', 'm68k/**', 'fel/**', 'Emu68', 'aga', '.gitmodules', 'build.sh', 'fel/start.cmd', 'fel/uEnv-*.txt', '.github/workflows/build.yml']
+    paths: ['h6/**', 'hdmi/**', 'm68k/**', 'fel/**', 'Emu68', 'aga', '.gitmodules', 'build.sh', 'fel/start.cmd', 'fel/uEnv-*.txt', 'LICENSE', '.github/workflows/build.yml']
   workflow_dispatch:
   workflow_call:                 # release.yml builds through this, with the version it is releasing
     inputs:
@@ -56,6 +56,21 @@ jobs:
           cp out/Emu68.img fel/start.cmd fel/uEnv-stick.txt fel/uEnv-emu68-rom.txt fel/uEnv-emu68-rom-adf.txt fel-kit/
           cp out/hdmi/u-boot-fel.bin fel-kit/
           for f in thea1200.dtb sunxi-fel.exe; do cp "$(find dl/pc -name $f | head -1)" fel-kit/; done
+      # whoever gets the programs gets their licences, and is told where the source is
+      - name: Licences
+        run: |
+          mkdir -p fel-kit/licenses
+          cp LICENSE fel-kit/LICENSE.txt
+          cp fel/SOURCES.txt fel-kit/
+          cp Emu68/LICENSE fel-kit/licenses/Emu68-MPL-2.0.txt
+          cp h6/lwip/COPYING fel-kit/licenses/lwIP-BSD.txt
+          cp aga/THIRD_PARTY_NOTICES.md fel-kit/licenses/AGA-third-party-notices.md
+          cp aga/machine/package/UAE-WinUAE-notice.txt fel-kit/licenses/
+          sed -n '1,/\*\//p' h6/gui_font.h > fel-kit/licenses/DejaVu-font.txt
+          # linked into sunxi-fel.exe (libusb), and the firmware inside the boot loader (the commit hdmi/ builds)
+          cp /usr/share/common-licenses/LGPL-2.1 fel-kit/licenses/LGPL-2.1.txt
+          curl -fsSL -o fel-kit/licenses/TF-A-BSD-3-Clause.rst \
+            https://raw.githubusercontent.com/ARM-software/arm-trusted-firmware/1d5aa939bc8d3d892e2ed9945fa50e36a1a924cc/docs/license.rst
       - name: Version
         id: version
         env:

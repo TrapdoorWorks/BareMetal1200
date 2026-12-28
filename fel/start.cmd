@@ -5,20 +5,17 @@ rem start.cmd starts from your USB stick: the Kickstart its default configuratio
 rem start.cmd rom c:\path\to\kick.rom boots a ROM image from the PC, 256 or 512 KB, not encrypted.
 rem A disk image after it (880 KB ADF) goes into DF0, write protected.
 rem Drive lights: both on = the boot loader set up the picture; one off = Emu68 started; both off = it found the picture.
+rem The licences are in LICENSE.txt and licenses, and where the source is in SOURCES.txt.
 rem The uEnv files are the boot loader's settings. They must keep Unix line ends, so they are files, not written from here.
-set PROGRAM=%~1
-if "%PROGRAM%"=="" set SETTINGS=uEnv-stick.txt
-if "%PROGRAM%"=="" set PAYLOAD=
-if "%PROGRAM%"=="" goto run
-rem anything but rom is a test program beside this file, such as speed (not in the released kit)
-set SETTINGS=uEnv-emu68.txt
-set IMAGE=%~dp0%PROGRAM%.hunk
-if "%PROGRAM%"=="rom" set IMAGE=%~2
-if "%PROGRAM%"=="rom" set SETTINGS=uEnv-emu68-rom.txt
+set SETTINGS=uEnv-stick.txt
+set PAYLOAD=
+if "%~1"=="" goto run
+if not "%~1"=="rom" echo Use: start.cmd, or start.cmd rom kick.rom [disk.adf] & exit /b 1
+set IMAGE=%~2
+set SETTINGS=uEnv-emu68-rom.txt
 if not exist "%IMAGE%" echo There is no file "%IMAGE%" & exit /b 1
-if "%PROGRAM%"=="rom" if not "%~3"=="" goto disk
+if not "%~3"=="" goto disk
 :go
-if "%PROGRAM%"=="speed" set SETTINGS=uEnv-emu68-1800.txt
 set PAYLOAD=write 0x48000000 "%IMAGE%"
 :run
 "%~dp0sunxi-fel.exe" -v -p uboot "%~dp0u-boot-fel.bin" write 0x44000000 "%~dp0Emu68.img" %PAYLOAD% write 0x4fa00000 "%~dp0thea1200.dtb" write 0x43100000 "%~dp0%SETTINGS%"

@@ -1,0 +1,26 @@
+Where the source of each program in this archive is
+===================================================
+
+Emu68.img (BareMetal1200)        GPL-2.0, with parts under MPL-2.0 and BSD licences
+  https://github.com/TrapdoorWorks/BareMetal1200
+  at the commit or release VERSION.txt names, with its submodules.
+
+u-boot-fel.bin (boot loader)     GPL-2.0, with Trusted Firmware-A under BSD-3-Clause
+  U-Boot v2026.10              https://source.denx.de/u-boot/u-boot.git
+                               commit 5508406582f6f7120dce0c4b3059819a41788db2
+  Trusted Firmware-A v2.14.0   https://github.com/ARM-software/arm-trusted-firmware
+                               commit 1d5aa939bc8d3d892e2ed9945fa50e36a1a924cc
+  Changes                      https://github.com/TrapdoorWorks/trapdoor-linux (boot/),
+                               commit 4493b78d82780eacbcc3c07eafc61039cabe3067,
+                               and hdmi/ in BareMetal1200
+
+sunxi-fel.exe (USB tool)         GPL-2.0, with libusb (LGPL-2.1), zlib and libfdt built in
+  https://github.com/linux-sunxi/sunxi-tools
+  commit 2549daa189bb3559470a667bddfa6e3afbc428bc, built by the v1.0.0 release workflow of
+  https://github.com/TrapdoorWorks/trapdoor-linux
+
+thea1200.dtb (hardware description)   GPL-2.0
+  https://github.com/TrapdoorWorks/trapdoor-linux, release v1.0.0
+
+The licence texts are LICENSE.txt (GPL-2.0) and the files in licenses.
+No Kickstart, AmigaOS or other Amiga software is included.

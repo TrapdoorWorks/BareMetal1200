@@ -45,12 +45,7 @@ Each step has to work before the next is worth starting.
 built from `manual/` (`scripts/mkmanual.py`, pandoc and WeasyPrint), to [Releases](../../releases). Emu68 writes its
 messages to the TV (and the serial port). `h6/` holds the port.
 Seen on a machine: Emu68 starts, prints on the TV and runs its 68000 emulation.
-The kit starts from a USB stick (below). The test programs in `m68k/` are built but not in the kit: copy one beside
-`start.cmd` to run it. `bars.hunk`, colour bars and a moving square, was seen on a machine.
-
-`start.cmd chips` runs a test that draws through the chip registers: colour bars in bitplanes, stripes from the copper and a
-square moved by the blitter. `start.cmd irq` runs one where the 68000 sleeps and three squares move, each from its own
-interrupt (vertical blank, CIA-A, CIA-B). Neither has been tried on a machine.
+The kit starts from a USB stick (below). The test programs in `m68k/` are built but not in the kit.
 
 `start.cmd rom c:\path\to\kick.rom` boots a ROM image of your own (256 or 512 KB, not encrypted). Kickstart 3.1 (40.068,
 A1200) reaches its insert-disk screen, in QEMU and on a machine. The stand-in ROM here (`testrom.rom`, from
