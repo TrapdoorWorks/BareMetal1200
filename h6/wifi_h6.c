@@ -501,6 +501,7 @@ static void announce(const uint8_t *f, int length, int channel, int signal, h6_w
 typedef struct {
     const uint8_t *frame;               /* the 802.11 frame, without its check */
     int length, signal;
+    uint8_t rate;                       /* the chip's number for the rate it came at */
 } packet_t;
 
 /* the next good packet of a transfer, which data and length then pass: 1, or 0 when there are no more */
@@ -523,6 +524,14 @@ static int next_packet(const uint8_t **data, int *length, packet_t *packet)
             *length -= (int)step;
         }
         if (!bad && report) {
+            const uint8_t *r = d + 24 + info + shift;
+            if (size >= 3 && r[0] & 0x80) {                    /* about a frame sent */
+                if (r[1] & 0x40)
+                    counts.acked++;
+                else
+                    counts.unacked++;
+                counts.tries += r[2] & 0x3f;
+            }
             counts.reports++;
             for (uint32_t i = 0; i < sizeof counts.report; i++)
                 counts.report[i] = i < size ? d[24 + info + shift + i] : 0;
@@ -531,6 +540,7 @@ static int next_packet(const uint8_t **data, int *length, packet_t *packet)
             packet->signal = d0 >> 26 & 1 && info >= 8 ? signal_of(d + 24, d[12] & 0x3f) : -127;
             packet->frame = d + 24 + info + shift;
             packet->length = (int)size - 4;
+            packet->rate = d[12] & 0x3f;
             return 1;
         }
     }
@@ -641,7 +651,7 @@ static void transmit(void *ctx, const uint8_t *frame, int length, int kind)
         return;
     dw[0] = (uint32_t)length | (uint32_t)DESCRIPTOR << 16 | (uint32_t)(0x8c | everyone) << 24;
     dw[1] = (data ? 0x00u : 0x12u) << 8;                       /* best effort, or management's queue */
-    dw[2] = 1u << 16 | (data ? 0 : 1u << 19) | 3u << 24;       /* on its own; report on the joining ones; */
+    dw[2] = 1u << 16 | 1u << 19 | 3u << 24;                    /* on its own; report what became of it */
     dw[7] = 1u << 29;                                          /* any aerial, as Linux's driver says */
     dw[3] = (uint32_t)(frame[22] >> 4 | frame[23] << 4) << 16; /* the sequence number */
     dw[4] = 1u << 8;                                           /* at the rate given here */
@@ -738,6 +748,14 @@ int h6_wifi_receive(uint8_t *ether, int most)
                 counts.to_us += from == 6 && to == 6;
             }
             int got = h6_sta_receive(&sta, p.frame, p.length, ether, most);
+            /* data with something in it, from the access point, to this adapter */
+            if (p.length >= 24 && (p.frame[0] & 0x4c) == 0x08 && !(p.frame[4] & 1)) {
+                counts.data_in++;
+                counts.retried += p.frame[1] >> 3 & 1;
+                counts.unused += !got;
+                counts.rate[p.rate < 4 ? 0 : p.rate < 8 ? 1 : 2]++;
+                counts.signal = (int8_t)p.signal;
+            }
             if (got)
                 return got;
         }
@@ -747,6 +765,7 @@ int h6_wifi_receive(uint8_t *ether, int most)
 
 void h6_wifi_counts(h6_wifi_counts_t *out)
 {
+    counts.joins = sta.tries;
     *out = counts;
 }
 

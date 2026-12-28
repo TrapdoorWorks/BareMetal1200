@@ -25,6 +25,7 @@
 #include "api_h6.h"
 #include "cia_h6.h"
 #include "usb_h6.h"
+#include "wifi_h6.h"
 #include "joy_h6.h"
 #include "keys_h6.h"
 #include "screen_h6.h"
@@ -451,6 +452,31 @@ int h6_floppy_drive_busy(int drive)
     return aga_disk_motor(aga, drive) || (h6_adf_writable(drive) && dirty);
 }
 
+/* every ten seconds in which Wi-Fi carried something, what became of it: for finding what slows it */
+static void wifi_log(void)
+{
+    static uint64_t next;
+    static h6_wifi_counts_t was;
+    h6_wifi_counts_t n;
+    uint32_t done, failed;
+    int code;
+
+    if (!h6_wifi_joining() || counter() < next)
+        return;
+    next = counter() + 10 * counter_hz();
+    h6_wifi_counts(&n);
+    if (n.data_in - was.data_in + n.sent - was.sent >= 50) {
+        usb_h6_wifi_sent(&done, &failed, &code);
+        kprintf("[WIFI] in %u (again %u, unused %u), by rate %u %u %u, %d dBm, joins %u\n", n.data_in - was.data_in,
+                n.retried - was.retried, n.unused - was.unused, n.rate[0] - was.rate[0], n.rate[1] - was.rate[1],
+                n.rate[2] - was.rate[2], n.signal, n.joins);
+        kprintf("[WIFI] out %u (no room %u, USB failed %u), answered %u, not %u, sent again %u\n",
+                n.sent - was.sent, n.refused - was.refused, failed, n.acked - was.acked, n.unacked - was.unacked,
+                n.tries - was.tries);
+    }
+    was = n;
+}
+
 /* one turn of the machine around the 68000 */
 static void machine(void)
 {
@@ -482,6 +508,7 @@ static void machine(void)
     timed(H6_PERF_MENU, &at);
     /* after the menu, which lets go of the store each turn */
     h6_ftp_poll((uint32_t)(counter() / (counter_hz() / 1000)));
+    wifi_log();
     timed(H6_PERF_NETWORK, &at);
     h6_joy_withhold(h6_menu_showing());
     interrupts();

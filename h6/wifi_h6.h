@@ -71,6 +71,12 @@ typedef struct {
     uint32_t reports;                   /* the chip's word on frames it sent */
     uint8_t report[8];                  /* and the last of them */
     uint8_t trim, cck, ofdm;            /* the crystal's trim and the transmit power in use */
+    /* while joined: data addressed to the adapter, how often sent again, what could not be used, and at what rates
+       it came (1 to 11 Mbps, 6 to 18, 24 to 54) */
+    uint32_t data_in, retried, unused, rate[3];
+    uint32_t acked, unacked, tries;     /* of data sent: the access point's answers, and the sends again it took */
+    int8_t signal;                      /* of the last of the data, dBm */
+    uint32_t joins;                     /* joins begun */
 } h6_wifi_counts_t;
 
 void h6_wifi_counts(h6_wifi_counts_t *counts);
