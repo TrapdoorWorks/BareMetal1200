@@ -607,6 +607,10 @@ static int fs_read_close(const char **why)
 
 /* ---- what the server asks: writing ---- */
 
+/* an upload to this name is received and thrown away: how fast the network is, without the stick */
+#define SINK            "/discard.test"
+static int sink;
+
 static void upload_over(void)
 {
     up.open = 0;
@@ -616,6 +620,10 @@ static void upload_over(void)
 
 static void fs_write_abort(void)
 {
+    if (sink) {
+        sink = 0;
+        return;
+    }
     if (!up.open)
         return;
     h6_job_cancel(&job);
@@ -626,6 +634,9 @@ static int fs_write_open(const char *path, const char **why)
 {
     place_t p;
 
+    sink = same(path, SINK);
+    if (sink)
+        return 0;
     int r = may_write(path, why);
     if (!r)
         r = locate(path, &p, why);
@@ -657,6 +668,8 @@ static int fs_write(const void *data, uint32_t count, const char **why)
 {
     const uint8_t *d = data;
 
+    if (sink)
+        return 0;
     if (!up.open)
         return refuse(why, 451, "Nothing is being made");
     for (uint32_t i = 0; i < count && up.size + i < HEAD; i++)
@@ -674,6 +687,10 @@ static int fs_write_end(const char **why)
 {
     share_entry_t e;
 
+    if (sink) {
+        sink = 0;
+        return 0;
+    }
     if (!up.open)
         return refuse(why, 451, "Nothing is being made");
     int r = 0;
