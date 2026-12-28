@@ -71,6 +71,17 @@ jobs:
           cp /usr/share/common-licenses/LGPL-2.1 fel-kit/licenses/LGPL-2.1.txt
           curl -fsSL -o fel-kit/licenses/TF-A-BSD-3-Clause.rst \
             https://raw.githubusercontent.com/ARM-software/arm-trusted-firmware/1d5aa939bc8d3d892e2ed9945fa50e36a1a924cc/docs/license.rst
+      # Realtek's firmware for the two Wi-Fi chips, unchanged, with its licence: from one commit of linux-firmware
+      - name: Wi-Fi firmware
+        env:
+          LINUX_FIRMWARE: 9a2a3333228a853a6e1f0fbb4ce0176335c337df
+        run: |
+          mkdir -p fel-kit/firmware
+          url=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain
+          for f in rtl8188eufw.bin rtl8192cufw_TMSC.bin; do
+            curl -fsSL -o fel-kit/firmware/$f "$url/rtlwifi/$f?id=$LINUX_FIRMWARE"
+          done
+          curl -fsSL -o fel-kit/licenses/Realtek-firmware.txt "$url/LICENSES/LICENCE.rtlwifi-firmware.txt?id=$LINUX_FIRMWARE"
       - name: Version
         id: version
         env:

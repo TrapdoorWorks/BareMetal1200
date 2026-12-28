@@ -7,7 +7,7 @@ without writing anything to the machine's NAND.
 `.github/workflows/build.yml` assembles the kit from this directory plus build output:
 `start.cmd`, `SOURCES.txt` and three `uEnv-*.txt` files are copied in verbatim; `Emu68.img` comes from `build.sh`;
 `u-boot-fel.bin` from `hdmi/build.sh`; and `thea1200.dtb`/`sunxi-fel.exe` come from a
-trapdoor-linux release. The licences go in beside them (`LICENSE.txt`, `licenses/`). `start.cmd` is the entry point a
+trapdoor-linux release, and the Wi-Fi firmware in `firmware/` from linux-firmware. The licences go in beside them (`LICENSE.txt`, `licenses/`). `start.cmd` is the entry point a
 user runs; it references the boot loader binary and the `uEnv-*.txt` settings files by name. A change to what goes into
 the kit means a look at `SOURCES.txt`.
 

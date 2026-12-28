@@ -81,9 +81,9 @@ installed rather than updated). With an older one it starts Linux.
 
 ## Wi-Fi
 
-The driver is for adapters with these Realtek chips. Others are not supported yet. Put the chip's firmware on the stick,
-under the name given, as [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git)
-distributes it.
+The driver is for adapters with these Realtek chips. Others are not supported yet. The kit has both chips' firmware in its
+`firmware` folder: copy that folder into `baremetal` on the stick. (It is Realtek's, as
+[linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) distributes it.)
 
 | Chip | USB ID | Firmware on the stick |
 |---|---|---|

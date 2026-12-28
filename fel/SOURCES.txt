@@ -22,5 +22,9 @@ sunxi-fel.exe (USB tool)         GPL-2.0, with libusb (LGPL-2.1), zlib and libfd
 thea1200.dtb (hardware description)   GPL-2.0
   https://github.com/TrapdoorWorks/trapdoor-linux, release v1.0.0
 
+firmware\ (for Wi-Fi adapters)    Realtek's licence, in licenses\Realtek-firmware.txt: binary only, no source
+  https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+  commit 9a2a3333228a853a6e1f0fbb4ce0176335c337df, rtlwifi/
+
 The licence texts are LICENSE.txt (GPL-2.0) and the files in licenses.
 No Kickstart, AmigaOS or other Amiga software is included.

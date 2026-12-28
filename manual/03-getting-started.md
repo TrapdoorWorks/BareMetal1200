@@ -14,6 +14,7 @@ your PC. It contains:
 | `thea1200.dtb` | the device tree describing THE A1200's hardware to the boot loader |
 | `uEnv-*.txt` | boot loader settings `start.cmd` selects depending on what you ask it to run |
 | `VERSION.txt` | the version of this kit |
+| `firmware` | Realtek firmware for the supported Wi-Fi adapters: copy this folder into `baremetal` on your USB stick |
 | `LICENSE.txt`, `licenses` | the licences of the programs in this kit |
 | `SOURCES.txt` | where the source of each of them is |
 
