@@ -188,6 +188,9 @@ static void sending(const uint8_t *mac)
     CHECK((regs[0x102] & 3) == 2);
     air_length = 0;
     CHECK(h6_wifi_receive(ether, sizeof ether) == 0 && h6_wifi_send(ether, 60) == -1);
+    uint32_t to_us, others;
+    h6_wifi_probe(4, &to_us, &others);
+    CHECK(!to_us && !others && sent[32] == 0x40 && (sent[20] & 0x3f) == 4 && sent[3] == 0x8d);
 }
 
 static int wake(h6_wifi_info_t *info, const char **why)

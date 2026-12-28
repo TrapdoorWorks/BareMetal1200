@@ -74,6 +74,12 @@ typedef struct {
 } h6_wifi_counts_t;
 
 void h6_wifi_counts(h6_wifi_counts_t *counts);
+
+/*
+ * A test of sending, on the channel tuned: ask who is there, at the chip's rate number (0: 1 Mbps, 4: 6 Mbps), for half
+ * a second. to_us: the answers addressed to the adapter; others: answers to other askers, taken in all the same
+ */
+void h6_wifi_probe(int rate, uint32_t *to_us, uint32_t *others);
 void h6_wifi_address(uint8_t mac[6]);
 /* take in what was received, without waiting: an Ethernet frame's length, or 0 */
 int h6_wifi_receive(uint8_t *ether, int most);
