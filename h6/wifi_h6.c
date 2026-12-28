@@ -35,7 +35,8 @@
 
 static const h6_wifi_bus_t *bus;
 static int broken;
-static uint8_t own_address[6], cck_power[6], ofdm_power[5];                  /* a transfer failed: all that follows is nonsense */
+static uint8_t own_address[6], cck_power[6], ofdm_power[5];
+static h6_wifi_counts_t counts;                  /* a transfer failed: all that follows is nonsense */
 
 static uint32_t get(uint16_t addr, int len)
 {
@@ -517,6 +518,11 @@ static int next_packet(const uint8_t **data, int *length, packet_t *packet)
             *data += step;
             *length -= (int)step;
         }
+        if (!bad && report) {
+            counts.reports++;
+            for (uint32_t i = 0; i < sizeof counts.report; i++)
+                counts.report[i] = i < size ? d[24 + info + shift + i] : 0;
+        }
         if (!bad && !report && size >= 4) {
             packet->signal = d0 >> 26 & 1 && info >= 8 ? signal_of(d + 24, d[12] & 0x3f) : -127;
             packet->frame = d + 24 + info + shift;
@@ -609,6 +615,11 @@ static void set_up_to_send(void)
     put8(0x051b, 9);
     put8(0x0423, 0xff);
     put8(0x055d, 0xff);
+    put8(0x04ec, get8(0x04ec) | 0x03);                         /* reports on what was sent */
+    put8(0x04ed, 0x02);
+    put16(0x04f0, 0xcdf0);
+    modify8(0x00a3, 0x07, 0);                                  /* no dozing */
+    modify32(0x0420, 0, 1u << 12);                             /* management frames are acknowledged */
 }
 
 static void transmit(void *ctx, const uint8_t *frame, int length, int kind)
@@ -622,7 +633,7 @@ static void transmit(void *ctx, const uint8_t *frame, int length, int kind)
         return;
     dw[0] = (uint32_t)length | (uint32_t)DESCRIPTOR << 16 | (uint32_t)(0x8c | everyone) << 24;
     dw[1] = (data ? 0x00u : 0x12u) << 8;                       /* best effort, or management's queue */
-    dw[2] = 1u << 16;                                          /* on its own */
+    dw[2] = 1u << 16 | (data ? 0 : 1u << 19);                  /* on its own; report on the joining ones */
     dw[3] = (uint32_t)(frame[22] >> 4 | frame[23] << 4) << 16; /* the sequence number */
     dw[4] = 1u << 8;                                           /* at the rate given here */
     dw[5] = (data ? (uint32_t)data_rate | 0x0001ff00u : 0) | 1u << 17 | 12u << 18;
@@ -636,7 +647,10 @@ static void transmit(void *ctx, const uint8_t *frame, int length, int kind)
     out[29] = (uint8_t)(sum >> 8);
     for (int i = 0; i < length; i++)
         out[DESCRIPTOR + i] = frame[i];
-    bus->send(bus->ctx, data && bus->out_pipes > 1 ? 1 : 0, out, DESCRIPTOR + length);
+    if (bus->send(bus->ctx, data && bus->out_pipes > 1 ? 1 : 0, out, DESCRIPTOR + length))
+        counts.refused++;
+    else
+        counts.sent++;
 }
 
 static uint32_t now_ms(void)
@@ -705,12 +719,26 @@ int h6_wifi_receive(uint8_t *ether, int most)
             }
         }
         while (next_packet(&waiting, &waiting_length, &p)) {
+            if (p.length >= 24) {
+                int from = 0, to = 0;
+                while (from < 6 && p.frame[10 + from] == sta.bssid[from])
+                    from++;
+                while (to < 6 && p.frame[4 + to] == own_address[to])
+                    to++;
+                counts.heard += from == 6;
+                counts.to_us += from == 6 && to == 6;
+            }
             int got = h6_sta_receive(&sta, p.frame, p.length, ether, most);
             if (got)
                 return got;
         }
     }
     return 0;
+}
+
+void h6_wifi_counts(h6_wifi_counts_t *out)
+{
+    *out = counts;
 }
 
 int h6_wifi_send(const uint8_t *ether, int length)

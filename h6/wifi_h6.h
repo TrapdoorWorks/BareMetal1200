@@ -63,6 +63,16 @@ void h6_wifi_join(const h6_wifi_network_t *network, const char *passphrase, uint
 int h6_wifi_joining(void);                  /* h6_wifi_join() has been called */
 int h6_wifi_joined(void);                   /* and the keys are agreed */
 const char *h6_wifi_trouble(void);          /* why the last try failed, or 0 */
+
+/* for the log when joining fails */
+typedef struct {
+    uint32_t sent, refused;             /* frames given to the send pipes, and those there was no room for */
+    uint32_t heard, to_us;              /* frames from the access point joined, and those addressed to the adapter */
+    uint32_t reports;                   /* the chip's word on frames it sent */
+    uint8_t report[8];                  /* and the last of them */
+} h6_wifi_counts_t;
+
+void h6_wifi_counts(h6_wifi_counts_t *counts);
 void h6_wifi_address(uint8_t mac[6]);
 /* take in what was received, without waiting: an Ethernet frame's length, or 0 */
 int h6_wifi_receive(uint8_t *ether, int most);

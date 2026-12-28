@@ -163,7 +163,8 @@ static struct wifi_out {
     struct ring ring;
     uintptr_t buffer[WIFI_SENDS];
     uint32_t put;
-    volatile uint32_t done;
+    volatile uint32_t done, failed;
+    int code;                           /* the last failure's */
 } air_out[2];
 
 /* the completion being waited for */
@@ -453,7 +454,12 @@ void usb_h6_poll(void)
         }
 
         if (type == EV_TRANSFER && wifi && slot == wifi->slot && (dci == air_out[0].dci || dci == air_out[1].dci)) {
-            air_out[dci == air_out[0].dci ? 0 : 1].done++;
+            struct wifi_out *o = &air_out[dci == air_out[0].dci ? 0 : 1];
+            if (code != CC_SUCCESS) {
+                o->failed++;
+                o->code = code;
+            }
+            o->done++;
             continue;
         }
 
@@ -1251,7 +1257,8 @@ static void wifi_start(struct device *d, int total)
         struct wifi_out *o = &air_out[i];
 
         o->dci = 2 * (o->address & 15);
-        o->put = o->done = 0;
+        o->put = o->done = o->failed = 0;
+        o->code = 0;
         if (!ring_new(&o->ring)) {
             kprintf("[USB] the Wi-Fi adapter could not be set up\n");
             return;
@@ -1625,6 +1632,13 @@ uint64_t usb_h6_wifi_now(void *ctx)
 {
     (void)ctx;
     return now_us();
+}
+
+void usb_h6_wifi_sent(uint32_t *done, uint32_t *failed, int *code)
+{
+    *done = air_out[0].done + air_out[1].done;
+    *failed = air_out[0].failed + air_out[1].failed;
+    *code = air_out[0].failed ? air_out[0].code : air_out[1].code;
 }
 
 int usb_h6_wifi_send(void *ctx, int pipe, const uint8_t *bytes, int length)

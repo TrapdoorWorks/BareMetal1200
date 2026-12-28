@@ -26,6 +26,7 @@ void usb_h6_wifi_wait(void *ctx, uint32_t us);
 int usb_h6_wifi_out_pipes(void);
 uint64_t usb_h6_wifi_now(void *ctx);
 int usb_h6_wifi_receive(void *ctx, const uint8_t **data, uint32_t timeout_us);
+void usb_h6_wifi_sent(uint32_t *done, uint32_t *failed, int *code);
 int usb_h6_wifi_send(void *ctx, int pipe, const uint8_t *data, int length);
 
 /* read or write sectors; waits until it is done. 0, or -1 */

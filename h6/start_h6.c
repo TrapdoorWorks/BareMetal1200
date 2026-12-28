@@ -471,10 +471,21 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
             usb_h6_poll();
             h6_wifi_receive(dropped, sizeof dropped);
         }
-        if (h6_wifi_joined())
+        if (h6_wifi_joined()) {
             kprintf("[WIFI] joined after %u ms\n", (unsigned)((counter_now(&hz) - start) * 1000 / hz));
-        else
+        } else {
+            h6_wifi_counts_t n;
+            uint32_t done, failed;
+            int code;
+            h6_wifi_counts(&n);
+            usb_h6_wifi_sent(&done, &failed, &code);
             kprintf("[WIFI] not joined: %s\n", h6_wifi_trouble() ? h6_wifi_trouble() : "no answer yet");
+            kprintf("[WIFI] sent %u (refused %u), USB took %u (failed %u, code %d); heard %u from it, %u to us\n",
+                    n.sent, n.refused, done, failed, code, n.heard, n.to_us);
+            kprintf("[WIFI] %u send reports, the last %02x %02x %02x %02x %02x %02x %02x %02x\n", n.reports,
+                    n.report[0], n.report[1], n.report[2], n.report[3], n.report[4], n.report[5], n.report[6],
+                    n.report[7]);
+        }
         return;
     }
     kprintf("[WIFI] %s was not heard\n", name);
