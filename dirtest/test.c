@@ -754,6 +754,34 @@ static void random_packets(int exfat, int rounds, int writable)
     printf("  %d random reads gave data, %d random names listed\n", did[0], did[1]);
 }
 
+static void relabel(int exfat)
+{
+    static const char longest[] = "123456789012345678901234567890";
+
+    start(exfat);
+    startup_ok();
+    CHECK(send(9, bstr_at("Other"), 0, 0) == 0 && res2 == 214);     /* read-only */
+    start(exfat);
+    h6_dosdir_store(teststore(rw));
+    startup_ok();
+    CHECK(send(9, bstr_at("Work disk"), 0, 0) == 0xffffffffu && res2 == 0);
+    CHECK(ram[VOL + 44] == 9 && !memcmp(ram + VOL + 45, "Work disk", 10));
+    CHECK(send(23, 0, FIB >> 2, 0) && fib_named("Work disk"));
+    CHECK(count_listing(0) == 8);                                  /* the file that keeps it is not listed */
+    CHECK(send(9, bstr_at(""), 0, 0) == 0 && send(9, bstr_at("a:b"), 0, 0) == 0 && res2 == 210);
+    CHECK(send(9, bstr_at("1234567890123456789012345678901"), 0, 0) == 0 && res2 == 210);
+    CHECK(send(9, bstr_at(longest), 0, 0) == 0xffffffffu);
+    CHECK(ram[VOL + 44] == 30 && !memcmp(ram + VOL + 45, longest, 31));
+    CHECK(send(9, bstr_at("Short"), 0, 0) == 0xffffffffu);
+    h6_dosdir_reset();                                             /* the Amiga restarts: the name is read again */
+    h6_dosdir_placed(BOARD);
+    poke(RQ + 8, VOL);
+    poke(RQ + 12, PORT);
+    startup_ok();
+    CHECK(ram[VOL + 44] == 5 && !memcmp(ram + VOL + 45, "Short", 6));
+    h6_dosdir_store(0);
+}
+
 int main(int argc, char **argv)
 {
     h6_queue_init(queued_write, queued_flush);
@@ -770,6 +798,8 @@ int main(int argc, char **argv)
     writing();
     for (int exfat = 0; exfat < 2; exfat++) {
         scripted(exfat);
+        if (!exfat)                     /* the test's exFAT image takes no new files */
+            relabel(exfat);
         random_packets(exfat, rounds, 0);
     }
     random_packets(0, rounds / 4, 1);

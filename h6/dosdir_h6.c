@@ -49,7 +49,7 @@
 #define MORE            4u              /* the packet is not done: write the register again */
 
 #define LOCK_SIZE       20
-#define VOLUME_SIZE     52              /* struct DosList (44) and a BSTR */
+#define VOLUME_SIZE     76              /* struct DosList (44) and a BSTR of LABEL_MOST, and its 0 */
 #define PACKET_SIZE     48
 #define FIB_SIZE        260
 #define INFO_SIZE       36
@@ -921,6 +921,72 @@ static uint32_t meta_write(const char *path, const meta_t *m)
     return error;
 }
 
+/*
+ * A volume is called as its folder is, until the Amiga renames it: then the folder keeps the name in this file, which
+ * is hidden as side files are, so the folder's own name, and whatever points at it, stay as they are
+ */
+#define VOLUME_FILE     ".volume" META
+
+static int label_ok(const char *name, uint32_t n)
+{
+    if (!n || n > LABEL_MOST)
+        return 0;
+    for (uint32_t i = 0; i < n; i++)
+        if ((uint8_t)name[i] < 0x20 || name[i] == ':' || name[i] == '/')
+            return 0;
+    return 1;
+}
+
+static void name_volume(void)
+{
+    static uint8_t kept_name[64] __attribute__((aligned(64)));
+    share_entry_t e;
+
+    if (V == &volumes[0]) {
+        copy(V->name, SHARED_NAME, sizeof SHARED_NAME);
+    } else {
+        uint32_t n = length_of(folder_path), at = n;
+        while (at && folder_path[at - 1] != '/')
+            at--;
+        uint32_t m = n - at < LABEL_MOST ? n - at : LABEL_MOST;
+        copy(V->name, folder_path + at, m);
+        V->name[m] = 0;
+    }
+    if (!present || share_lookup(&folder, VOLUME_FILE, &e) != 1 || e.directory || !e.size || e.size > LABEL_MOST)
+        return;
+    uint32_t n = (uint32_t)e.size;
+    if (share_read(&e, 0, kept_name, n) == (int32_t)n && label_ok((const char *)kept_name, n)) {
+        copy(V->name, kept_name, n);
+        V->name[n] = 0;
+    }
+}
+
+static uint32_t rename_volume(uint32_t name_b)
+{
+    static char name[256] __attribute__((aligned(64)));
+    char full[2 * PATH_MOST];
+    uint8_t *entry = guest(volume, VOLUME_SIZE);
+
+    if (!entry || !bstr(name_b, name))
+        return OBJECT_WRONG_TYPE;
+    uint32_t n = length_of(name), error = may(VOLUME_FILE);
+    if (!label_ok(name, n))
+        return INVALID_COMPONENT_NAME;
+    if (error)
+        return error;
+    error = meta_there(VOLUME_FILE) ? change(DO_RESIZE, VOLUME_FILE, 0) : change(DO_CREATE, VOLUME_FILE, 0);
+    if (error)
+        return error;
+    full_path(full, VOLUME_FILE);
+    error = (uint32_t)store->write(full, 0, name, n);
+    changed();
+    if (error)
+        return error;
+    copy(V->name, name, n + 1);
+    put_bstr(entry + 44, V->name);
+    return flushed(0);
+}
+
 /* path's flags and comment, from its side file or else from the stick's attributes */
 static void meta_now(const char *path, const share_entry_t *e, meta_t *m)
 {
@@ -1551,6 +1617,9 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         break;
 
     case ACTION_RENAME_DISK:
+        error = store ? rename_volume(arg[0]) : WRITE_PROTECTED;
+        break;
+
     case ACTION_MAKE_LINK:
     case ACTION_SET_OWNER:
         error = store ? ACTION_NOT_KNOWN : WRITE_PROTECTED;
@@ -1656,6 +1725,7 @@ static void look_at_volume(void)
         object[0].seen = epoch;
         copy(&object[0].entry, &folder, sizeof folder);
     }
+    name_volume();
 }
 
 static void look(void)
@@ -1692,14 +1762,6 @@ void h6_dosdir_drive(int device, const char *path)
         return;
     volume_t *v = &volumes[1 + device];
     set_folder(v, path);
-
-    /* the volume is called as the folder is */
-    uint32_t n = length_of(v->folder_path_), at = n;
-    while (at && v->folder_path_[at - 1] != '/')
-        at--;
-    uint32_t m = n - at < LABEL_MOST ? n - at : LABEL_MOST;
-    copy(v->name, v->folder_path_ + at, m);
-    v->name[m] = 0;
 }
 
 void h6_dosdir_store(const h6_store_t *s)

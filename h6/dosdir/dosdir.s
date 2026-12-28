@@ -28,7 +28,7 @@ FREE_LOCK       equ     1
 MORE            equ     2
 
 LOCK_SIZE       equ     20
-VOLUME_SIZE     equ     52
+VOLUME_SIZE     equ     76
 MEMF            equ     $10001          ; MEMF_PUBLIC|MEMF_CLEAR
 
 ; exec
