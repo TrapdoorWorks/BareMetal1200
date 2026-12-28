@@ -1160,18 +1160,10 @@ static int ethernet_found(void)
     return wired.present;
 }
 
-/* which of the two marks is filled: what was picked, or with nothing picked what is carrying the network */
+/* whether Wi-Fi is the one in use (net_ecm.c): the preferred one, or standing in for it */
 static int wifi_picked(void)
 {
-    struct ecm_h6_stats wired;
-
-    ecm_h6_stats(&wired);
-    /* the pick, while its adapter is there; otherwise as if nothing had been picked */
-    if (link_choice == 2 && usb_h6_wifi_present())
-        return 1;
-    if (link_choice == 1 && wired.present)
-        return 0;
-    return !(wired.present && wired.link != 0) && usb_h6_wifi_present();
+    return h6_link_now() == 2;
 }
 
 /* one of the page's fields or switches, clicked or Return pressed on it */
@@ -4129,7 +4121,8 @@ static void radio(volatile uint32_t *tv, int x, int y, const char *label, int pi
     uint32_t ink = (which == AT_AIR && !usb_h6_wifi_present()) || (which == AT_ETHER && !ethernet_found()) ||
                    ((which == AT_AUTO || which == AT_MANUAL) && none_marked()) ? FAINT : INK;
 
-    picked = picked && ink == INK;              /* no mark on what is not there */
+    if (which != AT_AIR && which != AT_ETHER)   /* a preference stays marked while its adapter is away */
+        picked = picked && ink == INK;
 
     fill(tv, x - 4, y - 3, w, GUI_HIGH + 6, face);
     for (int j = -8; j <= 8; j++)
@@ -4468,8 +4461,16 @@ static void draw(volatile uint32_t *tv)
         int eth_ok = 0, air_ok = 0;
         const char *eth = usb_h6_adapter(0, &eth_ok), *radio_name = usb_h6_adapter(1, &air_ok);
         int air = wifi_picked();
-        radio(tv, x, BOX_Y + 100, "Ethernet", !air, AT_ETHER);
-        told_row(tv, x, BOX_Y + 128, 560, "Adapter", eth ? eth : "none found", 0);
+        int now = h6_link_now();
+        int prefer = link_choice ? link_choice : now;
+        int standing_in = link_choice && now && now != link_choice;
+        text(tv, x, BOX_Y + 100, 220, "Preferred interface", 1, INK, PANEL);
+        radio(tv, x + 230, BOX_Y + 100, "Ethernet", prefer == 1, AT_ETHER);
+        radio(tv, x + 390, BOX_Y + 100, "Wi-Fi", prefer == 2, AT_AIR);
+        text(tv, x, BOX_Y + 134, 160, "Ethernet", 1, INK, PANEL);
+        if (standing_in && now == 1)
+            text(tv, x + 180, BOX_Y + 134, 460, "Standing in.", 0, FAINT, PANEL);
+        told_row(tv, x, BOX_Y + 162, 560, "Adapter", eth ? eth : "none found", 0);
         char up[24] = "up";
         if (wired.down_mbps) {                  /* as the adapter reports it */
             char digits[12];
@@ -4484,29 +4485,34 @@ static void draw(volatile uint32_t *tv)
                 up[at++] = *p;
             up[at] = 0;
         }
-        told_row(tv, x, BOX_Y + 160, 560, "Link", !wired.present ? "" : wired.dead ? "stopped after errors" :
+        told_row(tv, x, BOX_Y + 194, 560, "Link", !wired.present ? "" : wired.dead ? "stopped after errors" :
                 wired.link == 1 ? up : wired.link == 0 ? "down: no cable" : "not known yet", 0);
 
-        radio(tv, x, BOX_Y + 202, "Wi-Fi", air, AT_AIR);
+        text(tv, x, BOX_Y + 232, 160, "Wi-Fi", 1, INK, PANEL);
         const char *wifi = !usb_h6_wifi_present() || !air ? "" : h6_wifi_joined() ? "Connected." : h6_wifi_result();
-        text(tv, x + 180, BOX_Y + 202, 460, wifi, 0, FAINT, PANEL);
-        told_row(tv, x, BOX_Y + 230, 560, "Adapter", radio_name ? radio_name : "none found", 0);
-        field(tv, x, BOX_Y + 264, 180, 380, 30, "SSID", ssid, AT_SSID);
-        field(tv, x, BOX_Y + 302, 180, 380, 52, "Passphrase", passphrase, AT_PASS);
+        if (standing_in && air) {
+            text(tv, x + 180, BOX_Y + 232, 110, "Standing in.", 0, FAINT, PANEL);
+            text(tv, x + 300, BOX_Y + 232, 340, wifi, 0, FAINT, PANEL);
+        } else {
+            text(tv, x + 180, BOX_Y + 232, 460, wifi, 0, FAINT, PANEL);
+        }
+        told_row(tv, x, BOX_Y + 262, 560, "Adapter", radio_name ? radio_name : "none found", 0);
+        field(tv, x, BOX_Y + 296, 180, 380, 30, "SSID", ssid, AT_SSID);
+        field(tv, x, BOX_Y + 334, 180, 380, 52, "Passphrase", passphrase, AT_PASS);
         /* one row, as wide as the boxes above */
-        row_button(tv, x + 180, BOX_Y + 364, 60, "Scan", AT_SCAN);
-        row_button(tv, x + 248, BOX_Y + 364, 96, "Join now", AT_JOIN);
-        row_button(tv, x + 352, BOX_Y + 364, 122, "Disconnect", AT_LEAVE);
-        row_button(tv, x + 482, BOX_Y + 364, 78, "Details", AT_DETAILS);
+        row_button(tv, x + 180, BOX_Y + 396, 60, "Scan", AT_SCAN);
+        row_button(tv, x + 248, BOX_Y + 396, 96, "Join now", AT_JOIN);
+        row_button(tv, x + 352, BOX_Y + 396, 122, "Disconnect", AT_LEAVE);
+        row_button(tv, x + 482, BOX_Y + 396, 78, "Details", AT_DETAILS);
         if (!usb_h6_disk_sectors())
-            text(tv, x + 180, BOX_Y + 398, 450, "Plug in a USB drive to change these.", 0, FAINT, PANEL);
+            text(tv, x + 180, BOX_Y + 430, 450, "Plug in a USB drive to change these.", 0, FAINT, PANEL);
 
         if ((eth && !eth_ok) || (radio_name && !air_ok)) {      /* plugged in, and no driver for it */
-            text(tv, x, BOX_Y + 424, 660, eth && !eth_ok ?
+            text(tv, x, BOX_Y + 466, 660, eth && !eth_ok ?
                  "That Ethernet adapter is not supported yet. Please ask for it, with" :
                  "That Wi-Fi adapter is not supported yet. Please ask for it, with", 0, INK, PANEL);
-            text(tv, x, BOX_Y + 448, 660, "the name and numbers shown, at", 0, INK, PANEL);
-            text(tv, x, BOX_Y + 472, 660, "github.com/TrapdoorWorks/BareMetal1200/issues", 1, INK, PANEL);
+            text(tv, x, BOX_Y + 490, 660, "the name and numbers shown, at", 0, INK, PANEL);
+            text(tv, x, BOX_Y + 514, 660, "github.com/TrapdoorWorks/BareMetal1200/issues", 1, INK, PANEL);
         }
         int right = BOX_X + 710;
         int no_ip = none_marked();

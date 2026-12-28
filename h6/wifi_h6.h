@@ -92,6 +92,7 @@ void h6_wifi_disconnect(void);
 void h6_link_choose(int which);
 /* Wi-Fi is picked, or nothing is and there is no cable: otherwise it is not to connect at all */
 int h6_link_wants_wifi(void);
+int h6_link_now(void);                          /* which is in use: 0 none, 1 Ethernet, 2 Wi-Fi */
 /* wifi_h6.c: no longer on the network, until h6_wifi_join() */
 void h6_wifi_leave(void);
 const char *h6_wifi_result(void);

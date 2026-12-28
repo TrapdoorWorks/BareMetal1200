@@ -175,9 +175,9 @@ urgent/out-of-band data, and a couple of AmiTCP-specific table-size quirks), not
   one connection can't starve the others of buffers), UDP sockets ring whole datagrams behind an 8-byte header.
 - **`net/net_ecm.c`** implements `net_frame.h` (what the stack needs from a network adapter) on top of `ecm_h6.c`/`.h`
   — USB CDC-ECM (written for the Realtek RTL8153, `0bda:8153`, configuration 2) — and of Wi-Fi (below); it also builds
-  against mocked adapters on a PC (`ecmtest/`). `h6_link_choose()` holds the adapter picked on the Network tab. Only
-  that one is used while it is plugged in; with nothing picked, or the picked one missing, a cable with a link comes
-  first. A NIC unplugged and replugged (or the cable pulled and reinserted) does not reliably reacquire a DHCP lease
+  against mocked adapters on a PC (`ecmtest/`). `h6_link_choose()` holds the interface preferred on the Network tab. Only
+  that one is used while its adapter is plugged in; with nothing picked, or the preferred one missing, a cable with a
+  link comes first. A NIC unplugged and replugged (or the cable pulled and reinserted) does not reliably reacquire a DHCP lease
   yet — a known issue, not yet fixed.
 - **`wifi_h6.c`** drives a Realtek RTL8188EU (registers and their order from Linux's `rtl8xxxu`), with its firmware read
   from `baremetal/firmware/rtl8188eufw.bin`; **`wifi_sta_h6.c`** and **`wifi_crypto_h6.c`** join a WPA2 network.

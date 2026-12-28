@@ -11,9 +11,9 @@ your files first.
 The left side picks the adapter, the right side how the address is got. Put a USB stick in first: the choices are kept
 on it.
 
-- **Ethernet** and **Wi-Fi**: the one with the mark is used, and only that one. With Ethernet picked, Wi-Fi is not
-  joined. If the picked adapter is not plugged in, the mark goes to the other one until it is back. With nothing picked,
-  a cable with a link is used first, otherwise Wi-Fi.
+- **Preferred interface**: **Ethernet** or **Wi-Fi**. It is used whenever its adapter is plugged in, and only it. While
+  it is missing the other one stands in, and its heading says so. With nothing picked, a cable with a link is used
+  first, otherwise Wi-Fi.
 - Each shows the adapter's maker and name, or `none found`. One with no driver yet is named with its ID numbers: please
   ask for it in the [issues](https://github.com/TrapdoorWorks/BareMetal1200/issues).
 - **IP Assignment**: **Automatic** asks the router (DHCP) and shows how far that has got. **Manual** takes an IP
@@ -85,7 +85,7 @@ The driver is for adapters with a Realtek RTL8188EU or EUS chip (USB ID `0bda:81
 are not supported yet. Put the chip's firmware on the stick as `baremetal/firmware/rtl8188eufw.bin`, as
 [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) distributes it.
 
-1. On the Network tab, pick **Wi-Fi**.
+1. On the Network tab, make **Wi-Fi** the preferred interface.
 2. **Scan** lists the networks in range (the Amiga waits a few seconds). Pick yours, or type its name in **SSID**: a
    hidden network has to be typed.
 3. Type the **Passphrase** and press **Join now**.

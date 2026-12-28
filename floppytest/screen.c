@@ -248,6 +248,16 @@ const char *usb_h6_adapter(int which, int *supported)
     return odd_wifi ? "802.11n WLAN Adapter 0bda:8176" : "802.11n WLAN Adapter";
 }
 void h6_link_choose(int which) { picked = which; }
+int h6_link_now(void)
+{
+    struct ecm_h6_stats e;
+    ecm_h6_stats(&e);
+    if (picked == 2 && usb_h6_wifi_present())
+        return 2;
+    if (picked == 1 && e.present)
+        return 1;
+    return e.present && e.link != 0 ? 1 : usb_h6_wifi_present() ? 2 : e.present ? 1 : 0;
+}
 void h6_wifi_disconnect(void) { leaves++; }
 void h6_wifi_join_now(void) { joins++; }
 const char *h6_wifi_result(void) { return "Not connected."; }
@@ -382,15 +392,15 @@ int main(int argc, char **argv)
     picture("unsupported");
     {
         int before = picked;
-        click(130, 280);                          /* the Wi-Fi mark, with no adapter for it */
+        click(524, 160);                          /* the Wi-Fi mark, with no adapter for it */
         CHECK(picked == before);
         int joined = joins, left = leaves;
-        click(424, 429), click(538, 429);         /* Join now and Disconnect, greyed */
+        click(424, 461), click(538, 461);         /* Join now and Disconnect, greyed */
         CHECK(joins == joined && leaves == left);
     }
     odd_wifi = 0;
     network_page();
-    click(637, 429);                              /* Details */
+    click(637, 461);                              /* Details */
     picture("details");
     key(RETURN, 0);                               /* Save report */
     {
@@ -430,7 +440,7 @@ int main(int argc, char **argv)
         key(UP, 0);                               /* the Ethernet mark */
     key(RETURN, 0);
     CHECK(picked == 1 && leaves == 1);
-    click(424, 429);                              /* Join now, greyed */
+    click(424, 461);                              /* Join now, greyed */
     CHECK(joins == 1);
     key(DOWN, 0), key(RETURN, 0);
     CHECK(picked == 2);
@@ -567,7 +577,7 @@ int main(int argc, char **argv)
     type_text("The Workshop's WiFi");
     key(RETURN, 0);
     CHECK(!saved_wifi(id, ssid, pass) && !strcmp(ssid, "The Workshop's WiFi") && !pass[0]);
-    click(600, 378);            /* the passphrase box */
+    click(600, 410);            /* the passphrase box */
     type_text("short12");
     key(RETURN, 0);             /* 7: refused */
     CHECK(!saved_wifi(id, ssid, pass) && !pass[0]);

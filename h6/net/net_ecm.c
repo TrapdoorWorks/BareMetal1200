@@ -17,36 +17,42 @@ void h6_link_choose(int which)
     choice = which;
 }
 
-/* the pick that counts: none while the adapter picked is not there. The pick itself is kept */
-static int picked(void)
+/* which adapter is in use: 0 none, 1 Ethernet, 2 Wi-Fi. The preferred one while it is plugged in; otherwise whichever is
+ * there, a cable with a link first. The preference is not changed by what is plugged in */
+int h6_link_now(void)
 {
-    if (choice == 1 && !ecm_h6_present())
-        return 0;
-    if (choice == 2 && !usb_h6_wifi_present())
-        return 0;
-    return choice;
+    int eth = ecm_h6_present(), up = eth && ecm_h6_link() != 0;          /* -1, not told, counts as up */
+    int air = usb_h6_wifi_present();
+
+    if (choice == 1 && eth)
+        return 1;
+    if (choice == 2 && air)
+        return 2;
+    return up ? 1 : air ? 2 : eth ? 1 : 0;
 }
 
 static int cable(void)
 {
-    return picked() != 2 && ecm_h6_present() && ecm_h6_link() != 0;              /* -1, not told, counts as up */
+    return h6_link_now() == 1 && ecm_h6_link() != 0;
 }
 
 int h6_link_wants_wifi(void)
 {
-    return picked() == 2 || (!picked() && !cable());
+    int now = h6_link_now();
+
+    return now == 2 || !now;
 }
 
 static int over_air(void)
 {
-    return picked() != 1 && !cable() && h6_wifi_joined();
+    return h6_link_now() != 1 && !cable() && h6_wifi_joined();
 }
 
 int net_eth_send(const void *frame, uint32_t length)
 {
     if (over_air())
         return h6_wifi_send(frame, (int)length);
-    if (picked() == 2)
+    if (h6_link_now() == 2)
         return -1;
     return ecm_h6_send(frame, length) ? -1 : 0;
 }
@@ -61,7 +67,7 @@ uint32_t net_eth_recv(void *buf, uint32_t max)
         /* Wi-Fi is kept joined while the cable is in use: its handshakes are answered, the rest dropped */
         static uint8_t dropped[1514];
         h6_wifi_receive(dropped, sizeof dropped);
-        n = picked() == 2 ? 0 : ecm_h6_receive(buf, max);
+        n = h6_link_now() == 2 ? 0 : ecm_h6_receive(buf, max);
     }
     return n > 0 ? (uint32_t)n : 0;
 }
