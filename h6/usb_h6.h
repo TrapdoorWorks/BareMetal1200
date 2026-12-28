@@ -16,6 +16,11 @@
  */
 int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size);
 
+/* another pair of sockets, each with an EHCI controller of its own; after usb_h6_init(), registers mapped */
+void usb_h6_ehci(uintptr_t regs);
+/* on the H6 only, before usb_h6_ehci() */
+void usb_h6_power_on_ehci(void);
+
 /* the stick's size in 512-byte sectors, 0 without one */
 uint32_t usb_h6_disk_sectors(void);
 

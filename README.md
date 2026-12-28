@@ -21,6 +21,7 @@ the same kind of processor cores (Cortex-A53).
 | Sound over HDMI | works on the machine (`h6/audio_h6.c`): Paula at 48 kHz, two short notes at the start |
 | Mouse and keyboard | our own USB driver (`h6/usb_h6.c`, tested in QEMU by `usbtest/run.sh`); mouse and keyboard work on a machine, 2026-12-24 |
 | USB sticks | one stick, for the boot files and the hard drive |
+| The other two USB sockets | the leftmost and the internal one by the floppy drive (`h6/ehci_h6.c`): drives, network and Wi-Fi adapters, not a mouse or keyboard plugged straight in. on a machine, 2026-12-27: a wired adapter is as fast in the internal one as in the others, a Wi-Fi adapter works there but slowly, and the leftmost dropped it once after start |
 | Hard drive | a Gayle IDE drive, from an image file (below) |
 | Gamepads and joysticks | USB HID and XInput pads as joysticks or CD32 pads, in the ports a configuration names; tested on a PC (`padtest/run.sh`), not yet on a machine |
 | AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; floppy drives DF0 and DF1 that read disk images; a USB mouse and keyboard |
@@ -121,6 +122,7 @@ try on a machine (2026-12-23). The register sequences and PHY tables come from L
 | Side button | part of the keyboard: USB HID usage `0x4A` (Home) |
 | Keyboard | USB, on the on-board hub of the xHCI controller |
 | Internal USB socket (floppy) | EHCI3, always powered |
+| Leftmost USB socket | EHCI0, shared with the OTG controller that FEL uses |
 | Serial port | three pads on the board; TX PH0, RX PH1, 115200 8N1, 3.3 V |
 | Recovery | FEL mode, with a button inside the case |
 

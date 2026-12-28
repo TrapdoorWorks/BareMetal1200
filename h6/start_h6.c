@@ -320,6 +320,14 @@ static void usb_start_h6(void)
     map_registers(0x05200000, 0x10000);         /* the controller */
     usb_h6_power_on();
     usb_h6_init(0x05200000, usb_memory(), 0x100000);
+
+    /* the leftmost socket (EHCI0) and the floppy drive's (EHCI3) */
+    map_device(0x05100000);                     /* PHY 0 */
+    map_device(0x05101000);                     /* EHCI0 and its PHY's other registers */
+    map_device(0x05311000);                     /* EHCI3, likewise */
+    usb_h6_power_on_ehci();
+    usb_h6_ehci(0x05101000);
+    usb_h6_ehci(0x05311000);
 }
 
 /* QEMU's virt machine, started with highmem=off and an xHCI controller on its PCI bus */

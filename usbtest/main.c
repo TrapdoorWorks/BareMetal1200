@@ -48,19 +48,71 @@ void usb_h6_mouse(int buttons, int dx, int dy) { kprintf("mouse %d %d %d\n", but
 void usb_h6_pad(int pad, uint16_t state) { kprintf("pad %d %x\n", pad, state); }
 void usb_h6_keyboard(const uint8_t r[8]) { kprintf("key %x %x %x\n", r[0], r[2], r[3]); }
 
-void main(void)
+/* the BAR of the first PCI device of this class, put at this address; 0 without one */
+static uintptr_t pci(uint32_t class, uintptr_t bar)
 {
     for (int dev = 0; dev < 32; dev++) {
         uintptr_t c = ECAM + (dev << 15);
-        if ((rd32le(c + 8) >> 8) != 0x0c0330)
+        if ((rd32le(c + 8) >> 8) != class)
             continue;
-        wr32le(c + 0x10, BAR);
+        wr32le(c + 0x10, bar);
         wr32le(c + 0x14, 0);
         wr32le(c + 4, rd32le(c + 4) | 6);
-        kprintf("found %d\n", usb_h6_init(BAR, 0x44000000, 0x100000));
-        for (;;)
-            usb_h6_poll();
+        return bar;
     }
-    kprintf("no xHCI\n");
-    for (;;) ;
+    return 0;
+}
+
+/* 100 reads and writes of up to 300 sectors, checked */
+static void stick_test(void)
+{
+    static uint8_t out[300 * 512], in[300 * 512];
+    uint32_t sectors = usb_h6_disk_sectors(), bad = 0;
+
+    for (uint32_t k = 0; k < 100 && sectors > 1000; k++) {
+        uint32_t n = 1 + (k * 37) % 300, at = (k * 911) % (sectors - 300);
+
+        for (uint32_t i = 0; i < n * 512; i++)
+            out[i] = (uint8_t)(i * 7 + k + (i >> 9));
+        if (usb_h6_disk(at, n, out, 1) || usb_h6_disk_flush() || usb_h6_disk(at, n, in, 0))
+            bad++;
+        else
+            for (uint32_t i = 0; i < n * 512; i++)
+                if (in[i] != out[i]) {
+                    bad++;
+                    break;
+                }
+    }
+    kprintf("stick test: %d sectors, %d bad\n", (int)sectors, (int)bad);
+}
+
+void main(void)
+{
+    uintptr_t xhci = pci(0x0c0330, BAR), ehci = pci(0x0c0320, BAR + 0x10000);
+    uint32_t sectors = 0;
+
+    if (!xhci) {
+        kprintf("no xHCI\n");
+        for (;;) ;
+    }
+    kprintf("found %d\n", usb_h6_init(xhci, 0x44000000, 0x100000));
+    if (ehci) {
+        usb_h6_ehci(ehci);
+        kprintf("EHCI started\n");
+    }
+    for (;;) {
+        /* QEMU adds a device only when the processor lets go now and then (with tcg,thread=single) */
+        __asm__ volatile("yield");
+        usb_h6_poll();
+        usb_h6_service_ports();
+        usb_h6_service_hubs();
+        usb_h6_queue_idle();
+        if (usb_h6_disk_sectors() != sectors) {
+            sectors = usb_h6_disk_sectors();
+            if (sectors)
+                stick_test();
+            else
+                kprintf("stick gone\n");
+        }
+    }
 }

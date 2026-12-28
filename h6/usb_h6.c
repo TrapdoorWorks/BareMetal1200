@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * A small USB host driver for THE A1200: the H6's xHCI controller (in a DesignWare USB3 block), the hub behind it,
+ * two EHCI controllers for the other sockets (their transfers are in ehci_h6.c),
  * the boot protocol of a keyboard and a mouse, HID gamepads and joysticks and XInput ones (decoded by pad_h6.c), one
  * USB stick (bulk-only mass storage) and one Ethernet adapter (the transport for ecm_h6.c). No interrupts:
  * usb_h6_poll() looks for what has arrived. Each input device always has one request waiting, which the device answers
@@ -10,7 +11,7 @@
  * Everything the controller reads or writes is little-endian, so all of it goes through rd32le()/wr32le(); the CPU
  * may be either way round (Emu68 is big-endian). The H6 parts follow U-Boot's phy-sun50i-usb3.c and xhci-dwc3.c.
  *
- * Not handled: plugging in or out after the start, more than one controller or stick, isochronous transfers.
+ * Not handled: plugging in or out after the start, more than one stick, isochronous transfers.
  */
 
 #include <stddef.h>
@@ -23,6 +24,7 @@
 #include "usb_h6.h"
 #include "ecm_h6.h"
 #include "pad_h6.h"
+#include "ehci_h6.h"
 
 /* operational registers */
 #define USBCMD          0x00
@@ -66,7 +68,11 @@
 #define SPEED_SUPER     4
 
 #define RING_TRBS       256
-#define MAX_SLOTS       16
+#define MAX_SLOTS       16          /* the xHCI controller's; an EHCI device gets a number above these */
+#define SLOTS           (MAX_SLOTS + EHCI_DEVICES)
+#define EHCI_ROOT       200         /* root_port of a device on an EHCI socket: this, plus 16 per bus, plus the port */
+#define ON_EHCI(slot)   ((slot) > MAX_SLOTS)
+#define EHCI_DEV(slot)  ((slot) - MAX_SLOTS - 1)
 #define MAX_HID         8
 #define PADS_MOST       4           /* gamepads and joysticks */
 #define REPORT_MOST     128         /* bytes of an input report we take */
@@ -110,7 +116,7 @@ static struct ring cmd, events;
 static int context_size;
 static int max_ports;
 
-static struct device devices[MAX_SLOTS + 1];
+static struct device devices[SLOTS + 1];
 static struct hid hids[MAX_HID];
 static int hid_count;
 
@@ -180,6 +186,9 @@ static int wait_code;
 static int wait_slot;
 static uint32_t wait_left;
 
+static uint32_t ehci_asked;          /* of the EHCI transfer being reported */
+static int ehci_pending[EHCI_BUSES]; /* ports to look at, a bit each */
+
 static uint64_t now_us(void)
 {
     uint64_t t, f;
@@ -217,6 +226,11 @@ static uintptr_t alloc(uint32_t size, uint32_t align)
     return p;
 }
 
+uintptr_t usb_h6_dma(uint32_t size, uint32_t align)
+{
+    return alloc(size, align);
+}
+
 static int ring_new(struct ring *r)
 {
     r->base = alloc(RING_TRBS * 16, 4096);
@@ -249,13 +263,24 @@ static uintptr_t push(struct ring *r, uint64_t param, uint32_t status, uint32_t 
 
 static void doorbell(int slot, int target)
 {
+    if (ON_EHCI(slot))
+        return;                             /* queueing was starting */
     barrier();
     wr32le(db + 4 * slot, target);
 }
 
+/* queue a transfer on an endpoint of either kind of controller; flags: the xHCI's */
+static void give(int slot, int dci, struct ring *r, uintptr_t buffer, uint32_t length, uint32_t flags)
+{
+    if (ON_EHCI(slot))
+        ehci_h6_submit(EHCI_DEV(slot), dci, buffer, length);
+    else
+        push(r, buffer, length, flags);
+}
+
 static void hid_queue(struct hid *h)
 {
-    push(&h->ring, h->buffer, h->length, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+    give(h->slot, h->dci, &h->ring, h->buffer, h->length, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
     doorbell(h->slot, h->dci);
 }
 
@@ -290,6 +315,8 @@ static const char *hid_name(int kind)
  * runs inside usb_h6_poll(). The steps: 1 reset the endpoint, 2 a new dequeue pointer, 3 CLEAR_FEATURE(ENDPOINT_HALT);
  * when the adapter refuses that, endpoint 0 is halted too: 4 and 5 do the first two for it.
  */
+static void net_recover_end(int ok);
+
 static void net_recover_next(void)
 {
     struct device *d = &devices[net.slot];
@@ -297,6 +324,18 @@ static void net_recover_next(void)
     struct ring *r = net.step < 3 ? &net.ring[net.pipe] : &d->ep0;
     uint32_t ep = ((uint32_t)net.slot << 24) | ((uint32_t)dci << 16);
 
+    if (ON_EHCI(net.slot)) {
+        /* no commands to wait for: what steps 1 and 2 (and 4 and 5) do is done at once */
+        if (net.step == 0) {
+            ehci_h6_reset_pipe(EHCI_DEV(net.slot), dci);
+            net.step = 3;
+            net.step_trb = ehci_h6_control(EHCI_DEV(net.slot), 0x02 | (1 << 8) | ((uint64_t)net.address[net.pipe] << 32), 0, 0);
+        } else {
+            ehci_h6_reset_pipe(EHCI_DEV(net.slot), 1);
+            net_recover_end(1);
+        }
+        return;
+    }
     switch (++net.step) {
     case 1:
     case 4:
@@ -368,6 +407,8 @@ static int net_event(int type, int code, int slot, int dci, uint64_t param, uint
             uintptr_t trb = (uintptr_t)param, ring = net.ring[p].base;
             uint32_t asked = trb >= ring && trb < ring + RING_TRBS * 16 ? rd32le(trb + 8) & 0x1ffff : 0;
             uint32_t left = status & 0xffffff;
+            if (ON_EHCI(slot))
+                asked = ehci_asked;
             int ok = code == CC_SUCCESS || code == CC_SHORT;
 
             if (!ok)
@@ -380,6 +421,73 @@ static int net_event(int type, int code, int slot, int dci, uint64_t param, uint
 
 static void port_changed(int p);
 static volatile uint32_t port_pending;          /* one bit per root port: noticed by usb_h6_poll(), not yet serviced */
+
+/* something a controller says has happened, in the xHCI's terms */
+static void event(int type, int code, int slot, int dci, uint64_t param, uint32_t status)
+{
+    if (net.slot && net_event(type, code, slot, dci, param, status))
+        return;
+
+    if (type == EV_TRANSFER) {
+        struct hid *h = NULL;
+        for (int i = 0; i < hid_count; i++)
+            if (hids[i].slot == slot && hids[i].dci == dci)
+                h = &hids[i];
+        if (h) {
+            /* after an error the endpoint stays halted: leave that device alone */
+            if (code == CC_SUCCESS || code == CC_SHORT) {
+                hid_report(h, h->length - (status & 0xffffff));
+                hid_queue(h);
+            } else {
+                kprintf("[USB] %s stopped, code %d\n", hid_name(h->kind), code);
+                /* nothing it held stays held */
+                for (int i = h->first_pad; i < h->first_pad + h->pads; i++)
+                    usb_h6_pad(i, 0);
+            }
+            return;
+        }
+    }
+
+    if (type == EV_TRANSFER && wifi && slot == wifi->slot && dci == air.dci) {
+        air.left[air.done % WIFI_RECEIVES] = status & 0xffffff;
+        air.code[air.done % WIFI_RECEIVES] = code;
+        air.done++;
+        return;
+    }
+
+    if (type == EV_TRANSFER && wifi && slot == wifi->slot && (dci == air_out[0].dci || dci == air_out[1].dci)) {
+        struct wifi_out *o = &air_out[dci == air_out[0].dci ? 0 : 1];
+        if (code != CC_SUCCESS) {
+            o->failed++;
+            o->code = code;
+        }
+        o->done++;
+        return;
+    }
+
+    if (type == EV_TRANSFER && stick.slot && slot == stick.slot && (dci == stick.in || dci == stick.out)) {
+        stick.left = status & 0xffffff;
+        stick.code = code;
+        return;
+    }
+
+    if (type == EV_TRANSFER && slot == wait_slot && dci == 1) {
+        /* a short data stage reports first; the transfer ends with the status stage */
+        if (param == wait_trb || (code != CC_SUCCESS && code != CC_SHORT))
+            wait_code = code;
+        else
+            wait_left = status & 0xffffff;
+    } else if (type == EV_COMMAND && param == wait_trb) {
+        wait_code = code;
+        wait_slot = slot;
+    }
+}
+
+static void ehci_done(int dev, int dci, int code, uintptr_t id, uint32_t asked, uint32_t left)
+{
+    ehci_asked = asked;
+    event(EV_TRANSFER, code, MAX_SLOTS + 1 + dev, dci, id, left);
+}
 
 void usb_h6_poll(void)
 {
@@ -431,68 +539,24 @@ void usb_h6_poll(void)
             continue;
         }
 
-        if (net.slot && net_event(type, code, slot, dci, param, status))
-            continue;
-
-        if (type == EV_TRANSFER) {
-            struct hid *h = NULL;
-            for (int i = 0; i < hid_count; i++)
-                if (hids[i].slot == slot && hids[i].dci == dci)
-                    h = &hids[i];
-            if (h) {
-                /* after an error the endpoint stays halted: leave that device alone */
-                if (code == CC_SUCCESS || code == CC_SHORT) {
-                    hid_report(h, h->length - (status & 0xffffff));
-                    hid_queue(h);
-                } else {
-                    kprintf("[USB] %s stopped, code %d\n", hid_name(h->kind), code);
-                    /* nothing it held stays held */
-                    for (int i = h->first_pad; i < h->first_pad + h->pads; i++)
-                        usb_h6_pad(i, 0);
+        event(type, code, slot, dci, param, status);
+    }
+    if (ehci_h6_ports(0)) {
+        ehci_h6_poll(ehci_done);
+        for (int b = 0; b < EHCI_BUSES; b++)
+            for (int p = 1; p <= ehci_h6_ports(b); p++)
+                if (ehci_h6_port_changed(b, p)) {
+                    kprintf("[USB] EHCI socket %d changed, port %08x\n", b + 1, ehci_h6_port_status(b, p));
+                    ehci_pending[b] |= 1 << (p - 1);
                 }
-                continue;
-            }
-        }
-
-        if (type == EV_TRANSFER && wifi && slot == wifi->slot && dci == air.dci) {
-            air.left[air.done % WIFI_RECEIVES] = status & 0xffffff;
-            air.code[air.done % WIFI_RECEIVES] = code;
-            air.done++;
-            continue;
-        }
-
-        if (type == EV_TRANSFER && wifi && slot == wifi->slot && (dci == air_out[0].dci || dci == air_out[1].dci)) {
-            struct wifi_out *o = &air_out[dci == air_out[0].dci ? 0 : 1];
-            if (code != CC_SUCCESS) {
-                o->failed++;
-                o->code = code;
-            }
-            o->done++;
-            continue;
-        }
-
-        if (type == EV_TRANSFER && stick.slot && slot == stick.slot && (dci == stick.in || dci == stick.out)) {
-            stick.left = status & 0xffffff;
-            stick.code = code;
-            continue;
-        }
-
-        if (type == EV_TRANSFER && slot == wait_slot && dci == 1) {
-            /* a short data stage reports first; the transfer ends with the status stage */
-            if (param == wait_trb || (code != CC_SUCCESS && code != CC_SHORT))
-                wait_code = code;
-            else
-                wait_left = status & 0xffffff;
-        } else if (type == EV_COMMAND && param == wait_trb) {
-            wait_code = code;
-            wait_slot = slot;
-        }
     }
     ecm_h6_service();
     wr32le(rt + 0x20, 2 | 1);                       /* IE stays on; IP (write-1-to-clear) so the interrupter does
                                                         not think one is still waiting to be answered */
     busy = 0;
 }
+
+static void ehci_changed(int bus, int p);
 
 void usb_h6_service_ports(void)
 {
@@ -502,6 +566,14 @@ void usb_h6_service_ports(void)
     for (int p = 1; pending; p++, pending >>= 1)
         if (pending & 1)
             port_changed(p);
+    for (int b = 0; b < EHCI_BUSES; b++) {
+        int ports = ehci_pending[b];
+
+        ehci_pending[b] = 0;
+        for (int p = 1; ports; p++, ports >>= 1)
+            if (ports & 1)
+                ehci_changed(b, p);
+    }
 }
 
 static int wait_done(uint32_t ms)
@@ -513,9 +585,14 @@ static int wait_done(uint32_t ms)
     return wait_code;
 }
 
+static int ehci_command(int type, int slot, int dci);
+
 /* returns the completion code, 0 for none; *slot gets the slot of an Enable Slot */
 static int command(uint64_t param, uint32_t control, int *slot)
 {
+    if (ON_EHCI((int)(control >> 24)))
+        return ehci_command((control >> 10) & 0x3f, control >> 24, (control >> 16) & 0x1f);
+
     wait_code = 0;
     wait_trb = push(&cmd, param, 0, control);
     doorbell(0, 0);
@@ -535,12 +612,19 @@ static int control(struct device *d, int reqtype, int request, int value, int in
     wait_code = 0;
     wait_left = 0;
     wait_slot = d->slot;
+    if (ON_EHCI(d->slot)) {
+        wait_trb = ehci_h6_control(EHCI_DEV(d->slot), setup, data, length);
+        if (!wait_trb)
+            return -1;
+        goto wait;
+    }
     push(&d->ep0, setup, 8, (TRB_SETUP << 10) | (1 << 6) | ((length ? (in ? 3 : 2) : 0) << 16));
     if (length)
         push(&d->ep0, data, length, (TRB_DATA << 10) | (1 << 2) | ((in ? 1 : 0) << 16));
     wait_trb = push(&d->ep0, 0, 0, (TRB_STATUS << 10) | (1 << 5) | ((length && in ? 0 : 1) << 16));
     doorbell(d->slot, 1);
 
+wait:;
     int code = wait_done(1000);
     if (code == CC_SUCCESS || code == CC_SHORT)
         return length - wait_left;
@@ -589,6 +673,24 @@ static void endpoint_context(int dci, int type, int max_packet, int interval, co
     wr32le(e + 4, (3 << 1) | (type << 3) | ((uint32_t)max_packet << 16));
     wr64(e + 8, (r->base + r->next * 16) | r->cycle);
     wr32le(e + 16, average | (type == 7 ? (uint32_t)max_packet << 16 : 0));
+}
+
+/* what an xHCI command would do, for a device on an EHCI socket: the input context says which endpoints */
+static int ehci_command(int type, int slot, int dci)
+{
+    if (type == TRB_RESET_EP)
+        ehci_h6_reset_pipe(EHCI_DEV(slot), dci);
+    if (type != TRB_CONFIGURE)
+        return CC_SUCCESS;
+
+    uint32_t add = rd32le(input_context(0) + 4);
+    for (int i = 2; i < 32; i++)
+        if (add & (1u << i)) {
+            uint32_t v = rd32le(input_context(1 + i) + 4);
+            if (!ehci_h6_open(EHCI_DEV(slot), i, v >> 16, ((v >> 3) & 7) == 7))
+                return 0;
+        }
+    return CC_SUCCESS;
 }
 
 static int interval_of(int speed, int interval)
@@ -643,7 +745,7 @@ static void hub_port_gone(struct device *hubdev, int p)
     uint32_t prefix = hubdev->route | ((uint32_t)p << (4 * hubdev->depth));
     uint32_t mask = (1u << (4 * (hubdev->depth + 1))) - 1;
 
-    for (int slot = 1; slot <= MAX_SLOTS; slot++)
+    for (int slot = 1; slot <= SLOTS; slot++)
         if (devices[slot].slot && devices[slot].root_port == hubdev->root_port &&
             devices[slot].depth > hubdev->depth && (devices[slot].route & mask) == prefix) {
             if (wifi && wifi->slot == slot)
@@ -655,9 +757,13 @@ static void hub_port_gone(struct device *hubdev, int p)
                 ecm_h6_reset();          /* its own "present" flag must clear too, or a new one is refused */
             }
             for (int i = 0; i < hid_count; i++)
-                if (hids[i].slot == slot)
+                if (hids[i].slot == slot) {
                     for (int k = hids[i].first_pad; k < hids[i].first_pad + hids[i].pads; k++)
                         usb_h6_pad(k, 0);
+                    hids[i].slot = 0;          /* or the next device given this number is taken for it */
+                }
+            if (ON_EHCI(slot))
+                ehci_h6_close(EHCI_DEV(slot));
             devices[slot].slot = 0;
         }
 }
@@ -714,7 +820,7 @@ void usb_h6_service_hubs(void)
         return;
     last = now;
 
-    for (int s = 1; s <= MAX_SLOTS; s++) {
+    for (int s = 1; s <= SLOTS; s++) {
         struct device *d = &devices[s];
 
         if (!d->slot || !d->is_hub)
@@ -848,7 +954,7 @@ static int bulk(int dci, struct ring *r, uintptr_t buffer, uint32_t length)
 {
     stick.code = 0;
     stick.left = 0;
-    push(r, buffer, length, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+    give(stick.slot, dci, r, buffer, length, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
     doorbell(stick.slot, dci);
 
     uint64_t end = now_us() + 30000000;     /* a stick may sit on a write for many seconds */
@@ -1177,7 +1283,7 @@ static void *net_alloc(void *device, uint32_t size, uint32_t align)
 static void net_submit(void *device, int pipe, void *buffer, uint32_t length)
 {
     (void)device;
-    push(&net.ring[pipe], (uintptr_t)buffer, length, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+    give(net.slot, net.dci[pipe], &net.ring[pipe], (uintptr_t)buffer, length, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
     doorbell(net.slot, net.dci[pipe]);
 }
 
@@ -1297,41 +1403,77 @@ static void wifi_start(struct device *d, int total)
 
 static void enumerate(int root_port, int speed, uint32_t route, int depth, int tt_slot, int tt_port)
 {
-    int slot = 0;
-
-    if (command(0, TRB_ENABLE_SLOT << 10, &slot) != CC_SUCCESS || slot < 1 || slot > MAX_SLOTS) {
-        kprintf("[USB] no slot for a new device\n");
-        return;
-    }
-
-    struct device *d = &devices[slot];
-    d->slot = slot;
-    d->speed = speed;
-    d->root_port = root_port;
-    d->route = route;
-    d->depth = depth;
-    d->tt_slot = tt_slot;
-    d->tt_port = tt_port;
-    d->entries = 1;
-    d->context = alloc(32 * context_size, 4096);
-    if (!d->context || !ring_new(&d->ep0))
-        return;
-    wr64(dcbaa + 8 * slot, d->context);
-
     int max0 = speed == SPEED_SUPER ? 512 : speed == SPEED_HIGH ? 64 : 8;
+    int slot = 0;
+    struct device *d;
 
-    input_clear(3);
-    slot_context(d, 0, 0);
-    endpoint_context(1, 4, max0, 0, &d->ep0, 8);
-    if (command(input, (TRB_ADDRESS << 10) | ((uint32_t)slot << 24), NULL) != CC_SUCCESS) {
-        kprintf("[USB] a device did not take an address\n");
-        return;
+    if (root_port >= EHCI_ROOT) {
+        for (slot = MAX_SLOTS + 1; slot <= SLOTS && devices[slot].slot; slot++)
+            ;
+        if (slot > SLOTS) {
+            kprintf("[USB] no slot for a new device\n");
+            return;
+        }
+        d = &devices[slot];
+        d->slot = slot;
+        d->speed = speed;
+        d->root_port = root_port;
+        d->route = route;
+        d->depth = depth;
+        d->tt_slot = tt_slot;
+        d->tt_port = tt_port;
+        d->entries = 1;
+        d->is_hub = 0;
+
+        int bus = (root_port - EHCI_ROOT) / 16;
+        int tt = ON_EHCI(tt_slot) ? EHCI_DEV(tt_slot) + 1 : 0;
+
+        if (!ehci_h6_device(EHCI_DEV(slot), bus, 0, speed, max0, tt, tt_port) ||
+            control(d, 0x00, 5, EHCI_DEV(slot) + 1, 0, 0) < 0) {
+            kprintf("[USB] a device did not take an address\n");
+            ehci_h6_close(EHCI_DEV(slot));
+            d->slot = 0;
+            return;
+        }
+        delay_ms(10);
+        ehci_h6_device(EHCI_DEV(slot), bus, EHCI_DEV(slot) + 1, speed, max0, tt, tt_port);
+    } else {
+        if (command(0, TRB_ENABLE_SLOT << 10, &slot) != CC_SUCCESS || slot < 1 || slot > MAX_SLOTS) {
+            kprintf("[USB] no slot for a new device\n");
+            return;
+        }
+
+        d = &devices[slot];
+        d->slot = slot;
+        d->speed = speed;
+        d->root_port = root_port;
+        d->route = route;
+        d->depth = depth;
+        d->tt_slot = tt_slot;
+        d->tt_port = tt_port;
+        d->entries = 1;
+        d->is_hub = 0;
+        d->context = alloc(32 * context_size, 4096);
+        if (!d->context || !ring_new(&d->ep0))
+            return;
+        wr64(dcbaa + 8 * slot, d->context);
+
+        input_clear(3);
+        slot_context(d, 0, 0);
+        endpoint_context(1, 4, max0, 0, &d->ep0, 8);
+        if (command(input, (TRB_ADDRESS << 10) | ((uint32_t)slot << 24), NULL) != CC_SUCCESS) {
+            kprintf("[USB] a device did not take an address\n");
+            return;
+        }
+        delay_ms(10);
     }
-    delay_ms(10);
 
     if (control(d, 0x80, 6, 0x100, 0, 8) != 8)
         return;
-    if (speed == SPEED_FULL && data8(7) != max0) {
+    if (speed == SPEED_FULL && data8(7) != max0 && ON_EHCI(slot)) {
+        int tt = ON_EHCI(tt_slot) ? EHCI_DEV(tt_slot) + 1 : 0;
+        ehci_h6_device(EHCI_DEV(slot), (root_port - EHCI_ROOT) / 16, EHCI_DEV(slot) + 1, speed, data8(7), tt, tt_port);
+    } else if (speed == SPEED_FULL && data8(7) != max0) {
         input_clear(2);
         endpoint_context(1, 4, data8(7), 0, &d->ep0, 8);
         command(input, (TRB_EVALUATE << 10) | ((uint32_t)slot << 24), NULL);
@@ -1472,23 +1614,13 @@ static void port_connected(int p)
 }
 
 /* a root port's connect status changed, while running: bring a new device up, or notice one that left */
-static void port_changed(int p)
+/* whatever was on this root port, however deep its own hub tree went, is gone */
+static void root_gone(int p)
 {
-    uint32_t sc = rd32le(op + PORTSC(p));
-
-    wr32le(op + PORTSC(p), PORT_PP | (sc & PORT_CHANGES));
-    if (sc & PORT_CCS) {
-        /* a change notice for a port the static boot scan (or an earlier notice) already brought up: nothing new */
-        for (int slot = 1; slot <= MAX_SLOTS; slot++)
-            if (devices[slot].slot && devices[slot].root_port == p && devices[slot].depth == 0)
-                return;
-        kprintf("[USB] root port %d, something plugged in\n", p);
-        port_connected(p);
-        return;
-    }
-    /* left: a device straight off this port, however deep its own hub tree went, is gone with it */
-    for (int slot = 1; slot <= MAX_SLOTS; slot++)
-        if (devices[slot].slot && devices[slot].root_port == p && devices[slot].depth == 0) {
+    for (int slot = 1; slot <= SLOTS; slot++)
+        if (devices[slot].slot && devices[slot].root_port == p) {
+            if (ON_EHCI(slot))
+                ehci_h6_close(EHCI_DEV(slot));
             if (wifi && wifi->slot == slot)
                 wifi = 0;
             if (stick.slot == slot)
@@ -1498,11 +1630,68 @@ static void port_changed(int p)
                 ecm_h6_reset();          /* its own "present" flag must clear too, or a new one is refused */
             }
             for (int i = 0; i < hid_count; i++)
-                if (hids[i].slot == slot)
+                if (hids[i].slot == slot) {
                     for (int k = hids[i].first_pad; k < hids[i].first_pad + hids[i].pads; k++)
                         usb_h6_pad(k, 0);
+                    hids[i].slot = 0;          /* or the next device given this number is taken for it */
+                }
             devices[slot].slot = 0;
         }
+}
+
+static void port_changed(int p)
+{
+    uint32_t sc = rd32le(op + PORTSC(p));
+
+    wr32le(op + PORTSC(p), PORT_PP | (sc & PORT_CHANGES));
+    if (sc & PORT_CCS) {
+        /* a change notice for a port the static boot scan (or an earlier notice) already brought up: nothing new */
+        for (int slot = 1; slot <= SLOTS; slot++)
+            if (devices[slot].slot && devices[slot].root_port == p && devices[slot].depth == 0)
+                return;
+        kprintf("[USB] root port %d, something plugged in\n", p);
+        port_connected(p);
+        return;
+    }
+    root_gone(p);
+}
+
+static void ehci_changed(int bus, int p)
+{
+    int root = EHCI_ROOT + 16 * bus + p;
+
+    if (!ehci_h6_port_connected(bus, p)) {
+        root_gone(root);
+        return;
+    }
+    for (int slot = 1; slot <= SLOTS; slot++)
+        if (devices[slot].slot && devices[slot].root_port == root && devices[slot].depth == 0) {
+            /* a late notice for what is set up already (seen on the A1200): the port would be off had it left */
+            if (ehci_h6_port_enabled(bus, p))
+                return;
+            root_gone(root);                /* it came out and went back in */
+        }
+    delay_ms(100);
+    if (ehci_h6_port_reset(bus, p))
+        enumerate(root, SPEED_HIGH, 0, 0, 0, 0);
+}
+
+/* start an EHCI controller and what is plugged into it; after usb_h6_init() */
+void usb_h6_ehci(uintptr_t regs)
+{
+    int bus = ehci_h6_add(regs);
+
+    if (bus < 0)
+        return;
+    delay_ms(500);
+    for (int p = 1; p <= ehci_h6_ports(bus); p++) {
+        ehci_h6_port_changed(bus, p);       /* what is there now is not news */
+        ehci_pending[bus] &= ~(1 << (p - 1));
+        if (ehci_h6_port_connected(bus, p)) {
+            kprintf("[USB] EHCI socket %d, something in it\n", bus + 1);
+            ehci_changed(bus, p);
+        }
+    }
 }
 
 int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
@@ -1525,6 +1714,10 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
     net.slot = 0;
     wifi = 0;
     ecm_h6_reset();
+    ehci_h6_forget_all();
+    ehci_pending[0] = ehci_pending[1] = 0;
+    for (int i = 0; i <= SLOTS; i++)
+        devices[i].slot = 0;
 
     wr32le(op + USBCMD, rd32le(op + USBCMD) & ~1u);
     wait_bit(op + USBSTS, 1, 1, 100);
@@ -1590,6 +1783,9 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
 #define H6_R_PIO        0x07022000UL
 #define H6_DWC3         0x05200000UL
 #define H6_USB3_PHY     0x05210000UL
+#define H6_PHY0         0x05100400UL    /* the leftmost socket's PHY: ISCR, +0x10 PHYCTL, +0x20 OTGCTL */
+#define H6_PMU0         0x05101800UL
+#define H6_PMU3         0x05311800UL
 
 static void set_bits(uintptr_t reg, uint32_t clear, uint32_t set)
 {
@@ -1623,6 +1819,29 @@ void usb_h6_power_on(void)
     delay_ms(100);
     set_bits(H6_DWC3 + 0xc110, 1u << 11, 0);
     set_bits(H6_DWC3 + 0xc110, 3u << 12, 1u << 12);
+    delay_ms(100);
+}
+
+/*
+ * The other two sockets: the leftmost (PHY 0, shared with the OTG controller that FEL uses) and the one inside by the
+ * floppy drive (PHY 3). As Linux's phy-sun4i-usb.c and ccu-sun50i-h6.c have them.
+ */
+void usb_h6_power_on_ehci(void)
+{
+    set_bits(H6_CCU + 0xa70, 3u << 24, (1u << 29) | (1u << 31));   /* PHY clock, OHCI clock */
+    set_bits(H6_CCU + 0xa7c, 3u << 24, (1u << 29) | (1u << 31));
+    set_bits(H6_CCU + 0xa8c, 0, (1u << 0) | (1u << 4) | (1u << 3) | (1u << 7));
+    set_bits(H6_CCU + 0xa70, 0, 1u << 30);                          /* the PHYs out of reset */
+    set_bits(H6_CCU + 0xa7c, 0, 1u << 30);
+    set_bits(H6_CCU + 0xa8c, 0, (1u << 16) | (1u << 20) | (1u << 19) | (1u << 23));
+    delay_ms(10);
+
+    set_bits(H6_PHY0 + 0x10, 1u << 3, 1u << 5);                     /* not powered down; VBUS taken as good */
+    set_bits(H6_PMU0, 0, 0x701);
+    /* a socket, not a device: pull-ups on, ID low, VBUS high, and PHY 0 to the EHCI rather than the OTG controller */
+    set_bits(H6_PHY0, 0xf000, (1u << 16) | (1u << 17) | (2u << 14) | (3u << 12));
+    set_bits(H6_PHY0 + 0x20, 1, 0);
+    set_bits(H6_PMU3, 0, 0x701);
     delay_ms(100);
 }
 
@@ -1662,7 +1881,7 @@ int usb_h6_wifi_send(void *ctx, int pipe, const uint8_t *bytes, int length)
     for (int i = 0; i < length; i++)
         to[i] = bytes[i];
     barrier();
-    push(&o->ring, (uintptr_t)to, (uint32_t)length, (TRB_NORMAL << 10) | (1 << 5));
+    give(wifi->slot, o->dci, &o->ring, (uintptr_t)to, (uint32_t)length, (TRB_NORMAL << 10) | (1 << 5));
     o->put++;
     doorbell(wifi->slot, o->dci);
     return 0;
@@ -1676,7 +1895,7 @@ int usb_h6_wifi_receive(void *ctx, const uint8_t **data_out, uint32_t timeout_us
     /* ask again for what was handed out before this call: the driver is through with it */
     if (air.asked - air.taken < WIFI_RECEIVES) {
         while (air.asked - air.taken < WIFI_RECEIVES) {
-            push(&air.ring, air.buffer[air.asked % WIFI_RECEIVES], WIFI_RECEIVE,
+            give(wifi->slot, air.dci, &air.ring, air.buffer[air.asked % WIFI_RECEIVES], WIFI_RECEIVE,
                  (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
             air.asked++;
         }

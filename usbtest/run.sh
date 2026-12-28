@@ -8,7 +8,7 @@ out=${1:-/tmp/usbtest}
 mkdir -p "$out"
 aarch64-linux-gnu-gcc -mbig-endian -mgeneral-regs-only -mstrict-align -ffreestanding -nostdlib -static -O2 -Wall -Wextra \
     -I"$here" -I"$here/../h6" -Wl,-Ttext=0x40080000 -Wl,--build-id=none \
-    "$here/start.S" "$here/main.c" "$here/../h6/usb_h6.c" "$here/../h6/ecm_h6.c" "$here/../h6/pad_h6.c" -o "$out/usbtest.elf"
+    "$here/start.S" "$here/main.c" "$here/../h6/usb_h6.c" "$here/../h6/ehci_h6.c" "$here/../h6/queue_h6.c" "$here/../h6/kept_h6.c" "$here/../h6/perf_h6.c" "$here/../h6/ecm_h6.c" "$here/../h6/pad_h6.c" -o "$out/usbtest.elf"
 rm -f "$out/serial.txt"
 {
     sleep 6
@@ -22,3 +22,23 @@ rm -f "$out/serial.txt"
     -device qemu-xhci,id=x -device usb-hub,bus=x.0,port=1 \
     -device usb-kbd,bus=x.0,port=1.2 -device usb-mouse,bus=x.0,port=1.3 > "$out/monitor.txt" 2>&1 || true
 cat "$out/serial.txt"
+
+# the EHCI sockets: a stick and a mouse on QEMU's usb-ehci, then both pulled out and put back
+truncate -s 64M "$out/stick.img"
+rm -f "$out/ehci.txt"
+{
+    sleep 8
+    echo "mouse_move 7 2"; sleep 1
+    echo "device_del m"; sleep 1
+    echo "device_del s"; sleep 2
+    echo "device_add usb-mouse,bus=e.0,port=2,id=m"; sleep 3
+    echo "mouse_move -4 4"; sleep 1
+    echo "device_add usb-storage,bus=e.0,port=1,drive=d,id=s"; sleep 8
+    echo quit
+} | timeout -s KILL 60 qemu-system-aarch64 -machine virt,highmem=off -cpu cortex-a53 -m 256 -display none \
+    -kernel "$out/usbtest.elf" -serial "file:$out/ehci.txt" -monitor stdio \
+    -blockdev "driver=file,node-name=d,filename=$out/stick.img" \
+    -accel tcg,thread=single -device qemu-xhci,id=x -device usb-ehci,id=e \
+    -device usb-storage,bus=e.0,port=1,drive=d,id=s -device usb-mouse,bus=e.0,port=2,id=m > "$out/monitor2.txt" 2>&1 || true
+echo "--- EHCI"
+cat "$out/ehci.txt"
