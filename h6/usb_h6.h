@@ -28,6 +28,8 @@ uint32_t usb_h6_disk_sectors(void);
 
 /* a Wi-Fi adapter was found; its registers, and a wait, for wifi_h6.c */
 int usb_h6_wifi_present(void);
+/* 0 with none; another number each time one has been set up */
+uint32_t usb_h6_wifi_generation(void);
 int usb_h6_wifi_reg(void *ctx, int write, uint16_t addr, void *buf, int len);
 void usb_h6_wifi_wait(void *ctx, uint32_t us);
 int usb_h6_wifi_out_pipes(void);

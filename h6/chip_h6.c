@@ -486,6 +486,7 @@ static void machine(void)
     usb_h6_poll();
     usb_h6_service_ports();
     usb_h6_service_hubs();
+    h6_wifi_again();
     timed(H6_PERF_USB, &at);
     catch_up();
     timed(H6_PERF_CHIPS, &at);

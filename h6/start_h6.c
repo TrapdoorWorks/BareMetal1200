@@ -15,6 +15,8 @@
 #include "net_host.h"
 #include "usb_h6.h"
 #include "wifi_h6.h"
+
+int net_present(void);
 #include "ecm_h6.h"
 #include "net_lwip.h"
 #include "audio_h6.h"
@@ -454,6 +456,10 @@ int h6_ftp_in_use(const char *path)
 int h6_ftp_screen_busy(void) { return h6_menu_busy(); }
 void h6_ftp_reboot(void) { h6_reboot_request(); }
 
+static h6_wifi_network_t joined_to;             /* the network last joined, to go straight back to */
+static int joined_before;
+static uint32_t wifi_woken;                     /* usb_h6_wifi_generation() of the adapter last woken */
+
 /* join the network set on the Machine page, if it was heard, and wait a little for it. The passphrase is not logged */
 static void wifi_join(const h6_wifi_network_t *found, int count)
 {
@@ -475,6 +481,8 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
         }
         uint64_t hz, start = counter_now(&hz);
         kprintf("[WIFI] joining %s on channel %d\n", name, found[i].channel);
+        joined_to = found[i];
+        joined_before = 1;
         h6_wifi_join(&found[i], pass, counter_now(&hz));
         static uint8_t dropped[1514];
         while (!h6_wifi_joined() && counter_now(&hz) - start < 10 * hz) {
@@ -502,25 +510,33 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
     kprintf("[WIFI] %s was not heard\n", name);
 }
 
-/* wifi_h6.c, stages 1 to 3: if there is an adapter, wake it with the firmware on the stick, and list what it hears */
+/*
+ * wifi_h6.c, stages 1 to 3: if there is an adapter, wake it with the firmware on the stick, and list what it hears.
+ * After a network has been joined once, an adapter that comes back goes straight to it, without listening first.
+ */
 static void wifi_wake(void)
 {
     static uint8_t firmware[H6_WIFI_FIRMWARE_MOST] __attribute__((aligned(64)));
     static h6_wifi_bus_t bus = { usb_h6_wifi_reg, usb_h6_wifi_wait, usb_h6_wifi_receive, usb_h6_wifi_now, 0, usb_h6_wifi_send, 0 };
+    static uint32_t firmware_size;
     share_entry_t file;
     h6_wifi_info_t info;
     const char *why;
 
     if (!usb_h6_wifi_present())
         return;
-    if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) ||
-        h6_config_file("firmware/rtl8188eufw.bin", &file) != 1 || file.size > sizeof firmware ||
-        share_read(&file, 0, firmware, (uint32_t)file.size) != (int32_t)file.size) {
-        kprintf("[WIFI] no firmware: put rtl8188eufw.bin in baremetal/firmware/ on the stick\n");
-        return;
+    wifi_woken = usb_h6_wifi_generation();
+    if (!firmware_size) {
+        if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) ||
+            h6_config_file("firmware/rtl8188eufw.bin", &file) != 1 || file.size > sizeof firmware ||
+            share_read(&file, 0, firmware, (uint32_t)file.size) != (int32_t)file.size) {
+            kprintf("[WIFI] no firmware: put rtl8188eufw.bin in baremetal/firmware/ on the stick\n");
+            return;
+        }
+        firmware_size = (uint32_t)file.size;
     }
     bus.out_pipes = usb_h6_wifi_out_pipes();
-    if (h6_wifi_wake(&bus, firmware, (uint32_t)file.size, &info, &why)) {
+    if (h6_wifi_wake(&bus, firmware, firmware_size, &info, &why)) {
         kprintf("[WIFI] %s\n", why);
         return;
     }
@@ -532,6 +548,18 @@ static void wifi_wake(void)
     if (h6_wifi_radio(&why)) {
         kprintf("[WIFI] %s\n", why);
         return;
+    }
+    const char *name, *pass;
+    if (joined_before && h6_menu_wifi(&name, &pass)) {
+        uint32_t k = 0;
+        while (name[k] && joined_to.ssid[k] == name[k])
+            k++;
+        if (!name[k] && !joined_to.ssid[k]) {
+            uint64_t hz;
+            kprintf("[WIFI] joining %s again on channel %d\n", name, joined_to.channel);
+            h6_wifi_join(&joined_to, pass, counter_now(&hz));
+            return;                             /* it goes on as the network is polled */
+        }
     }
     int count = h6_wifi_scan(found, H6_WIFI_NETWORKS);
     kprintf("[WIFI] %d networks heard\n", count);
@@ -791,6 +819,37 @@ static void network_start(void)
     dhcp.hostname[i] = 0;
     if (ecm_h6_present() || h6_wifi_joining())
         h6_net_configure(&dhcp);
+}
+
+/*
+ * The machine's turn: a Wi-Fi adapter that has come back (pulled out and put in again, or dropped by its socket) has
+ * forgotten everything. Waking it takes a moment, during which the Amiga waits. A socket that drops it as soon as the
+ * radio is on would have that happen for ever, so after a few times in a row it is left alone for a minute.
+ */
+void h6_wifi_again(void)
+{
+    uint32_t now = usb_h6_wifi_generation();
+
+    if (!now || now == wifi_woken)
+        return;
+
+    static uint64_t last;
+    static int in_a_row;
+    uint64_t hz, at = counter_now(&hz);
+
+    if (at - last > 60 * hz)
+        in_a_row = 0;
+    if (in_a_row == 3) {
+        wifi_woken = now;
+        kprintf("[WIFI] the adapter keeps dropping out: not waking it again, try another socket\n");
+        return;
+    }
+    in_a_row++;
+    kprintf("[WIFI] the adapter is back: waking it\n");
+    wifi_wake();
+    last = counter_now(&hz);
+    if (!net_present())
+        network_start();
 }
 
 /* floppy_h6.c: the name was changed on the screen, or another stick has another */

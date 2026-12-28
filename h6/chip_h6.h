@@ -9,6 +9,7 @@ void h6_chip_init(uint64_t phys, void *screen);
 /* start_h6.c: the three pictures, and which of them the TV shows */
 volatile uint32_t *h6_screen_buffer(int i);
 void h6_screen_show(volatile uint32_t *picture);
+void h6_wifi_again(void);        /* start_h6.c */
 int h6_chip_write(uint64_t value, uint64_t value2, int size, uint64_t far);
 int h6_chip_read(uint64_t *value, uint64_t *value2, int size, uint64_t far);
 void h6_chip_tick(void);

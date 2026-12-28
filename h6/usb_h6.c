@@ -150,6 +150,7 @@ static struct net {
 } net;
 
 static struct device *wifi;               /* a Realtek 8188EU, set up and waiting for wifi_h6.c */
+static uint32_t wifi_setups;              /* how many times one has been: it starts from nothing each time */
 
 /*
  * Its receive pipe: transfers for many packets are asked for at once, so that the controller goes on taking them
@@ -237,6 +238,18 @@ static int ring_new(struct ring *r)
     r->next = 0;
     r->cycle = 1;
     return r->base != 0;
+}
+
+/* a ring that keeps its memory from the time before, if it had one */
+static int ring_again(struct ring *r)
+{
+    if (!r->base)
+        return ring_new(r);
+    for (uint32_t i = 0; i < RING_TRBS; i++)
+        wr32le(r->base + i * 16 + 12, 0);
+    r->next = 0;
+    r->cycle = 1;
+    return 1;
 }
 
 /* add a TRB, and the link back to the start when the ring is full; returns the TRB's address */
@@ -1367,7 +1380,7 @@ static void wifi_start(struct device *d, int total)
     for (uint32_t k = 0; k < WIFI_RECEIVES; k++)        /* kept for the next time the adapter is plugged in */
         if (!air.buffer[k] && !(air.buffer[k] = alloc(WIFI_RECEIVE, WIFI_RECEIVE)))
             short_of = 1;
-    if (!in_address || !air.out_pipes || short_of || !ring_new(&air.ring)) {
+    if (!in_address || !air.out_pipes || short_of || !ring_again(&air.ring)) {
         kprintf("[USB] the Wi-Fi adapter could not be set up\n");
         return;
     }
@@ -1382,12 +1395,12 @@ static void wifi_start(struct device *d, int total)
         o->dci = 2 * (o->address & 15);
         o->put = o->done = o->failed = 0;
         o->code = 0;
-        if (!ring_new(&o->ring)) {
+        if (!ring_again(&o->ring)) {
             kprintf("[USB] the Wi-Fi adapter could not be set up\n");
             return;
         }
         for (int k = 0; k < WIFI_SENDS; k++)
-            if (!(o->buffer[k] = alloc(WIFI_SEND_MOST, WIFI_SEND_MOST))) {
+            if (!o->buffer[k] && !(o->buffer[k] = alloc(WIFI_SEND_MOST, WIFI_SEND_MOST))) {
                 kprintf("[USB] the Wi-Fi adapter could not be set up\n");
                 return;
             }
@@ -1405,6 +1418,7 @@ static void wifi_start(struct device *d, int total)
         return;
     }
     wifi = d;
+    wifi_setups++;
     kprintf("[USB] Wi-Fi adapter, %d send pipes\n", air.out_pipes);
 }
 
@@ -1874,6 +1888,11 @@ void usb_h6_power_on_ehci(void)
 int usb_h6_wifi_present(void)
 {
     return wifi != 0;
+}
+
+uint32_t usb_h6_wifi_generation(void)
+{
+    return wifi ? wifi_setups : 0;
 }
 
 int usb_h6_wifi_out_pipes(void)
