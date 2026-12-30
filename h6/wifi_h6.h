@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * The Realtek RTL8188EU Wi-Fi adapter: see wifi_h6.c
+ * The Realtek RTL8188EU and RTL8188CUS Wi-Fi adapters: see wifi_h6.c
  */
 #ifndef WIFI_H6_H
 #define WIFI_H6_H
@@ -9,6 +9,8 @@
 #include <stdint.h>
 
 #define H6_WIFI_FIRMWARE_MOST   0x8000u
+
+enum { H6_WIFI_8188EU, H6_WIFI_8188CUS };
 
 typedef struct {
     /* a vendor register transfer of len bytes at addr: the bytes moved, or -1 */
@@ -21,16 +23,18 @@ typedef struct {
     /* queue one transfer on send pipe 0 or 1: 0, or -1 if there is no room. The data is copied */
     int (*send)(void *ctx, int pipe, const uint8_t *data, int length);
     void *ctx;
+    int chip;                           /* H6_WIFI_8188EU or H6_WIFI_8188CUS, from the adapter's USB numbers */
 } h6_wifi_bus_t;
 
 typedef struct {
     uint8_t mac[6];
     uint16_t version, revision;         /* of the firmware */
     uint32_t chip;                      /* REG_SYS_CFG */
+    uint8_t restarted;                  /* RTL8188CUS: its processor had to be reset for the firmware to start */
 } h6_wifi_info_t;
 
 /*
- * Power the chip, read its address and start its firmware (the file rtl8188eufw.bin, header and all): 0 with info
+ * Power the chip, read its address and start its firmware (the chip's file, header and all): 0 with info
  * filled in, or -1 with *why saying what failed. Nothing is sent over the air.
  */
 int h6_wifi_wake(const h6_wifi_bus_t *bus, const uint8_t *firmware, uint32_t size, h6_wifi_info_t *info,

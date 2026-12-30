@@ -33,6 +33,7 @@ uint32_t usb_h6_wifi_generation(void);
 int usb_h6_wifi_reg(void *ctx, int write, uint16_t addr, void *buf, int len);
 void usb_h6_wifi_wait(void *ctx, uint32_t us);
 int usb_h6_wifi_out_pipes(void);
+int usb_h6_wifi_chip(void);                 /* H6_WIFI_8188EU or H6_WIFI_8188CUS */
 uint64_t usb_h6_wifi_now(void *ctx);
 int usb_h6_wifi_receive(void *ctx, const uint8_t **data, uint32_t timeout_us);
 void usb_h6_wifi_sent(uint32_t *done, uint32_t *failed, int *code);

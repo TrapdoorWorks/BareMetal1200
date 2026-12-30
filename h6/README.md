@@ -180,8 +180,10 @@ urgent/out-of-band data, and a couple of AmiTCP-specific table-size quirks), not
   that one is used while its adapter is plugged in; with nothing picked, or the preferred one missing, a cable with a
   link comes first. A NIC unplugged and replugged (or the cable pulled and reinserted) does not reliably reacquire a DHCP lease
   yet — a known issue, not yet fixed.
-- **`wifi_h6.c`** drives a Realtek RTL8188EU (registers and their order from Linux's `rtl8xxxu`), with its firmware read
-  from `baremetal/firmware/rtl8188eufw.bin`; **`wifi_sta_h6.c`** and **`wifi_crypto_h6.c`** join a WPA2 network.
+- **`wifi_h6.c`** drives a Realtek RTL8188EU or RTL8188CUS (registers and their order from Linux's `rtl8xxxu`), with
+  the chip's firmware read from `baremetal/firmware/`. The RTL8188CUS has only run against the test's pretend chip, and
+  its IQ calibration is not done. The Details popup's **Show log** puts the USB and Wi-Fi log on the screen, for a
+  photograph; **`wifi_sta_h6.c`** and **`wifi_crypto_h6.c`** join a WPA2 network.
   `start_h6.c` does the listening and joining, both at start and for the screen's Scan, Join now and Disconnect.
 - **`net/net_port_h6.c`** is the bare-metal side of `net_port.h` (locking, entropy from the cycle counter) . `net/net_libc.c` fills in the handful of libc functions lwIP needs
   that Emu68 doesn't provide.

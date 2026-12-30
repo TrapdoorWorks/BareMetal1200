@@ -402,6 +402,11 @@ int main(int argc, char **argv)
     network_page();
     click(637, 461);                              /* Details */
     picture("details");
+    click(640, 546);                              /* Show log */
+    picture("log");
+    click(1130, 671);                             /* Back */
+    picture("details-again");
+    key(LEFT, 0);                                 /* from Show log */
     key(RETURN, 0);                               /* Save report */
     {
         struct file *r = find("baremetal/wifi-report.txt", 0);

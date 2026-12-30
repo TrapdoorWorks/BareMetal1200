@@ -12,6 +12,7 @@
 
 static uint8_t regs[0x10000], efuse[512], pages[8][4096], firmware[32 + 15230];
 static int transfers, die_after, never_starts, checks, failures;
+static int most_block = 196;            /* bytes of firmware to a transfer */
 
 #define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
 
@@ -25,7 +26,7 @@ static int reg(void *ctx, int write, uint16_t addr, void *buf, int len)
         return len;
     }
     if (addr >= 0x1000 && addr < 0x2000) {
-        CHECK(len <= 196 && addr - 0x1000 + len <= 4096 && (regs[0x80] & 1));
+        CHECK(len <= most_block && addr - 0x1000 + len <= 4096 && (regs[0x80] & 1));
         memcpy(pages[regs[0x82] & 7] + addr - 0x1000, buf, (size_t)len);
         return len;
     }
@@ -33,6 +34,8 @@ static int reg(void *ctx, int write, uint16_t addr, void *buf, int len)
     if (addr == 0x1e0)
         regs[0x1e3] &= 0x3f;                        /* a page link is taken at once */
     regs[0x05] &= (uint8_t)~1;                      /* MAC enable falls at once */
+    regs[0x04] |= 0x02;                             /* the RTL8188CUS's settings are read */
+    regs[0x601] = 0;
     regs[0x06] |= 0x02;                             /* power ready */
     if (addr == 0x33 && !(regs[0x33] & 0x80)) {     /* an efuse byte asked for */
         uint32_t at = regs[0x31] | (regs[0x32] & 3) << 8;
@@ -192,12 +195,77 @@ static void sending(const uint8_t *mac)
 
 static int wake(h6_wifi_info_t *info, const char **why)
 {
-    static const h6_wifi_bus_t bus = { reg, wait_us, receive, now_us, 2, air_send, 0 };
+    static const h6_wifi_bus_t bus = { reg, wait_us, receive, now_us, 2, air_send, 0, 0 };
     memset(regs, 0, sizeof regs);
     memset(pages, 0, sizeof pages);
     regs[0x06] = 0x02;
     transfers = 0;
     return h6_wifi_wake(&bus, firmware, sizeof firmware, info, why);
+}
+
+/* the older RTL8188CUS: its own settings memory, firmware, transmit memory and descriptor */
+static void older_chip(void)
+{
+    static const h6_wifi_bus_t bus = { reg, wait_us, receive, now_us, 2, air_send, 0, H6_WIFI_8188CUS };
+    static const uint8_t id[8] = { 0x29, 0x81, 0, 0, 0, 0, 0, 0 };
+    static const uint8_t a[8] = { 9, 9, 9, 9, 9, 9, 0x00, 0xe0 }, b[8] = { 0x4c, 0x81, 0x76, 0x01, 9, 9, 9, 9 };
+    static const uint8_t mac[6] = { 0x00, 0xe0, 0x4c, 0x81, 0x76, 0x01 };
+    static const uint8_t power[8] = { 9, 9, 0x2a, 0x2b, 0x2c, 9, 9, 9 };
+    static const uint8_t ht40[8] = { 0x26, 0x27, 0x28, 9, 9, 9, 9, 9 };
+    static const uint8_t diffs[8] = { 9, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33, 9 };
+    h6_wifi_info_t info;
+    const char *why = 0;
+    uint8_t own[6];
+
+    memset(efuse, 0xff, sizeof efuse);
+    uint32_t at = pack(0, 0, id);
+    at = pack(at, 0x10, a);                         /* the address is at 0x16 */
+    at = pack(at, 0x18, b);
+    at = pack(at, 0x58, power);                     /* CCK power from 0x5a, the rest from 0x60 */
+    at = pack(at, 0x60, ht40);
+    pack(at, 0x68, diffs);
+    firmware[0] = 0xc1;
+    firmware[1] = 0x88;
+
+    memset(regs, 0, sizeof regs);
+    memset(pages, 0, sizeof pages);
+    regs[0x06] = 0x02;
+    regs[0x04] = 0x02;
+    regs[0xfe66] = 0x10;                            /* a normal queue's pipe, */
+    regs[0xfe67] = 0;
+    most_block = 128;
+    CHECK(!h6_wifi_wake(&bus, firmware, sizeof firmware, &info, &why));
+    CHECK(!memcmp(info.mac, mac, 6) && !memcmp(pages, firmware + 32, sizeof firmware - 32));
+    CHECK(regs[0x117] == 0x27 && regs[0x203] & 0x80 && regs[0x214] == 0x1c);
+    CHECK(!h6_wifi_radio(&why));
+    CHECK(regs[0x424] == 0xf9 && regs[0x114] == 0xf9 && regs[0x522] == 0);
+
+    h6_wifi_network_t network = { "Home", { 2, 0, 0, 0, 0, 10 }, 6, -50, H6_WIFI_WPA2 };
+    h6_wifi_join(&network, "correct horse", 5);
+    CHECK(sent_length == 32 + 30 && sent[5] == 0x12 && sent[4] == 0x40 && sent[11] == 0 && sent[31] == 0);
+    unsigned sum = 0;
+    for (int i = 0; i < 32; i += 2)
+        sum ^= sent[i] | sent[i + 1] << 8;
+    CHECK(!sum);
+    h6_wifi_address(own);
+    CHECK(!memcmp(own, mac, 6));
+    /* channel 6 is the second group: CCK 0x2b, and the faster rates from 0x27 with +2 for HT */
+    CHECK(regs[0xe09] == 0x2b && regs[0xe10] == 0x27 + 2 + 0x0e && regs[0xe00] == 0x27 + 3 + 0x0c);
+    h6_wifi_leave();
+
+    never_starts = 1;
+    CHECK(h6_wifi_wake(&bus, firmware, sizeof firmware, &info, &why) == -1 &&
+          !strncmp(why, "the firmware did not start: dl ", 31) && strstr(why, " cfg 00000000 ok 0"));
+    never_starts = 0;
+
+    firmware[0] = 0xe1;
+    CHECK(h6_wifi_wake(&bus, firmware, sizeof firmware, &info, &why) == -1 &&
+          !strcmp(why, "that is not the firmware for this chip"));
+    firmware[0] = 0xc1;
+    regs[0xf3] = 0x08;                              /* two aerials */
+    CHECK(h6_wifi_wake(&bus, firmware, sizeof firmware, &info, &why) == -1 &&
+          !strcmp(why, "this kind of RTL8192CU is not supported"));
+    regs[0xf3] = 0;
 }
 
 int main(void)
@@ -240,6 +308,8 @@ int main(void)
     firmware[1] = 0x88;
     efuse[0] = 0xff;
     CHECK(wake(&info, &why) == -1 && !strcmp(why, "the chip's settings do not look right"));
+
+    older_chip();
 
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;

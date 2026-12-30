@@ -1,15 +1,21 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * Wi-Fi: wake a Realtek RTL8188EU, set up its radio, list the networks it hears and carry the frames of the one joined. The registers and the order they are written in are those of Linux's
- * rtl8xxxu driver (core.c and 8188e.c, GPL-2.0, Copyright (c) 2014 - 2017 Jes Sorensen and others). The firmware is
- * Realtek's own, read from the stick (baremetal/firmware/rtl8188eufw.bin, as linux-firmware distributes it).
+ * Wi-Fi: wake a Realtek RTL8188EU or RTL8188CUS, set up its radio, list the networks it hears and carry the frames of
+ * the one joined. The registers and the order they are written in are those of Linux's rtl8xxxu driver (core.c, 8188e.c
+ * and 8192c.c, GPL-2.0, Copyright (c) 2014 - 2017 Jes Sorensen and others). The firmware is Realtek's own, read from the
+ * stick (baremetal/firmware/rtl8188eufw.bin or rtl8192cufw_TMSC.bin, as linux-firmware distributes them).
+ *
+ * The two chips differ in powering on, settings, transmit memory, what is said with a frame and what a received one
+ * says: "cu" marks what is the RTL8188CUS's.
  */
 #include "wifi_h6.h"
 #include "wifi_sta_h6.h"
 #include "wifi_tables_h6.h"
+#include "wifi_tables_8188c_h6.h"
 
 #define SYS_ISO_CTRL    0x0000
+#define RSV_CTRL        0x001c
 #define SYS_FUNC        0x0002
 #define APS_FSMCO       0x0004
 #define SYS_CLKR        0x0008
@@ -32,9 +38,15 @@
 #define FW_PAGE         4096u
 #define FW_BLOCK        196u        /* bytes in one transfer */
 #define EFUSE_BYTES     512u
+#define CU_FW_BLOCK     128u
+#define CU_PAGES        0xf8u       /* of transmit memory, for frames going out */
 
 static const h6_wifi_bus_t *bus;
 static int broken;
+static int cu;                                       /* an RTL8188CUS, not an RTL8188EU */
+static uint32_t sys_cfg;
+static uint8_t restarted;                            /* its processor had to be reset to start */
+static uint8_t cu_cck[3], cu_ht40[3], cu_ht20_diff[3], cu_ofdm_diff[3];
 static uint8_t own_address[6], cck_power[6], ofdm_power[5];
 static h6_wifi_counts_t counts;
 static uint8_t crystal_trim = 0x20;                  /* a transfer failed: all that follows is nonsense */
@@ -91,6 +103,48 @@ static int power_on(const char **why)
     put8(LPLDO_CTRL, get8(LPLDO_CTRL) & ~0x10u);
     /* the DMA, protocol, scheduler, security and calibration timer blocks; not yet transmit and receive */
     put16(CR, 0x063f);
+    return 0;
+}
+
+static void modify8(uint16_t a, uint32_t clear, uint32_t set)  { put8(a, (get8(a) & ~clear) | set); }
+static void modify16(uint16_t a, uint32_t clear, uint32_t set) { put16(a, (get16(a) & ~clear) | set); }
+static void modify32(uint16_t a, uint32_t clear, uint32_t set) { put32(a, (get32(a) & ~clear) | set); }
+
+static int power_on_cu(const char **why)
+{
+    int tries = 100;
+    while (tries && !(get8(APS_FSMCO) & 0x02))                 /* the chip has read its own settings */
+        tries--;
+    if (!tries) {
+        *why = "the chip's power did not come ready";
+        return -1;
+    }
+    put8(RSV_CTRL, 0);                                         /* the power and clock registers open */
+    put8(0x0011, 0x2b);
+    bus->wait_us(bus->ctx, 100);
+    if (!(get8(0x0021) & 0x01)) {
+        modify8(0x0021, 0, 0x01);
+        bus->wait_us(bus->ctx, 100);
+        modify8(SYS_ISO_CTRL, 0x01, 0);
+    }
+    modify16(APS_FSMCO, 0, 1u << 8);                           /* the MAC on; the bit falls when it is */
+    for (tries = 1000; tries && (get16(APS_FSMCO) & 0x0100); tries--)
+        ;
+    if (!tries) {
+        *why = "the chip did not power on";
+        return -1;
+    }
+    put16(APS_FSMCO, 0x0812);
+    modify16(SYS_ISO_CTRL, 1u << 9, 0);
+    modify8(0x0600, 0x40, 0);
+    for (tries = 200; tries && (get8(0x0600) & 0x80); tries--)
+        ;
+    if (!tries) {
+        *why = "the chip did not power on";
+        return -1;
+    }
+    modify16(CR, 0, 0x00ff);                                   /* DMA, protocol, scheduler, transmit and receive */
+    put8(0xfe10, 0x19);
     return 0;
 }
 
@@ -160,8 +214,12 @@ static int efuse_map(uint8_t *map)
 
 static void reset_8051(void)
 {
+    if (cu)
+        modify8(RSV_CTRL + 1, 0x01, 0);
     uint32_t f = get16(SYS_FUNC) & ~0x0400u;
     put16(SYS_FUNC, f);
+    if (cu)
+        modify8(RSV_CTRL + 1, 0, 0x01);
     put16(SYS_FUNC, f | 0x0400u);
 }
 
@@ -185,6 +243,71 @@ static void queues(int pipes)
     put16(0x0116, 0x25ff);                                     /* where the receive memory ends */
 }
 
+/*
+ * The same for the RTL8188CUS: one queue for management and the like, one for data, which is whichever of normal and low
+ * the chip says its second pipe serves
+ */
+static void queues_cu(int pipes)
+{
+    enum { LOW = 1, NORMAL = 2, HIGH = 3 };
+    uint32_t second = HIGH, nq = 0, lq = 0, hq = 0x29;
+
+    if (pipes > 1) {
+        if (get16(0xfe66) & 0x00f0)
+            second = NORMAL, nq = 0x1c;
+        else
+            second = LOW, lq = 0x1c;
+    }
+    put32(0x0214, nq);
+    put32(0x0200, 1u << 31 | hq | lq << 8 | (CU_PAGES - hq - lq - nq - 1) << 16);
+    put16(0x010c, (get16(0x010c) & 7) | HIGH << 4 | HIGH << 6 | second << 8 | second << 10 | HIGH << 12 | HIGH << 14);
+    put16(0x0116, 0x27ff);
+}
+
+static int link_pages(uint32_t frames, uint32_t end);
+
+/* the RTL8188CUS's transmit memory laid out, which is done before its processor is given anything to run */
+static int memory_cu(const char **why)
+{
+    put8(0x0424, CU_PAGES + 1);                                /* where transmit memory's queues start */
+    put8(0x0425, CU_PAGES + 1);
+    put8(0x045d, CU_PAGES + 1);
+    put8(0x0114, CU_PAGES + 1);
+    put8(0x0209, CU_PAGES + 1);
+    put8(0x0104, 0x11);                                        /* pages of 128 bytes */
+    if (link_pages(CU_PAGES, 255)) {
+        *why = "the chip's page list was not taken";
+        return -1;
+    }
+    return 0;
+}
+
+/* " name value" in hexadecimal, for a report */
+static char *noted(char *at, const char *name, uint32_t value, int digits)
+{
+    while (*name)
+        *at++ = *name++;
+    while (digits--)
+        *at++ = "0123456789abcdef"[value >> (4 * digits) & 15];
+    return at;
+}
+
+/* why the RTL8188CUS's firmware did not start, with what its registers said then */
+static const char *not_started(void)
+{
+    static char said[96];
+    uint32_t dl = get32(MCU_FW_DL), func = get16(SYS_FUNC), cr = get16(CR);
+    int stopped = broken;
+    char *at = noted(said, "the firmware did not start: dl ", dl, 8);
+
+    at = noted(at, " fn ", func, 4);
+    at = noted(at, " cr ", cr, 4);
+    at = noted(at, " cfg ", sys_cfg, 8);
+    at = noted(at, stopped ? " silent " : " ok ", (uint32_t)stopped, 1);
+    *at = 0;
+    return said;
+}
+
 static int download(const uint8_t *code, uint32_t size, const char **why)
 {
     put8(SYS_FUNC + 1, get8(SYS_FUNC + 1) | 4);
@@ -200,8 +323,9 @@ static int download(const uint8_t *code, uint32_t size, const char **why)
     for (uint32_t page = 0; page * FW_PAGE < size && !broken; page++) {
         uint32_t n = size - page * FW_PAGE < FW_PAGE ? size - page * FW_PAGE : FW_PAGE;
         put8(MCU_FW_DL + 2, (get8(MCU_FW_DL + 2) & 0xf8) | page);
+        uint32_t most = cu ? CU_FW_BLOCK : FW_BLOCK;
         for (uint32_t done = 0; done < n && !broken; ) {
-            uint32_t k = n - done < FW_BLOCK ? n - done : FW_BLOCK;
+            uint32_t k = n - done < most ? n - done : most;
             uint8_t block[FW_BLOCK];
             for (uint32_t i = 0; i < k; i++)
                 block[i] = code[page * FW_PAGE + done + i];
@@ -217,9 +341,13 @@ static int download(const uint8_t *code, uint32_t size, const char **why)
         return -1;
     }
     put32(MCU_FW_DL, (get32(MCU_FW_DL) | FW_DL_READY) & ~WINT_INIT_READY);
+    /* the RTL8188CUS first as rtlwifi does it, telling its processor no more than that the code is there */
+    if (cu && until(MCU_FW_DL, WINT_INIT_READY, WINT_INIT_READY, 1000, 100))
+        return 0;
     reset_8051();
+    restarted = cu;
     if (!until(MCU_FW_DL, WINT_INIT_READY, WINT_INIT_READY, 1000, 100)) {
-        *why = "the firmware did not start";
+        *why = cu ? not_started() : "the firmware did not start";
         return -1;
     }
     return 0;
@@ -232,17 +360,27 @@ int h6_wifi_wake(const h6_wifi_bus_t *to, const uint8_t *firmware, uint32_t size
 
     bus = to;
     broken = 0;
+    restarted = 0;
+    cu = to->chip == H6_WIFI_8188CUS;
     *why = "the adapter stopped answering";
     if (size <= FW_HEADER || size > H6_WIFI_FIRMWARE_MOST || (firmware[1] != 0x88) ||
-        (firmware[0] & 0xf0) != 0xe0) {
+        (firmware[0] & 0xf0) != (cu ? 0xc0 : 0xe0)) {
         *why = "that is not the firmware for this chip";
         return -1;
     }
     info->version = (uint16_t)(firmware[4] | firmware[5] << 8);
     info->revision = firmware[6];
-    info->chip = get32(SYS_CFG);
+    info->chip = sys_cfg = get32(SYS_CFG);
     if (broken)
         return -1;
+    if (cu && (sys_cfg & (1u << 27 | 1u << 23))) {
+        *why = "this kind of RTL8192CU is not supported";
+        return -1;
+    }
+    if (cu && (sys_cfg & 1u << 19)) {
+        *why = "this chip needs other firmware, not yet supported";
+        return -1;
+    }
     if (efuse_map(map)) {
         *why = "the chip's settings could not be read";
         return -1;
@@ -251,31 +389,49 @@ int h6_wifi_wake(const h6_wifi_bus_t *to, const uint8_t *firmware, uint32_t size
         *why = "the chip's settings do not look right";
         return -1;
     }
-    for (int i = 0; i < 6; i++)
-        info->mac[i] = own_address[i] = map[0xd7 + i];
-    for (int i = 0; i < 6; i++)
-        cck_power[i] = map[0x10 + i];
-    for (int i = 0; i < 5; i++)
-        ofdm_power[i] = map[0x16 + i];
-    crystal_trim = map[0xb9] == 0xff ? 0x20 : map[0xb9] & 0x3f;
-    if (power_on(why))
+    if (cu && map[0x79] != 0xff && (map[0x79] & 0x20)) {
+        *why = "the high-power RTL8188RU is not supported";
         return -1;
-    queues(to->out_pipes);
+    }
+    for (int i = 0; i < 6; i++)
+        info->mac[i] = own_address[i] = map[(cu ? 0x16 : 0xd7) + i];
+    if (cu) {
+        for (int i = 0; i < 3; i++) {
+            cu_cck[i] = map[0x5a + i];
+            cu_ht40[i] = map[0x60 + i];
+            cu_ht20_diff[i] = map[0x69 + i];
+            cu_ofdm_diff[i] = map[0x6c + i];
+        }
+    } else {
+        for (int i = 0; i < 6; i++)
+            cck_power[i] = map[0x10 + i];
+        for (int i = 0; i < 5; i++)
+            ofdm_power[i] = map[0x16 + i];
+        crystal_trim = map[0xb9] == 0xff ? 0x20 : map[0xb9] & 0x3f;
+    }
+    if (cu ? power_on_cu(why) : power_on(why))
+        return -1;
+    if (cu) {
+        modify16(CR, 0, 0x0200);                               /* the block that does keys, too */
+        queues_cu(to->out_pipes);
+        if (memory_cu(why))
+            return -1;
+    } else {
+        queues(to->out_pipes);
+    }
     if (download(firmware + FW_HEADER, size - FW_HEADER, why))
         return -1;
     if (broken) {
         *why = "the adapter stopped answering";
         return -1;
     }
+    info->restarted = restarted;
     return 0;
 }
 
 /* ---- the radio --------------------------------------------------------------------------------------------------- */
 
 #define COUNT(a)    (sizeof (a) / sizeof *(a))
-
-static void modify8(uint16_t a, uint32_t clear, uint32_t set)  { put8(a, (get8(a) & ~clear) | set); }
-static void modify32(uint16_t a, uint32_t clear, uint32_t set) { put32(a, (get32(a) & ~clear) | set); }
 
 /* the radio chip behind the baseband: 8 bits of address, 20 of value */
 static void rf_put(uint32_t reg, uint32_t value)
@@ -299,11 +455,11 @@ static uint32_t rf_get(uint32_t reg)
     return get32(get32(0x0820) & 0x100 ? 0x08b8 : 0x08a0) & 0xfffff;
 }
 
-/* the list of free transmit memory pages, linked by hand */
-static int link_pages(void)
+/* the list of free transmit memory pages, linked by hand: those for frames, then a ring of the rest */
+static int link_pages(uint32_t frames, uint32_t end)
 {
-    for (uint32_t i = 0; i <= 175; i++) {
-        uint32_t next = i < 0xa9 ? i + 1 : i == 0xa9 ? 0xff : i < 175 ? i + 1 : 0xaa;
+    for (uint32_t i = 0; i <= end; i++) {
+        uint32_t next = i < frames ? i + 1 : i == frames ? 0xff : i < end ? i + 1 : frames + 1;
         put32(0x01e0, 1u << 30 | i << 8 | next);
         if (!until(0x01e0, 3u << 30, 0, 20, 1))
             return -1;
@@ -333,10 +489,108 @@ static void calibrate_lc(void)
     }
 }
 
+/* the radio chip's own settings, written through the baseband */
+static void load_radio(const struct radio_setting *table, uint32_t entries)
+{
+    uint32_t env = get16(0x0870) & 0x10;
+    modify32(0x0860, 0, 1u << 20);
+    bus->wait_us(bus->ctx, 1);
+    modify32(0x0860, 0, 1u << 4);
+    bus->wait_us(bus->ctx, 1);
+    modify32(0x0824, 0x400, 0);
+    bus->wait_us(bus->ctx, 1);
+    modify32(0x0824, 0x800, 0);
+    bus->wait_us(bus->ctx, 1);
+    for (uint32_t i = 0; i < entries && !broken; i++) {
+        static const uint32_t pause[] = { 1, 5, 50, 1000, 5000, 50000 };    /* registers 0xf9 to 0xfe */
+        if (table[i].reg >= 0xf9 && table[i].reg <= 0xfe)
+            bus->wait_us(bus->ctx, pause[table[i].reg - 0xf9]);
+        else
+            rf_put(table[i].reg, table[i].val);
+    }
+    put16(0x0870, (get16(0x0870) & ~0x10u) | env);
+}
+
+static void registers(const struct radio_setting *table, uint32_t entries)
+{
+    for (uint32_t i = 0; i < entries && !broken; i++) {
+        put32(table[i].reg, table[i].val);
+        bus->wait_us(bus->ctx, 1);
+    }
+}
+
+/* h6_wifi_radio() for the RTL8188CUS */
+static int radio_cu(void)
+{
+    for (uint32_t i = 0; i < COUNT(cu_mac_table) && !broken; i++)
+        put8(cu_mac_table[i].reg, cu_mac_table[i].val);
+    put8(0x04ca, 0x0a);
+
+    /* the baseband */
+    modify8(0x0028, 0, 0x02);
+    bus->wait_us(bus->ctx, 2);
+    put8(0x0029, 0xff);
+    bus->wait_us(bus->ctx, 2);
+    modify16(SYS_FUNC, 0, 0x0003);
+    modify32(AFE_XTAL_CTRL, 1u << 14, 0);
+    put8(0x001f, 0x07);                                        /* the radio on */
+    registers(cu_phy_table, COUNT(cu_phy_table));
+    registers(cu_agc_table, COUNT(cu_agc_table));
+    put32(0x0020, 1u << 24 | 0x57u << 16 | 0x25u << 8 | 0x05u);
+    load_radio(cu_radio_table, COUNT(cu_radio_table));
+
+    put32(0x0804, 0x00000003);
+    put32(0x0870, 0x07000760);                                 /* the aerial's and the amplifier's switches */
+    put32(0x0860, 0x66f60210);
+
+    put8(0xfe40, 0xe0);                                        /* the USB side's known troubles */
+    put8(0xfe41, 0x8d);
+    put8(0xfe42, 0x80);
+    put32(0x020c, 0x00fd0320);
+    if (sys_cfg >> 12 & 0xf || !(sys_cfg & 1u << 19)) {
+        static const uint8_t fix[4][2] = { { 0xe6, 0x94 }, { 0xe0, 0x19 }, { 0xe5, 0x91 }, { 0xe2, 0x81 } };
+        for (int i = 0; i < 4; i++) {
+            put8(0xfe40, fix[i][0]);
+            put8(0xfe41, fix[i][1]);
+            put8(0xfe42, 0x80);
+        }
+    }
+
+    put8(0x060f, 4);                                           /* signal details come with each packet */
+    put32(0x0124, 0xffffffffu);
+    put32(0x0120, 0xffffffffu);
+    put32(0x0608, 0xf000600eu);                                /* what to pass on, as for the RTL8188EU */
+    put32(0x0620, 0xffffffffu);
+    put32(0x0624, 0xffffffffu);
+    put16(0x0550, 0x1010);
+    modify8(0xfe55, 1u << 3, 0);                               /* one packet to a transfer */
+    modify8(0x010c, 1u << 2, 0);
+    modify32(0x0800, 0, 3u << 24);                             /* both kinds of modulation */
+    put32(0x0670, 1u << 31 | 1u << 30);                        /* no keys held by the chip */
+    put8(0x0423, 0xff);
+    put32(0x04cc, 0x0201ffff);
+    put16(0x0460, 0);
+    calibrate_lc();
+    rf_put(0x24, 0x60);
+    put8(0x0652, (30000 + 127) / 128);
+    modify32(0x0420, 0, 1u << 12);
+
+    modify8(0x0011, 0, 0x09);                                  /* the radio let loose, on its one aerial */
+    modify32(0x0878, 1u << 4 | 1u << 5, 1u << 3);
+    modify32(0x0c04, 0xf0, 0x10);
+    modify32(0x0800, 1u << 1, 0);
+    put32(0x0e70, 0x631b25a0);
+    rf_put(0x00, 0x32d95);
+    put8(0x0522, 0);
+    return broken ? -1 : 0;
+}
+
 int h6_wifi_radio(const char **why)
 {
     broken = 0;
     *why = "the adapter stopped answering";
+    if (cu)
+        return radio_cu();
 
     for (uint32_t i = 0; i < COUNT(mac_table) && !broken; i++)
         put8(mac_table[i].reg, mac_table[i].val);
@@ -354,23 +608,7 @@ int h6_wifi_radio(const char **why)
         bus->wait_us(bus->ctx, 1);
     }
 
-    uint32_t env = get16(0x0870) & 0x10;
-    modify32(0x0860, 0, 1u << 20);
-    bus->wait_us(bus->ctx, 1);
-    modify32(0x0860, 0, 1u << 4);
-    bus->wait_us(bus->ctx, 1);
-    modify32(0x0824, 0x400, 0);
-    bus->wait_us(bus->ctx, 1);
-    modify32(0x0824, 0x800, 0);
-    bus->wait_us(bus->ctx, 1);
-    for (uint32_t i = 0; i < COUNT(radio_table) && !broken; i++) {
-        static const uint32_t pause[] = { 1, 5, 50, 1000, 5000, 50000 };    /* registers 0xf9 to 0xfe */
-        if (radio_table[i].reg >= 0xf9 && radio_table[i].reg <= 0xfe)
-            bus->wait_us(bus->ctx, pause[radio_table[i].reg - 0xf9]);
-        else
-            rf_put(radio_table[i].reg, radio_table[i].val);
-    }
-    put16(0x0870, (get16(0x0870) & ~0x10u) | env);
+    load_radio(radio_table, COUNT(radio_table));
     put32(0x0870, 0x07000760);                                 /* the aerial's switches */
     /* the factory's correction of this adapter's crystal: without it, what it sends is off frequency */
     modify32(AFE_XTAL_CTRL, 0x007ff800u, (uint32_t)(crystal_trim | crystal_trim << 6) << 11);
@@ -381,7 +619,7 @@ int h6_wifi_radio(const char **why)
     put8(0x0114, 0xaa);
     put8(0x0209, 0xaa);
     put8(0x0104, 0x11);                                        /* pages of 128 bytes */
-    if (link_pages()) {
+    if (link_pages(0xa9, 175)) {
         *why = "the chip's page list was not taken";
         return -1;
     }
@@ -423,6 +661,8 @@ static void tune(int channel)
     modify32(0x0900, 1, 0);
     rf_put(0x18, (rf_get(0x18) & ~0x3ffu) | (uint32_t)channel);
     rf_put(0x18, rf_get(0x18) | 0xc00);
+    if (cu)
+        modify32(0x0884, 0, 1u << 10);                         /* the analogue side at 20 MHz too */
 }
 
 /* ---- what is heard ------------------------------------------------------------------------------------------------ */
@@ -437,6 +677,10 @@ static int signal_of(const uint8_t *report, int rate)
 {
     static const int8_t lna[8] = { 29, 20, 12, 3, -6, -15, -24, -33 };
 
+    if (rate < 4 && cu) {
+        static const int8_t step[4] = { 16, -12, -26, -46 };
+        return step[report[5] >> 6] - (report[5] & 0x3e);
+    }
     if (rate < 4)
         return lna[report[5] >> 5] - 2 * (report[5] & 0x1f);
     return (report[4] >> 1 & 0x7f) - 110;
@@ -515,7 +759,7 @@ static int next_packet(const uint8_t **data, int *length, packet_t *packet)
 
         if (end > (uint32_t)*length)
             break;
-        int bad = d0 >> 14 & 3, report = (word(d + 12) >> 14 & 3) != 0;
+        int bad = d0 >> 14 & 3, report = !cu && (word(d + 12) >> 14 & 3) != 0;
         uint32_t step = (end + 127) & ~127u;    /* the next of several in one transfer */
         if (packets < 2 || step >= (uint32_t)*length) {
             *length = 0;
@@ -589,9 +833,50 @@ static int joining, data_rate;
 static const uint8_t *waiting;          /* packets of the last transfer not yet looked at */
 static int waiting_length;
 
+/* a power index, held to what the chip takes */
+static uint32_t held(int index)
+{
+    return index < 0 ? 0 : index > 0x3f ? 0x3f : (uint32_t)index;
+}
+
+/* a factory difference: 4 bits with a sign, the first of the two aerials' */
+static int diff(uint8_t b)
+{
+    return (b & 0x0f) > 7 ? (b & 0x0f) - 16 : b & 0x0f;
+}
+
+/* the RTL8188CUS's: the factory's index for the channel, and Realtek's steps down from it for the faster rates */
+static void transmit_power_cu(int channel)
+{
+    int group = channel < 4 ? 0 : channel < 10 ? 1 : 2;
+    uint32_t cck = cu_cck[group], ht40 = cu_ht40[group];
+    int d20 = 0, dofdm = 0;
+
+    if (cck > 0x3f)
+        cck = 0x24;
+    if (ht40 > 0x3f)
+        ht40 = 0x24;
+    else
+        d20 = diff(cu_ht20_diff[group]), dofdm = diff(cu_ofdm_diff[group]);
+    uint32_t ofdm = held((int)ht40 + dofdm) * 0x01010101u, mcs = held((int)ht40 + d20) * 0x01010101u;
+
+    modify32(0x0e08, 0x0000ff00u, cck << 8);
+    modify32(0x086c, 0xffffff00u, cck * 0x01010100u);
+    put32(0x0e00, ofdm + 0x07090c0cu);
+    put32(0x0e04, ofdm + 0x01020405u);
+    put32(0x0e10, mcs + 0x0b0c0c0eu);
+    put32(0x0e14, mcs + 0x01030506u);
+    counts.cck = (uint8_t)cck;
+    counts.ofdm = (uint8_t)held((int)ht40 + dofdm);
+}
+
 /* the factory's transmit power for the channel, at every rate: it is what the adapter was approved with */
 static void transmit_power(int channel)
 {
+    if (cu) {
+        transmit_power_cu(channel);
+        return;
+    }
     int group = channel < 3 ? 0 : channel < 6 ? 1 : channel < 9 ? 2 : channel < 12 ? 3 : 4;
     uint32_t cck = cck_power[group], ofdm = ofdm_power[group];
 
@@ -632,10 +917,12 @@ static void set_up_to_send(void)
     put8(0x051b, 9);
     put8(0x0423, 0xff);
     put8(0x055d, 0xff);
-    put8(0x04ec, get8(0x04ec) | 0x03);                         /* reports on what was sent */
-    put8(0x04ed, 0x02);
-    put16(0x04f0, 0xcdf0);
-    modify8(0x00a3, 0x07, 0);                                  /* no dozing */
+    if (!cu) {
+        put8(0x04ec, get8(0x04ec) | 0x03);                     /* reports on what was sent */
+        put8(0x04ed, 0x02);
+        put16(0x04f0, 0xcdf0);
+        modify8(0x00a3, 0x07, 0);                              /* no dozing */
+    }
     modify32(0x0420, 0, 1u << 12);                             /* management frames are acknowledged */
     modify8(0x0550, 0, 0x19);                                  /* its clock runs, not set from beacons */
 }
@@ -656,6 +943,11 @@ static void transmit(void *ctx, const uint8_t *frame, int length, int kind)
     dw[3] = (uint32_t)(frame[22] >> 4 | frame[23] << 4) << 16; /* the sequence number */
     dw[4] = 1u << 8;                                           /* at the rate given here */
     dw[5] = (data ? (uint32_t)data_rate | 0x0001ff00u : 0) | 1u << 17 | 12u << 18;
+    if (cu) {
+        dw[1] |= 1u << 6;                                      /* on its own */
+        dw[2] = 0;
+        dw[7] = 0;
+    }
     uint16_t sum = 0;
     for (int i = 0; i < 8; i++) {
         for (int k = 0; k < 4; k++)

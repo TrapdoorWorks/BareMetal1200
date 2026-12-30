@@ -79,14 +79,22 @@ Machine tab's **Restart into Linux** is for trapdoor-linux's boot loader; under 
 
 ## Wi-Fi
 
-The driver is for adapters with a Realtek RTL8188EU or EUS chip (USB ID `0bda:8179`, or Edimax's `7392:b811`). Others
-are not supported yet. Put the chip's firmware on the stick as `baremetal/firmware/rtl8188eufw.bin`, as
-[linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) distributes it.
+The driver is for adapters with these Realtek chips. Others are not supported yet. The download has both chips'
+firmware in the app folder's `firmware/` (it is Realtek's, as
+[linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) distributes it).
+
+| Chip | USB ID | Firmware |
+|---|---|---|
+| RTL8188EU, EUS | `0bda:8179`, or Edimax's `7392:b811` | `firmware/rtl8188eufw.bin` |
+| RTL8188CUS | `0bda:8176` | `firmware/rtl8192cufw_TMSC.bin` |
 
 1. On the Network tab, make **Wi-Fi** the preferred interface.
 2. **Scan** lists the networks in range (the Amiga waits a few seconds). Pick yours, or type its name in **SSID**: a
    hidden network has to be typed.
 3. Type the **Passphrase** and press **Join now**.
+
+**Details** shows how far the adapter got. Its **Show log** puts the USB and Wi-Fi log on the screen, with network names
+and hardware addresses left out, and **Save report** writes both to `baremetal/wifi-report.txt`.
 
 Only WPA2 networks can be joined: not open, WEP or WPA3-only ones. **Disconnect** leaves the network.
 

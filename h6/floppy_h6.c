@@ -608,7 +608,7 @@ static void walk(int way)
 enum { NAME_HOST = 7, NAME_SSID, NAME_PASS, NAME_ACCESS, NAME_IP, NAME_MASK, NAME_GATE, NAME_DNS };  /* naming, after the Hard files page's */
 enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_LINUX, AT_API, AT_FTP, AT_ACCESS, AT_JOIN, AT_LEAVE, AT_ETHER, AT_AIR, AT_DETAILS, AT_SAVE, AT_SHUT,
        AT_AUTO, AT_MANUAL, AT_IP, AT_MASK, AT_GATE, AT_DNS,
-       AT_SCAN, AT_UNSCAN, AT_NET };         /* AT_NET and on: the rows of the list */
+       AT_SCAN, AT_UNSCAN, AT_LOG, AT_NET };         /* AT_NET and on: the rows of the list */
 #define AT_FORGET   (AT_NET + 100)              /* and on: the Forget beside a row */  /* what is marked, on the Machine or Network page */
 /* each page's, from the top down */
 static const uint8_t machine_rows[] = { AT_ZONE, AT_LINUX, AT_API, AT_FTP, AT_ACCESS, AT_HOST };
@@ -638,6 +638,8 @@ static const char *const by_hand_keys[4] = { "ip=", "netmask=", "gateway=", "dns
 static void dotted(char out[16], uint32_t address);
 static int address_of(const char *text, uint32_t *out);
 static void report_write(void);
+static int report_make(void);
+static int log_view, log_from;                  /* the popup shows the log, which begins here in the report */
 static void draw_details(volatile uint32_t *tv);
 static h6_access_t access_now;                  /* baremetal/api.txt, the password as a hash */
 static char machine_note[H6_CONFIG_ERR_MAX];
@@ -1360,6 +1362,14 @@ static void choose_machine(int which)
     if (which == AT_DETAILS) {
         machine_note[0] = 0;
         details = AT_SAVE;
+        log_view = 0;
+        return;
+    }
+    if (which == AT_LOG) {                      /* to the log, and back */
+        log_view = !log_view;
+        details = AT_LOG;
+        if (log_view)
+            log_from = report_make();
         return;
     }
     if (which == AT_SHUT) {
@@ -1478,10 +1488,15 @@ static void press_machine(uint8_t k)
         return;
     }
     if (details) {                              /* the popup has the keys until it is shut */
-        if (k == KEY_ESCAPE)
+        if (log_view) {
+            if (k == KEY_ESCAPE || k == KEY_RETURN || k == KEY_ENTER)
+                choose_machine(AT_LOG);
+        } else if (k == KEY_ESCAPE)
             details = 0;
-        else if (k == KEY_LEFT || k == KEY_RIGHT || k == KEY_TAB)
-            details = details == AT_SAVE ? AT_SHUT : AT_SAVE;
+        else if (k == KEY_RIGHT || k == KEY_TAB)
+            details = details == AT_SAVE ? AT_LOG : details == AT_LOG ? AT_SHUT : AT_SAVE;
+        else if (k == KEY_LEFT)
+            details = details == AT_SAVE ? AT_SHUT : details == AT_SHUT ? AT_LOG : AT_SAVE;
         else if (k == KEY_RETURN || k == KEY_ENTER)
             choose_machine(details);
         want_draw = 1;
@@ -4454,6 +4469,7 @@ static void draw_details(volatile uint32_t *tv)
          machine_note[0] ? machine_note : "The report goes to wifi-report.txt on the drive.",
          0, FAINT, PANEL);
     button(tv, left + 24, top + 396, 180, "Save report", details == AT_SAVE, MACHINE, AT_SAVE);
+    button(tv, left + 250, top + 396, 180, "Show log", details == AT_LOG, MACHINE, AT_LOG);
     button(tv, left + 476, top + 396, 180, "Close", details == AT_SHUT, MACHINE, AT_SHUT);
 }
 
@@ -4528,7 +4544,8 @@ static void report_log(char *line, int keep)
     }
 }
 
-static void report_write(void)
+/* the report made afresh: where in it the log begins */
+static int report_make(void)
 {
     static char chunk[512], line[200];
     char value[96];
@@ -4562,7 +4579,40 @@ static void report_write(void)
         }
         from = first + got;
     }
+    return keep;
+}
+
+static void report_write(void)
+{
+    report_make();
     machine_write("baremetal/wifi-report.txt", report, (uint32_t)report_size);
+}
+
+/* the newest of the log, as many lines as the screen takes: for a photograph of it */
+static void draw_log(volatile uint32_t *tv)
+{
+    int left = 40, top = 20, wide = TV_W - 80, high = TV_H - 40, row = GUI_HIGH + 1;
+    int room = (high - 100) / row, lines = 0, at = log_from;
+    char line[160];
+
+    spot_count = 0;
+    box(tv, left, top, wide, high, PANEL, 0);
+    fill(tv, left + 2, top + 2, wide - 4, 3, ACCENT);
+    text(tv, left + 20, top + 14, 700, "Wi-Fi and USB log, BareMetal1200 " H6_VERSION, 1, INK, PANEL);
+    for (int i = log_from; i < report_size; i++)
+        lines += report[i] == '\n';
+    for (; lines > room && at < report_size; at++)
+        lines -= report[at] == '\n';
+    for (int y = top + 46; at < report_size; y += row) {
+        int n = 0;
+        for (; at < report_size && report[at] != '\n'; at++)
+            if (report[at] != '\r' && n < (int)sizeof line - 1)
+                line[n++] = report[at];
+        at++;
+        line[n] = 0;
+        text(tv, left + 20, y, wide - 40, line, 0, INK, PANEL);
+    }
+    button(tv, left + wide - 200, top + high - 44, 180, "Back", 1, MACHINE, AT_LOG);
 }
 
 /* the box a machine's field is typed in */
@@ -4794,7 +4844,9 @@ static void draw(volatile uint32_t *tv)
         button(tv, x, BOX_Y + 360, 260, linux_armed ? "Press again to restart" : "Restart into Linux",
                machine_cursor == AT_LINUX, MACHINE, AT_LINUX);
     }
-    if (page == 4 && details)
+    if (page == 4 && details && log_view)
+        draw_log(tv);
+    else if (page == 4 && details)
         draw_details(tv);
     if (page == 4 && listing)
         draw_list(tv);
