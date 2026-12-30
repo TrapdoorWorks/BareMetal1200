@@ -414,7 +414,24 @@ index b42b7a2..cebc59d 100644
  
      __asm__ volatile("msr VBAR_EL1, %0"::"r"((uintptr_t)&__vectors_start));
      kprintf("[BOOT] VBAR set to %p\n", (uintptr_t)&__vectors_start);
-@@ -1306,6 +1342,12 @@ void boot(void *dtree)
+@@ -1265,6 +1301,16 @@ void boot(void *dtree)
+     platform_post_init();
+ 
+ #ifndef PISTORM_ANY_MODEL
++#ifdef THEA_H6
++    /* no ramdisk is needed: the Kickstart is the one the configuration names, on the stick. A few bytes of nothing
++       take this the same way, and h6_rom_install() below reads the rest */
++    if (initramfs_loc == NULL || initramfs_size == 0)
++    {
++        initramfs_loc = tlsf_malloc(tlsf, 8);
++        initramfs_size = 8;
++        memset(initramfs_loc, 0, 8);
++    }
++#endif
+     if (initramfs_loc != NULL && initramfs_size != 0)
+     {
+         void *image_start, *image_end;
+@@ -1306,6 +1352,12 @@ void boot(void *dtree)
                      ptr = LoadELFFile(image_start, (void*)top_of_ram);
                  }
              }

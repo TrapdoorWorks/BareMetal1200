@@ -1059,8 +1059,27 @@ static void clock_start(void)
             (unsigned)((counter_now(&hz) - start) * 1000 / hz), net_eth_link_now() ? "" : ", no link");
 }
 
+/* trapdoor starts an app from its folder on the stick and names it in the device tree; without that, the files are
+ * in baremetal/ */
+static void home_folder(void)
+{
+    static char folder[128];
+    of_node_t *chosen = dt_find_node("/chosen");
+    of_property_t *p = chosen ? dt_find_property(chosen, "trapdoor,app-folder") : NULL;
+
+    if (!p || !p->op_length || p->op_length >= sizeof folder)
+        return;
+    for (uint32_t i = 0; i < p->op_length; i++)
+        folder[i] = ((const char *)p->op_value)[i];
+    share_set_home(folder);
+    h6_write_set_home(folder);
+    h6_stick_set_home(folder);
+    kprintf("[BOOT] the stick's files are in %s\n", folder);
+}
+
 void platform_post_init()
 {
+    home_folder();
     if (!chip_phys)
         return;
 

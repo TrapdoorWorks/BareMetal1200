@@ -28,6 +28,9 @@ void h6_stick_close(void);
  */
 #define H6_STICK_SLOTS          4
 #define H6_STICK_SIDE(unit)     (H6_STICK_DRIVES + (unit))
+/* h6_stick_open() looks here instead of in "baremetal": see share_set_home() */
+void h6_stick_set_home(const char *folder);
+
 /* the file's length in sectors, or 0 */
 uint32_t h6_stick_file_open(int slot, stick_raw_t raw, const share_entry_t *entry);
 void h6_stick_file_close(int slot);

@@ -53,6 +53,12 @@ void share_root(share_entry_t *out);
  */
 int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out);
 
+/*
+ * Take "baremetal" at the top of the stick to mean this folder, such as "trapdoor/apps/BareMetal" ("" as at the start:
+ * itself). Kept by pointer. h6_write_set_home() and h6_stick_set_home() do the same for writing and for stick_h6.c
+ */
+void share_set_home(const char *folder);
+
 /* start listing a directory: 0, or -1 */
 int share_dir_open(const share_entry_t *dir, share_dir_t *at);
 

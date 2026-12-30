@@ -560,17 +560,10 @@ static int name_is(const char *have, const char *want, uint32_t length)
     return !length && !*have;
 }
 
-int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out)
+/* down from here by the parts of path: 1 found, 0 not there, -1 trouble */
+static int walk(share_entry_t *here, const char *path)
 {
-    share_entry_t here;
     share_dir_t at;
-
-    if (!fs.ready)
-        return -1;
-    if (from)
-        copy((uint8_t *)&here, (const uint8_t *)from, sizeof here);
-    else
-        share_root(&here);
 
     while (*path) {
         uint32_t n = 0;
@@ -581,19 +574,53 @@ int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out
         }
         while (path[n] && path[n] != '/')
             n++;
-        if (!here.directory)
+        if (!here->directory)
             return 0;
-        if (share_dir_open(&here, &at))
+        if (share_dir_open(here, &at))
             return -1;
         do
-            r = share_dir_next(&at, &here);
-        while (r == 1 && !name_is(here.name, path, n));
+            r = share_dir_next(&at, here);
+        while (r == 1 && !name_is(here->name, path, n));
         if (r != 1)
             return r;
         path += n;
     }
-    copy((uint8_t *)out, (const uint8_t *)&here, sizeof here);
     return 1;
+}
+
+static const char *home = "";
+
+void share_set_home(const char *folder)
+{
+    home = folder;
+}
+
+int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out)
+{
+    static const char own[] = "baremetal";
+    share_entry_t here;
+    uint32_t n = 0;
+
+    if (!fs.ready)
+        return -1;
+    if (from)
+        copy((uint8_t *)&here, (const uint8_t *)from, sizeof here);
+    else
+        share_root(&here);
+
+    /* started from an app's folder: what we call "baremetal" at the top of the stick is that folder */
+    while (own[n] && path[n] == own[n])
+        n++;
+    if (home[0] && here.cluster == fs.root && !own[n] && (!path[n] || path[n] == '/')) {
+        int r = walk(&here, home);
+        if (r != 1)
+            return r;
+        path += n;
+    }
+    int r = walk(&here, path);
+    if (r == 1)
+        copy((uint8_t *)out, (const uint8_t *)&here, sizeof here);
+    return r;
 }
 
 /* ---- files ---- */

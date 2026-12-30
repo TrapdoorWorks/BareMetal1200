@@ -1384,6 +1384,13 @@ static int check_name(const char *name, uint32_t *length)
     return 0;
 }
 
+static const char *home = "";
+
+void h6_write_set_home(const char *folder)
+{
+    home = folder;
+}
+
 /* check the file's name, find the volume and walk to the file's folder; the name is left in *file, *length */
 static int open_parent(const char *path, const char **file, uint32_t *length)
 {
@@ -1399,7 +1406,23 @@ static int open_parent(const char *path, const char **file, uint32_t *length)
         return found ? -1 : fail("no FAT32 or exFAT volume");
     if (safe_to_write() || open_root())
         return -1;
-    for (const char *p = path; p < name;) {
+    const char *p = path;
+    static const char own[] = "baremetal/";
+    uint32_t k = 0;
+    while (own[k] && path[k] == own[k])
+        k++;
+    if (home[0] && !own[k]) {                /* share_set_home(): the app's folder, for writing too */
+        for (const char *h = home; *h;) {
+            uint32_t m = 0;
+            while (h[m] && h[m] != '/')
+                m++;
+            if (m && open_folder(h, m))
+                return -1;
+            h += m + (h[m] == '/');
+        }
+        p += k;
+    }
+    while (p < name) {
         uint32_t m = 0;
         while (p[m] != '/')
             m++;
