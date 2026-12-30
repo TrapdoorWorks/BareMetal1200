@@ -4,7 +4,7 @@
   python3 scripts/mkmanual.py [version] [--out FILE]
 
 Chapters are manual/NN-name.md (sorted by name; manual/metadata.yaml has the title page data, manual/manual.css the layout).
-Needs pandoc and WeasyPrint (pip install weasyprint) on the PATH / in Python. Output default: release/emu68-h6-fel-<version>-manual.pdf.
+Needs pandoc and WeasyPrint (pip install weasyprint) on the PATH / in Python. Output default: release/baremetal-<version>-manual.pdf.
 Exit code 2 when a tool is missing.
 """
 import datetime
@@ -61,7 +61,7 @@ def main():
         del args[i:i + 2]
     ver = args[0] if args else "dev"
     if out is None:
-        out = os.path.join(ROOT, "release", "emu68-h6-fel-%s-manual.pdf" % ver)
+        out = os.path.join(ROOT, "release", "baremetal-%s-manual.pdf" % ver)
     sys.exit(build(ver, out))
 
 

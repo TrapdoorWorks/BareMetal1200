@@ -1,19 +1,18 @@
 # Storage
 
-## The stick layout
+## The app folder
 
-Everything lives under a `baremetal` folder at the root of the USB stick (FAT32 or exFAT):
+Everything is in the app folder, `trapdoor\apps\baremetal1200\` on the USB stick (FAT32 or exFAT):
 
-    baremetal/
-      roms/            Kickstart ROM images
-      harddrives/       hard drive images (.hdf, fixed .vhd)
-      floppies/         floppy disk images (.adf)
-      configs/          named configurations (NAME.cfg) and default.txt
-      shared/           the folder exposed to the Amiga as Shared:
-      time.txt          the time zone (utc=±HH:MM)
+    roms/            Kickstart ROM images
+    harddrives/      hard drive images (.hdf, fixed .vhd), or folders used as drives
+    floppies/        floppy disk images (.adf)
+    configs/         named configurations (NAME.cfg) and default.txt
+    shared/          the folder the Amiga sees as Shared:
+    time.txt         the time zone (utc=±HH:MM)
 
-A configuration's paths (`kickstart=`, `harddrive=`, `df0=`, `shared=`, and so on) are all relative to `baremetal/`,
-so `kickstart=roms/kick31.rom` means `baremetal/roms/kick31.rom` on the stick.
+Make the folders you need. A configuration's paths (`kickstart=`, `harddrive=`, `df0=`, `shared=`, and so on) are all
+relative to the app folder.
 
 ## Hard drive
 
@@ -26,7 +25,7 @@ Device 1). The image is read and written in place on the stick, so keep a backup
 A growing (dynamic) VHD, as WinUAE or Amiga Forever create by default, has to be converted to a fixed VHD first,
 since the drive emulation writes into the image file in place and cannot grow it:
 
-    python stick/make-drive.py system.vhd E:/baremetal/harddrives/drive.vhd
+    python stick/make-drive.py system.vhd E:/trapdoor/apps/baremetal1200/harddrives/drive.vhd
 
 The stick has to be in at power-on, as do the keyboard and mouse. **Pull the stick out, or switch the machine off,
 only after disk activity has stopped** — writes go straight to the image file's sectors on the stick, so removing it
@@ -36,7 +35,7 @@ see Configuration.)
 
 ## Floppy disks
 
-Floppy disk images (`.adf`, 880 KB) go in `baremetal/floppies/`. A configuration's `df0`-`df3` keys name which image
+Floppy disk images (`.adf`, 880 KB) go in `floppies/`. A configuration's `df0`-`df3` keys name which image
 is in which drive at startup, and `floppydrives` says how many drives the machine has (1 to 4; 2 by default). From
 the running Amiga, keys 0 to 3 at THE A1200's own keyboard open the floppy-swap part of the on-screen menu for that
 drive, to change or eject the disk.
@@ -45,9 +44,21 @@ Floppy images are read once when the stick is scanned, then written to directly 
 each track is saved as soon as it's finished, in the order the Amiga wrote it, so a power cut mid-write leaves the
 image in a state a real floppy drive could also have left it in, never a mix of old and new data for one track.
 
+## A folder as a drive
+
+A configuration's Device 0 or Device 1 can be a folder directly in `harddrives` (one with no `.vhd` or `.hdf` in it).
+The Amiga sees it as `DH0:` or `DH1:`, named after the folder, and boots from it if it has `S/Startup-Sequence`. The
+protection flags and comments the stick cannot hold are kept in `NAME.uaem` files beside the files, as FS-UAE writes
+them.
+
+## Checkpoints
+
+For a `.vhd` drive, with the Amiga off, the Storage tab can take a checkpoint, go back to it (Revert) or keep the
+changes (Merge). Changes go into `NAME.avhd` beside the drive. While a drive has a checkpoint, do not let anything else
+write its `.vhd`.
+
 ## The Shared: volume
 
-A folder on the stick, named by a configuration's `shared=` key (by default `baremetal/shared`), is exposed to the
-Amiga as the read-only AmigaDOS volume `Shared:`. It behaves as an ordinary Amiga volume — folders, file names,
-protection bits — read from the real files on the stick. `sharedboot` sets its priority as a bootable device, the
-same role `DEVS:` boot priorities play on a real Amiga; by default it cannot be booted from.
+A folder on the stick, named by a configuration's `shared=` key (by default `shared`), is exposed to the Amiga as the
+AmigaDOS volume `Shared:`. The Amiga can read and write it: it changes the real files on the stick, so keep copies of
+what matters. `sharedboot` sets its priority as a boot device; by default it cannot be booted from.

@@ -1,0 +1,9 @@
+Where the source of the program in this download is
+==================================================
+
+bin/Emu68.img (BareMetal1200)    GPL-2.0, with parts under MPL-2.0 and BSD licences
+  https://github.com/TrapdoorWorks/BareMetal1200
+  at the commit or release VERSION.txt names, with its submodules.
+
+The licence texts are LICENSE.txt (GPL-2.0) and the files in licenses.
+No Kickstart, AmigaOS or other Amiga software is included.

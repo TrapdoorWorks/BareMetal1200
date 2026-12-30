@@ -1,5 +1,8 @@
 # fel
 
+For developing: starts a build from a PC. Releases no longer carry it; installing and starting are
+[trapdoor](https://github.com/TrapdoorWorks/trapdoor)'s job. The description of the kit below is of releases up to 0.1.0.
+
 The files that make up the released "FEL kit": everything needed to start Emu68 (or
 just the boot loader) on THE A1200 over Allwinner's FEL USB recovery mode, from a PC,
 without writing anything to the machine's NAND.
@@ -28,7 +31,7 @@ temporary file (`%TEMP%\emu68-rom-adf.bin`) before sending it — doubling a 256
 first so the result is 512 KB, since the ROM is mirrored up to that size.
 
 Drive lights report progress: both on once the boot loader has set up the picture, one
-off once Emu68 has started, both off once Emu68 has found (loaded) the test picture.
+off once Emu68 has started, both off once Emu68 has found (loaded) the Kickstart.
 
 ## hdmi.cmd
 

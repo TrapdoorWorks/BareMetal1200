@@ -1,9 +1,9 @@
-# Emu68 for the H6, with what is needed to start it over FEL. Nothing here writes to a machine.
+# Emu68 for the H6, packed as a trapdoor app folder. Nothing here writes to a machine.
 name: build
 
 on:
   push:
-    paths: ['h6/**', 'hdmi/**', 'm68k/**', 'fel/**', 'Emu68', 'aga', '.gitmodules', 'build.sh', 'fel/start.cmd', 'fel/uEnv-*.txt', 'LICENSE', '.github/workflows/build.yml']
+    paths: ['h6/**', 'm68k/**', 'app/**', 'Emu68', 'aga', '.gitmodules', 'build.sh', 'LICENSE', '.github/workflows/build.yml']
   workflow_dispatch:
   workflow_call:                 # release.yml builds through this, with the version it is releasing
     inputs:
@@ -28,49 +28,27 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build device-tree-compiler xxd \
             gcc-15-aarch64-linux-gnu g++-15-aarch64-linux-gnu gcc-15-powerpc-linux-gnu g++-15-powerpc-linux-gnu \
-            gcc-aarch64-linux-gnu binutils-m68k-linux-gnu flex bison bc swig python3-dev python3-setuptools libssl-dev uuid-dev
+            gcc-aarch64-linux-gnu binutils-m68k-linux-gnu
           # Emu68 runs big-endian; Ubuntu ships the headers for little-endian only (Emu68's own build does this too)
           sudo cp /usr/aarch64-linux-gnu/include/gnu/stubs-lp64.h /usr/aarch64-linux-gnu/include/gnu/stubs-lp64_be.h
       - name: Build
         run: sh build.sh
       - name: The 68000 test program
         run: sh m68k/build.sh
-      # the slowest part, and it only changes with hdmi/ (build.sh there pins the trapdoor-linux commit)
-      - name: The boot loader with HDMI, if built before
-        id: uboot
-        uses: actions/cache@v6
-        with:
-          path: out/hdmi/u-boot-fel.bin
-          key: uboot-hdmi-${{ runner.os }}-${{ hashFiles('hdmi/**') }}
-      - name: The boot loader with HDMI
-        if: steps.uboot.outputs.cache-hit != 'true'
-        run: bash hdmi/build.sh
-      - name: The device tree and FEL tool
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # trapdoor starts it from the stick: the download unzips to trapdoor/apps/baremetal1200 on it. Whoever gets
+      # the program gets its licences, and is told where the source is
+      - name: The app folder
         run: |
-          gh release download v1.0.0 -R TrapdoorWorks/trapdoor-linux -p 'trapdoor-1.0.0-pc.zip' -p SHA256SUMS.txt -D dl
-          (cd dl && grep ' trapdoor-1.0.0-pc.zip$' SHA256SUMS.txt | sha256sum -c -)
-          unzip -q dl/trapdoor-1.0.0-pc.zip -d dl/pc
-          mkdir -p fel-kit
-          cp out/Emu68.img fel/start.cmd fel/uEnv-stick.txt fel/uEnv-emu68-rom.txt fel/uEnv-emu68-rom-adf.txt fel-kit/
-          cp out/hdmi/u-boot-fel.bin fel-kit/
-          for f in thea1200.dtb sunxi-fel.exe; do cp "$(find dl/pc -name $f | head -1)" fel-kit/; done
-      # whoever gets the programs gets their licences, and is told where the source is
-      - name: Licences
-        run: |
-          mkdir -p fel-kit/licenses
-          cp LICENSE fel-kit/LICENSE.txt
-          cp fel/SOURCES.txt fel-kit/
-          cp Emu68/LICENSE fel-kit/licenses/Emu68-MPL-2.0.txt
-          cp h6/lwip/COPYING fel-kit/licenses/lwIP-BSD.txt
-          cp aga/THIRD_PARTY_NOTICES.md fel-kit/licenses/AGA-third-party-notices.md
-          cp aga/machine/package/UAE-WinUAE-notice.txt fel-kit/licenses/
-          sed -n '1,/\*\//p' h6/gui_font.h > fel-kit/licenses/DejaVu-font.txt
-          # linked into sunxi-fel.exe (libusb), and the firmware inside the boot loader (the commit hdmi/ builds)
-          cp /usr/share/common-licenses/LGPL-2.1 fel-kit/licenses/LGPL-2.1.txt
-          curl -fsSL -o fel-kit/licenses/TF-A-BSD-3-Clause.rst \
-            https://raw.githubusercontent.com/ARM-software/arm-trusted-firmware/1d5aa939bc8d3d892e2ed9945fa50e36a1a924cc/docs/license.rst
+          app=kit/trapdoor/apps/baremetal1200
+          mkdir -p $app/bin $app/licenses
+          cp -r app/. $app/
+          cp out/Emu68.img $app/bin/
+          cp LICENSE $app/LICENSE.txt
+          cp Emu68/LICENSE $app/licenses/Emu68-MPL-2.0.txt
+          cp h6/lwip/COPYING $app/licenses/lwIP-BSD.txt
+          cp aga/THIRD_PARTY_NOTICES.md $app/licenses/AGA-third-party-notices.md
+          cp aga/machine/package/UAE-WinUAE-notice.txt $app/licenses/
+          sed -n '1,/\*\//p' h6/gui_font.h > $app/licenses/DejaVu-font.txt
       - name: Version
         id: version
         env:
@@ -78,10 +56,12 @@ jobs:
         run: |
           # a release has exactly its version; any other build says which commit it is
           v=${RELEASE:-$(cat VERSION)+${GITHUB_SHA::7}}
-          echo "$v" > fel-kit/VERSION.txt
-          echo "name=emu68-h6-fel-${v/+/-}" >> "$GITHUB_OUTPUT"
+          app=kit/trapdoor/apps/baremetal1200
+          echo "$v" > $app/VERSION.txt
+          sed -i "1s/@@VERSION@@/$v/" $app/README.txt
+          echo "name=baremetal-${v/+/-}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.version.outputs.name }}
-          path: fel-kit/
+          path: kit/
           if-no-files-found: error

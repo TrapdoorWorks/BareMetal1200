@@ -1,25 +1,5 @@
 # Reference
 
-## start.cmd options
-
-Run from the folder you unzipped the kit into, with THE A1200 already in FEL mode:
-
-| Command | Runs |
-|---|---|
-| `start.cmd` | BareMetal1200, with the Kickstart and configuration on your USB stick |
-| `start.cmd rom c:\path\to\kick.rom` | boots your own Kickstart ROM image (256 or 512 KB, not encrypted) |
-| `start.cmd rom c:\path\to\kick.rom disk.adf` | the same, with an 880 KB floppy disk image placed in DF0, write protected |
-
-None of these write anything to THE A1200's NAND flash.
-
-## Drive activity lights, as status during start.cmd
-
-| Lights | Means |
-|---|---|
-| Both on | the boot loader has set up the HDMI picture and is handing off to Emu68 |
-| One goes off | Emu68 has started |
-| Both off | Emu68 found what it needed (the Kickstart, if one was sent) |
-
 ## Keys, at the running machine
 
 | Key | Does |
@@ -37,7 +17,7 @@ None of these write anything to THE A1200's NAND flash.
 | `.adf` | an Amiga floppy disk image, 880 KB |
 | `.hdf` | a raw hard drive image with a rigid disk block |
 | `.vhd` | a Virtual Hard Disk image; must be a **fixed** VHD (convert a dynamic one with `stick/make-drive.py`) |
-| `.cfg` | a named configuration (`baremetal/configs/NAME.cfg`) |
+| `.cfg` | a named configuration (the app folder's `configs/NAME.cfg`) |
 
 ## Where to look next
 

@@ -116,7 +116,8 @@ stick). Also builds on a PC (`idetest/`).
 - **`usb_h6.c`/`.h`** — the USB host driver: the H6's DesignWare-based xHCI controller, one hub, keyboard/mouse
   (boot protocol), HID/XInput gamepads (decoded by `pad_h6.c`), one mass-storage stick and one Ethernet adapter
   (transport for `ecm_h6.c`). Polled, no interrupts — `usb_h6_poll()` must be called regularly. Explicitly not
-  handled: hotplug after boot, a second controller or stick, isochronous transfers.
+  handled: a second stick, isochronous transfers. **`ehci_h6.c`** and **`ohci_h6.c`** drive the leftmost and the
+  internal socket, which are not on that controller.
 - **`keys_h6.c`/`.h`** — turns USB keyboard reports into Amiga key codes, fed to the Amiga one byte at a time
   through CIA-A's serial register, each waiting for acknowledgement before the next.
 - **`joy_h6.c`/`.h`** and **`pad_h6.c`/`.h`** — which port (mouse's port 0 / joystick's port 1) each USB pad drives,
@@ -165,7 +166,7 @@ urgent/out-of-band data, and a couple of AmiTCP-specific table-size quirks), not
   `Signal()`. `h6_bsd_allow_network()` lets a configuration (`config_h6.c`'s `network` field) turn the board off
   entirely without `bsd_h6.c` needing to know what a configuration is — the PC test harness (`bsdtest/`) links
   `bsd_h6.c` alone and never calls that setter, so it keeps running with the board always on, its old behaviour.
-- **`net/net_host.h`** is the contract `bsd_h6.c` requires of a TCP/IP stack (non-blocking, one call at a time under
+- **`net_host.h`** is the contract `bsd_h6.c` requires of a TCP/IP stack (non-blocking, one call at a time under
   the machine's lock, BSD-numbered errors, plain-integer addresses/ports). **`net/net_lwip.c`/`.h`** implements it
   on top of lwIP.
 - **`net/net.h`/`net.c`** is a non-blocking socket layer wrapping lwIP's raw API: Ethernet interface, DHCP or
@@ -182,8 +183,7 @@ urgent/out-of-band data, and a couple of AmiTCP-specific table-size quirks), not
 - **`wifi_h6.c`** drives a Realtek RTL8188EU (registers and their order from Linux's `rtl8xxxu`), with its firmware read
   from `baremetal/firmware/rtl8188eufw.bin`; **`wifi_sta_h6.c`** and **`wifi_crypto_h6.c`** join a WPA2 network.
   `start_h6.c` does the listening and joining, both at start and for the screen's Scan, Join now and Disconnect.
-- **`net/net_port_h6.c`** is the bare-metal side of `net_port.h` (locking, entropy from the cycle counter) — per its
-  own comment, **not yet tried on a machine**. `net/net_libc.c` fills in the handful of libc functions lwIP needs
+- **`net/net_port_h6.c`** is the bare-metal side of `net_port.h` (locking, entropy from the cycle counter) . `net/net_libc.c` fills in the handful of libc functions lwIP needs
   that Emu68 doesn't provide.
 - **`net/lwipopts.h`**, **`net/net_config.h`**, **`net/arch/cc.h`** are lwIP 2.2.1 configuration: no OS, IPv4 only,
   raw API, everything statically allocated, AArch64 big-endian target description.
