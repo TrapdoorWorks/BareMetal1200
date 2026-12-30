@@ -167,7 +167,7 @@ typedef struct {
     void (*settings_get)(void *ctx, api_settings_info_t *out);
     /* name: timezone, hostname, ssid, passphrase, api, ftp or password; value is printable ASCII, maybe empty */
     int (*settings_set)(void *ctx, const char *name, const char *value, char *err);
-    /* restart the A1200 into Linux, as carefully as reboot */
+    /* leave for trapdoor's menu (a restart), as carefully as reboot */
     int (*linux_restart)(void *ctx, char *err);
     /* open or close the menu on the A1200's screen (h6_menu_toggle()) */
     int (*menu)(void *ctx, char *err);

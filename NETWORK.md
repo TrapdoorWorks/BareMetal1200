@@ -74,8 +74,8 @@ While a file is being uploaded over FTP, changes from the web page and API are r
 
 ## Restarting from the network
 
-A restart goes back to trapdoor, which waits for the power button: BareMetal1200 does not come back by itself. The
-Machine tab's **Restart into Linux** is for trapdoor-linux's boot loader; under trapdoor it is a restart like any other.
+BareMetal1200 does not come back by itself after a restart. The Machine tab's **Exit to trapdoor** (and any restart)
+goes to trapdoor's menu; a trapdoor older than the one that added this waits for the power button first.
 
 ## Wi-Fi
 
@@ -122,7 +122,7 @@ far it is.
 
 `GET /v1/settings` answers with the time zone, name, Wi-Fi network and the Web/API and FTP switches; a passphrase or
 password is never given out. `PUT /v1/settings/NAME` sets `timezone` (minutes from UTC), `hostname`, `ssid`,
-`passphrase`, `api`, `ftp` or `password`, with the value as the body. `PUT /v1/machine:linux` restarts into Linux, and `PUT /v1/machine:menu` opens or closes the menu
+`passphrase`, `api`, `ftp` or `password`, with the value as the body. `PUT /v1/machine:linux` exits to trapdoor, and `PUT /v1/machine:menu` opens or closes the menu
 on the A1200's screen.
 
 ## A key for a program on your PC

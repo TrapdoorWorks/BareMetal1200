@@ -844,10 +844,10 @@ function drawMachine() {
         line("Screenshot", screenshot, "Shows what is on the A1200's TV now."),
         shot ? make("a", { href: shot, download: "a1200.bmp", className: "shot" }, [make("img", { src: shot, alt: "The A1200's screen" })]) : null,
         line("Restart A1200", reboot, "Restarts the whole machine, BareMetal1200 too. This page waits for it."),
-        line("Restart into Linux", function () {
-            if (window.confirm("Restart into Linux?\nThis page stops working until BareMetal1200 is started again."))
-                act(api("PUT", "/v1/machine:linux"), "Restarting into Linux.");
-        }, "The web page, API and FTP are BareMetal1200's: they are gone in Linux.")]);
+        line("Exit to trapdoor", function () {
+            if (window.confirm("Exit to trapdoor?\nThis page stops working until BareMetal1200 is started again."))
+                act(api("PUT", "/v1/machine:linux"), "Exiting to trapdoor.");
+        }, "The web page, API and FTP are BareMetal1200's: they are gone in trapdoor.")]);
     return make("section", {}, [box, settings ? drawMachineSettings() : null]);
 }
 

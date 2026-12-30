@@ -1262,7 +1262,7 @@ static void type_machine(uint8_t k, int shift)
     want_draw = 1;
 }
 
-/* restarting loses what the Amiga has not saved, so it takes two presses */
+/* leaving loses what the Amiga has not saved, so it takes two presses */
 static void ask_linux(void)
 {
     if (linux_armed)
@@ -4841,7 +4841,7 @@ static void draw(volatile uint32_t *tv)
         text(tv, right, BOX_Y + 228, 456, "Name on the network", 1, INK, PANEL);
         field(tv, right, BOX_Y + 259, 70, 380, 30, "Name", host, AT_HOST);
         text(tv, right, BOX_Y + 295, 456, "Sent to the router, which may know it by this.", 0, FAINT, PANEL);
-        button(tv, x, BOX_Y + 360, 260, linux_armed ? "Press again to restart" : "Restart into Linux",
+        button(tv, x, BOX_Y + 360, 260, linux_armed ? "Press again to exit" : "Exit to trapdoor",
                machine_cursor == AT_LINUX, MACHINE, AT_LINUX);
     }
     if (page == 4 && details && log_view)

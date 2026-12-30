@@ -169,7 +169,7 @@ async function press(label, which = 0, root = ids.view) {
     assert(calls[0].url === "/v1/machine:menu");
     calls.length = 0;
     assert(buttons("Screenshot").length === 1);
-    await press("Restart into Linux");
+    await press("Exit to trapdoor");
     assert(calls[0].url === "/v1/machine:linux");
     await save("Password", "right");
     assert(calls[0].url === "/v1/settings/password" && calls[0].body === "right");

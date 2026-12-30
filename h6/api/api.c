@@ -9,7 +9,7 @@
  *   GET  /v1/info
  *   GET  /v1/settings                 what the screen's Machine tab has
  *   PUT  /v1/settings/NAME            timezone, hostname, ssid, passphrase, api, ftp, password; the body is the value
- *   PUT  /v1/machine:linux            restart into Linux
+ *   PUT  /v1/machine:linux            exit to trapdoor (the name is from when it went to Linux)
  *   PUT  /v1/machine:menu             open or close the menu on the screen
  *   PUT  /v1/machine:reset, :reboot, :poweroff, :poweron
  *   GET  /v1/drives                   the floppy drives, and under "hardDrives" hd0 and hd1 with their checkpoints
