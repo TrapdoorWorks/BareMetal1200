@@ -3995,7 +3995,7 @@ static void draw_configs(volatile uint32_t *tv)
             button(tv, x + 250, at + 110, 120, "OK", 1, YES, 0);
         } else if (setup_asking) {
             text(tv, x + 20, at + 20, 480, "Set up this stick for BareMetal1200?", 1, INK, PANEL);
-            text(tv, x + 20, at + 62, 480, "Makes the baremetal folder, and what goes inside it.", 0, INK, PANEL);
+            text(tv, x + 20, at + 62, 480, "Makes the folders that go inside it.", 0, INK, PANEL);
             button(tv, x + 250, at + 110, 120, "Set up", 1, YES, 0);
         } else {
             text(tv, x + 20, at + 20, 480, "Delete this configuration?", 1, INK, PANEL);
@@ -4070,7 +4070,7 @@ static void draw_hardfiles(volatile uint32_t *tv)
 
     box(tv, left, top_y, left_w, 30 + rows * ROW_H + 8, FIELD, 1);
     fill(tv, left + 2, top_y + 2, left_w - 4, 26, TITLE);
-    text(tv, left + 36, top_y + 4, 340, hf_adf ? "File in baremetal/floppies" : "File in baremetal/harddrives", 0, FAINT, TITLE);
+    text(tv, left + 36, top_y + 4, 340, hf_adf ? "File in floppies" : "File in harddrives", 0, FAINT, TITLE);
     text(tv, left + 380, top_y + 4, 80, "Size", 0, FAINT, TITLE);
     text(tv, left + 500, top_y + 4, 200, "Used by", 0, FAINT, TITLE);
     for (int i = 0; i < rows && first + i < hf_count; i++) {
@@ -4451,7 +4451,7 @@ static void draw_details(volatile uint32_t *tv)
         text(tv, left + 176, top + 62 + i * 31, 480, line, 0, INK, PANEL);
     }
     text(tv, left + 24, top + 354, 632, !usb_h6_disk_sectors() ? "Plug in a USB drive to save a report." :
-         machine_note[0] ? machine_note : "The report goes to baremetal/wifi-report.txt on the drive.",
+         machine_note[0] ? machine_note : "The report goes to wifi-report.txt on the drive.",
          0, FAINT, PANEL);
     button(tv, left + 24, top + 396, 180, "Save report", details == AT_SAVE, MACHINE, AT_SAVE);
     button(tv, left + 476, top + 396, 180, "Close", details == AT_SHUT, MACHINE, AT_SHUT);

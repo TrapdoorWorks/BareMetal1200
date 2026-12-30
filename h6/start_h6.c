@@ -560,7 +560,7 @@ static void wifi_wake(void)
             share_read(&file, 0, firmware, (uint32_t)file.size) != (int32_t)file.size) {
             wifi_said = "No firmware on the stick.";
             d_firmware = "no firmware file on the USB drive";
-            kprintf("[WIFI] no firmware: put rtl8188eufw.bin in baremetal/firmware/ on the stick\n");
+            kprintf("[WIFI] no firmware: put rtl8188eufw.bin in the firmware folder on the stick\n");
             return;
         }
         firmware_size = (uint32_t)file.size;
@@ -696,7 +696,7 @@ static void drive_from_stick(void)
     else
         sectors = share_open(h6_setup_raw) ? 0 : checkpointed_from_stick();
     if (!sectors) {
-        kprintf("[H6] no baremetal/drive.hdf or fixed drive.vhd on the stick\n");
+        kprintf("[H6] no drive.hdf or fixed drive.vhd on the stick\n");
         return;
     }
     h6_ide_attach_disk(0, sectors, drive_rw);

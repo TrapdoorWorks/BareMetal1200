@@ -196,7 +196,7 @@ static int locate(const char *path, place_t *out, const char **why)
     if (latin1(path, wanted, sizeof wanted - ROOT_LENGTH - 1))
         return refuse(why, 553, "That name cannot be used");
     if (share_lookup(0, ROOT, &out->entry) != 1 || !out->entry.directory)
-        return refuse(why, 550, "No baremetal folder on the stick");
+        return refuse(why, 550, "No Bare Metal folder on the stick");
     copy(out->full, ROOT, ROOT_LENGTH + 1);
     out->exists = 1;
 
@@ -511,7 +511,7 @@ static int speed_test(const char **why)
     if (r)
         return r;
     if (share_lookup(0, SPEED_FILE, &e) == 1)
-        return refuse(why, 550, "baremetal/speed.tmp is there already: delete it first");
+        return refuse(why, 550, "speed.tmp is there already: delete it first");
 
     h6_store_hold(1);
     uint64_t began = milliseconds(), writing = 0;
