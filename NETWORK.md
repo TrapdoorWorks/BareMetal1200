@@ -1,5 +1,7 @@
 # Network features
 
+Paths written `baremetal/...` here are in the app's folder on the stick, `trapdoor/apps/baremetal1200/`.
+
 With a USB Ethernet or Wi-Fi adapter the A1200 gets an address and answers as `a1200` and `a1200.local`. The name can
 be changed on the settings screen's Machine tab.
 
@@ -70,25 +72,21 @@ changes, and writing it can corrupt the drive when the checkpoint is merged or u
 
 While a file is being uploaded over FTP, changes from the web page and API are refused.
 
-## Restarting into Linux
-
-The Machine tab has **Restart into Linux** (press it twice).
-
 ## Restarting from the network
 
-A restart comes back into BareMetal1200 only with a boot loader that knows how (trapdoor-linux, a version after 1.3.0,
-installed rather than updated). With an older one it starts Linux.
+A restart goes back to trapdoor, which waits for the power button: BareMetal1200 does not come back by itself. The
+Machine tab's **Restart into Linux** is for trapdoor-linux's boot loader; under trapdoor it is a restart like any other.
 
 ## Wi-Fi
 
-The driver is for adapters with these Realtek chips. Others are not supported yet. The kit has both chips' firmware in its
-`firmware` folder: copy that folder into `baremetal` on the stick. (It is Realtek's, as
-[linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) distributes it.)
+The driver is for adapters with these Realtek chips. Others are not supported yet. The download has both chips'
+firmware in the app folder's `firmware/` (it is Realtek's, as
+[linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) distributes it).
 
-| Chip | USB ID | Firmware on the stick |
+| Chip | USB ID | Firmware |
 |---|---|---|
-| RTL8188EU, EUS | `0bda:8179`, or Edimax's `7392:b811` | `baremetal/firmware/rtl8188eufw.bin` (linux-firmware's `rtlwifi/`) |
-| RTL8188CUS (not yet working on a machine) | `0bda:8176` | `baremetal/firmware/rtl8192cufw_TMSC.bin` (linux-firmware's `rtlwifi/`) |
+| RTL8188EU, EUS | `0bda:8179`, or Edimax's `7392:b811` | `firmware/rtl8188eufw.bin` |
+| RTL8188CUS | `0bda:8176` | `firmware/rtl8192cufw_TMSC.bin` |
 
 1. On the Network tab, make **Wi-Fi** the preferred interface.
 2. **Scan** lists the networks in range (the Amiga waits a few seconds). Pick yours, or type its name in **SSID**: a

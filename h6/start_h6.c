@@ -564,7 +564,7 @@ static void wifi_wake(void)
             share_read(&file, 0, firmware, (uint32_t)file.size) != (int32_t)file.size) {
             wifi_said = "No firmware on the stick.";
             d_firmware = "no firmware file on the USB drive";
-            kprintf("[WIFI] no firmware: put %s in baremetal/ on the stick\n", file_name);
+            kprintf("[WIFI] no firmware: put %s on the stick\n", file_name);
             return;
         }
         firmware_size = (uint32_t)file.size;
@@ -703,7 +703,7 @@ static void drive_from_stick(void)
     else
         sectors = share_open(h6_setup_raw) ? 0 : checkpointed_from_stick();
     if (!sectors) {
-        kprintf("[H6] no baremetal/drive.hdf or fixed drive.vhd on the stick\n");
+        kprintf("[H6] no drive.hdf or fixed drive.vhd on the stick\n");
         return;
     }
     h6_ide_attach_disk(0, sectors, drive_rw);
@@ -1066,8 +1066,27 @@ static void clock_start(void)
             (unsigned)((counter_now(&hz) - start) * 1000 / hz), net_eth_link_now() ? "" : ", no link");
 }
 
+/* trapdoor starts an app from its folder on the stick and names it in the device tree; without that, the files are
+ * in baremetal/ */
+static void home_folder(void)
+{
+    static char folder[128];
+    of_node_t *chosen = dt_find_node("/chosen");
+    of_property_t *p = chosen ? dt_find_property(chosen, "trapdoor,app-folder") : NULL;
+
+    if (!p || !p->op_length || p->op_length >= sizeof folder)
+        return;
+    for (uint32_t i = 0; i < p->op_length; i++)
+        folder[i] = ((const char *)p->op_value)[i];
+    share_set_home(folder);
+    h6_write_set_home(folder);
+    h6_stick_set_home(folder);
+    kprintf("[BOOT] the stick's files are in %s\n", folder);
+}
+
 void platform_post_init()
 {
+    home_folder();
     if (!chip_phys)
         return;
 

@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * A timer interrupt every millisecond, so the chips and CIA timers run while the 68000 does not touch them. It comes
  * from the CPU's virtual timer through the GIC (version 2). Emu68 runs the translated 68000 code with interrupts off;

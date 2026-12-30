@@ -80,7 +80,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: ${{ needs.build.outputs.name }}
-          path: fel-kit
+          path: kit
       - name: Install the manual tools (pandoc, WeasyPrint)
         run: |
           sudo apt-get update
@@ -93,18 +93,18 @@ jobs:
           PRE: ${{ inputs.prerelease }}
         run: |
           set -e
-          (cd fel-kit && zip -r "../emu68-h6-fel-$V.zip" .)
-          python3 scripts/mkmanual.py "$V" --out "emu68-h6-fel-$V-manual.pdf"
-          sha256sum emu68-h6-fel-$V.zip emu68-h6-fel-$V-manual.pdf > SHA256SUMS.txt
+          (cd kit && zip -r "../baremetal-$V.zip" .)
+          python3 scripts/mkmanual.py "$V" --out "baremetal-$V-manual.pdf"
+          sha256sum baremetal-$V.zip baremetal-$V-manual.pdf > SHA256SUMS.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "v$V" -m "BareMetal1200 $V"
           git push origin "v$V"
           FLAGS=""
           [ "$PRE" = "true" ] && FLAGS="--prerelease"
-          gh release create "v$V" emu68-h6-fel-$V.zip emu68-h6-fel-$V-manual.pdf SHA256SUMS.txt \
+          gh release create "v$V" baremetal-$V.zip baremetal-$V-manual.pdf SHA256SUMS.txt \
             --title "BareMetal1200 $V" $FLAGS \
-            --notes "For Windows. Unzip emu68-h6-fel-$V.zip onto a PC, connect HDMI and a USB cable to THE A1200, put it in FEL mode, then run start.cmd. It starts from your USB stick, which needs your own Kickstart as baremetal/roms/kick31.rom. Nothing is written to the NAND. start.cmd rom c:\\path\\kick.rom takes the Kickstart from the PC instead. Read emu68-h6-fel-$V-manual.pdf for the full user guide."
+            --notes "An app for trapdoor (https://github.com/TrapdoorWorks/trapdoor, 1.0.0 or later). Unzip baremetal-$V.zip onto the top of your trapdoor USB stick, put your own Kickstart in trapdoor/apps/baremetal1200/roms, and pick Bare Metal A1200 from trapdoor's menu. baremetal-$V-manual.pdf is the user guide."
       # the VERSION file names the last release, so that the builds after it carry its number; not for a pre-release
       - name: Record the version
         if: ${{ !inputs.prerelease && !contains(needs.version.outputs.version, '-') }}

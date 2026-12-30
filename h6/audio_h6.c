@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * Paula's sound over HDMI on the H6, at 48 kHz: the chip core's samples go into a ring in memory, a DMA channel goes round
  * the ring for ever into I2S1, and I2S1 feeds the HDMI controller. The boot loader starts HDMI as DVI, which carries no

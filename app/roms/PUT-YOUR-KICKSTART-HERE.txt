@@ -1,0 +1,1 @@
+Your Kickstart ROM goes in this folder. None is included: it is licensed software.

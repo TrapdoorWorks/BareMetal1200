@@ -1,5 +1,7 @@
 # hdmi
 
+For developing, with `fel/`: releases carry nothing from here. On the machine trapdoor sets up the picture.
+
 Adds a fixed 1280x720 HDMI picture to the boot loader, so its text (and, via `fel/start.cmd`,
 Emu68's messages) show on a TV instead of only the serial port. This is one of two things
 the boot loader needs beyond stock trapdoor-linux: HDMI output (here) and the stick-boot

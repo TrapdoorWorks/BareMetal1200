@@ -2,11 +2,10 @@
 
 ## Named configurations
 
-Put named configurations in `baremetal/configs/` on the USB stick, one per file, named `NAME.cfg`. Each is a plain
-text file of `key=value` lines (comments start with `#`); all paths inside it are relative to `baremetal/` on the
-stick.
+Named configurations are in the app folder's `configs/`, one per file, named `NAME.cfg`. Each is a plain text file of
+`key=value` lines (comments start with `#`); all paths inside it are relative to the app folder.
 
-    kickstart=roms/kick31.rom        required; every path is below baremetal/
+    kickstart=roms/kick31.rom        required; every path is below the app folder
     harddrive=harddrives/system.vhd      the drives are optional: absent or empty is none
     harddrive1=
     df0=floppies/game.adf
@@ -15,7 +14,7 @@ stick.
     df3=
     floppydrives=2
     video=pal
-    shared=shared                    a folder, the read-only volume Shared: in AmigaDOS
+    shared=shared                    a folder, the volume Shared: in AmigaDOS
     graphicscard=on                  on, off
     fastmem=8                        0, 8
     stereo=100                       0 to 100
@@ -24,20 +23,28 @@ stick.
     cpuspeed=full                    full, a1200, a500: the 68000 held to about a stock machine's speed
     network=on                       on (the default), off: whether bsdsocket.library is offered to the Amiga
 
-`baremetal/configs/default.txt` names which configuration starts automatically at power-on (`config=NAME`); without
-one, or with no configurations at all, the on-screen menu opens so you can choose, and the machine falls back to a
-plain ROM/disk/hard-drive setup if nothing is chosen (see Getting started).
+`configs/default.txt` names which configuration starts by itself (`config=NAME`, written by **Make default**). Without
+one the on-screen menu opens so that you can choose or make one.
 
 A Kickstart is only required to actually **start** a configuration, not to save or create one — you can build a
 configuration up (add a hard drive, change settings) before you have pointed it at a ROM.
 
-## The on-screen Settings menu
+## The on-screen menu
 
-Press the side button (or F12 at a PC keyboard) to open the menu over the running Amiga's dimmed picture. It never
-looks like Amiga content on purpose — it is drawn in a plain sans-serif font, not a Topaz/Workbench look, so it is
-never mistaken for something the Amiga itself drew.
+Press the side button (or F12 at a PC keyboard) to open the menu over the running Amiga's dimmed picture. It is drawn
+in a plain sans-serif font, not a Workbench look, so that it is never mistaken for something the Amiga drew.
 
-The menu lists configurations found on the stick, each with buttons:
+Across its top are five tabs:
+
+| Tab | Covers |
+|---|---|
+| Configs | the configurations, with the buttons below |
+| Storage | hard drive and disk image files: new, copy, rename, delete, and drive checkpoints |
+| Floppies | disk images |
+| Network | the adapter, the Wi-Fi network and the address (see Networking) |
+| Machine | the clock's time zone, the machine's name on the network, remote access (web, API, FTP) and its password |
+
+The Configs tab lists the configurations found on the stick, with these buttons:
 
 | Button | Does |
 |---|---|

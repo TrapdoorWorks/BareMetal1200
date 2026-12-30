@@ -1,5 +1,8 @@
 # fel
 
+For developing: starts a build from a PC. Releases no longer carry it; installing and starting are
+[trapdoor](https://github.com/TrapdoorWorks/trapdoor)'s job. The description of the kit below is of releases up to 0.1.0.
+
 The files that make up the released "FEL kit": everything needed to start Emu68 (or
 just the boot loader) on THE A1200 over Allwinner's FEL USB recovery mode, from a PC,
 without writing anything to the machine's NAND.
@@ -7,7 +10,7 @@ without writing anything to the machine's NAND.
 `.github/workflows/build.yml` assembles the kit from this directory plus build output:
 `start.cmd`, `SOURCES.txt` and three `uEnv-*.txt` files are copied in verbatim; `Emu68.img` comes from `build.sh`;
 `u-boot-fel.bin` from `hdmi/build.sh`; and `thea1200.dtb`/`sunxi-fel.exe` come from a
-trapdoor-linux release, and the Wi-Fi firmware in `firmware/` from linux-firmware. The licences go in beside them (`LICENSE.txt`, `licenses/`). `start.cmd` is the entry point a
+trapdoor-linux release. The licences go in beside them (`LICENSE.txt`, `licenses/`). `start.cmd` is the entry point a
 user runs; it references the boot loader binary and the `uEnv-*.txt` settings files by name. A change to what goes into
 the kit means a look at `SOURCES.txt`.
 
@@ -28,7 +31,7 @@ temporary file (`%TEMP%\emu68-rom-adf.bin`) before sending it — doubling a 256
 first so the result is 512 KB, since the ROM is mirrored up to that size.
 
 Drive lights report progress: both on once the boot loader has set up the picture, one
-off once Emu68 has started, both off once Emu68 has found (loaded) the test picture.
+off once Emu68 has started, both off once Emu68 has found (loaded) the Kickstart.
 
 ## hdmi.cmd
 

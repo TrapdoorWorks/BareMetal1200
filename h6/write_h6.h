@@ -108,6 +108,9 @@ int h6_name_ok(const char *name, char *err, uint32_t errlen);
  */
 void h6_write_time(uint32_t stamp);
 
+/* "baremetal/" at the start of a path means this folder: see share_set_home() */
+void h6_write_set_home(const char *folder);
+
 /* something that differs between starts and machines, for the identifiers of new VHDs */
 void h6_write_seed(uint64_t seed);
 

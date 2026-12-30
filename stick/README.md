@@ -1,5 +1,8 @@
 # stick
 
+From before [trapdoor](https://github.com/TrapdoorWorks/trapdoor), which now installs on the machine and starts
+BareMetal1200. Releases carry nothing from here.
+
 Tools around the USB stick that holds bare metal's boot files and hard drive image,
 and the NAND boot loader build that reads them. This repository's first release uses
 only the PC-side FEL loader (`../fel/start.cmd`); the NAND boot loader `build.sh`

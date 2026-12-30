@@ -459,6 +459,13 @@ static int start(int unit, stick_raw_t raw)
     return find_volume();
 }
 
+static const char *home = "";
+
+void h6_stick_set_home(const char *folder)
+{
+    home = folder;
+}
+
 uint32_t h6_stick_open(stick_raw_t raw)
 {
     static const char *const names[] = { "drive.hdf", "drive.vhd" };
@@ -467,8 +474,21 @@ uint32_t h6_stick_open(stick_raw_t raw)
     if (!start(0, raw))
         return 0;
     root.cluster = fs.root;
-    if (!look(&root, "baremetal", &dir) || !dir.directory)
-        return 0;
+    const char *h = home[0] ? home : "baremetal";
+    for (dir = root; *h;) {
+        char part[256];
+        uint32_t m = 0;
+        while (h[m] && h[m] != '/' && m < sizeof part - 1) {
+            part[m] = h[m];
+            m++;
+        }
+        part[m] = 0;
+        struct found next;
+        if (!look(&dir, part, &next) || !next.directory)
+            return 0;
+        dir = next;
+        h += m + (h[m] == '/');
+    }
 
     for (int i = 0; i < 2; i++) {
         if (!look(&dir, names[i], &file) || file.directory)

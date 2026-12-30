@@ -1,0 +1,13 @@
+Where the source of the program in this download is
+==================================================
+
+bin/Emu68.img (BareMetal1200)    GPL-2.0, with parts under MPL-2.0 and BSD licences
+  https://github.com/TrapdoorWorks/BareMetal1200
+  at the commit or release VERSION.txt names, with its submodules.
+
+firmware/ (for Wi-Fi adapters)   Realtek's licence, in licenses/Realtek-firmware.txt: binary only, no source
+  https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+  commit 9a2a3333228a853a6e1f0fbb4ce0176335c337df, rtlwifi/
+
+The licence texts are LICENSE.txt (GPL-2.0) and the files in licenses.
+No Kickstart, AmigaOS or other Amiga software is included.

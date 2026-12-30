@@ -2,7 +2,7 @@
 
 An Amiga on THE A1200 with no operating system underneath.
 
-**Status: early. On a real THE A1200 it boots Kickstart 3.1 and Workbench from a hard drive image on a USB stick, and changes are kept. Keyboard and mouse work, sound comes out over HDMI and the Amiga's screens fill the TV's height at 4:3. Floppy images on the stick go into DF0 or DF1 from a list on the screen. A drive set up for WinUAE's `uaegfx` graphics card gets a 1280x720 Workbench on the card. It is started from a PC over FEL; there is no installer or release. You supply your own Kickstart and drive.**
+**Status: early. On a real THE A1200 it boots Kickstart 3.1 and Workbench from a hard drive image on a USB stick, and changes are kept. Keyboard and mouse work, sound comes out over HDMI and the Amiga's screens fill the TV's height at 4:3. Floppy images on the stick go into DF0 or DF1 from a list on the screen. A drive set up for WinUAE's `uaegfx` graphics card gets a 1280x720 Workbench on the card. It is an app for [trapdoor](https://github.com/TrapdoorWorks/trapdoor), which installs on the machine and starts it from a USB stick. You supply your own Kickstart and drive.**
 
 ## The idea
 
@@ -15,21 +15,21 @@ the same kind of processor cores (Cortex-A53).
 
 | Part | Where it stands |
 |---|---|
-| Starting our own code on the machine | done in [trapdoor-linux](https://github.com/TrapdoorWorks/trapdoor-linux): boot chain, FEL loading, backup and restore |
+| Starting it on the machine | [trapdoor](https://github.com/TrapdoorWorks/trapdoor)'s job: its boot menu starts the app folder on the USB stick |
 | Emu68 on the H6 | runs the 68000 on one core and the chips on a second (`h6/`); seen on a machine |
 | Picture over HDMI | a fixed 720p picture, set up by the boot loader (`hdmi/`); the Amiga's display window fills its height at 4:3, with black bars at the sides |
 | Sound over HDMI | works on the machine (`h6/audio_h6.c`): Paula at 48 kHz |
 | Mouse and keyboard | our own USB driver (`h6/usb_h6.c`, tested in QEMU by `usbtest/run.sh`); mouse and keyboard work on a machine, 2026-12-24 |
 | USB sticks | one stick, for the boot files and the hard drive |
 | The other two USB sockets | the leftmost and the internal one by the floppy drive (`h6/ehci_h6.c`, and `h6/ohci_h6.c` for slower devices such as a mouse). On a machine, 2026-12-27: a mouse in the leftmost, the boot drive and a wired adapter in the internal one. A Wi-Fi adapter works in the internal one but slowly, and the leftmost dropped it once after start |
-| Network | a wired USB adapter, or a Wi-Fi adapter with a Realtek RTL8188EU (or an RTL8188CUS, not yet tried); see [NETWORK.md](NETWORK.md) |
+| Network | a wired USB adapter, or a Wi-Fi adapter with a Realtek RTL8188EU or RTL8188CUS; see [NETWORK.md](NETWORK.md) |
 | Hard drive | a Gayle IDE drive, from an image file (below) |
 | Gamepads and joysticks | USB HID and XInput pads as joysticks or CD32 pads, in the ports a configuration names; tested on a PC (`padtest/run.sh`), not yet on a machine |
 | AGA chips | from [EMU68AGA Bare Metal](https://github.com/futureretrofusion/EMU68AGA-Bare-Metal) (`aga/`): its registers at 0xDFF000 are connected, with interrupts and CIA timers; floppy drives DF0 and DF1 that read disk images; a USB mouse and keyboard |
 
 ## Steps
 
-1. Start Emu68 over FEL. Done. Nothing is written to the NAND.
+1. Start Emu68 on the machine. Done.
 2. Measure it. Done.
 3. A picture. Done.
 4. The AGA chips, up to the Kickstart boot screen. Done: seen on a machine, 2026-12-24.
@@ -37,28 +37,29 @@ the same kind of processor cores (Cortex-A53).
 
 Each step has to work before the next is worth starting.
 
+## Using it
+
+A [release](../../releases) is an app folder for trapdoor. Unzip it onto the top of the trapdoor USB stick, put your
+Kickstart in `trapdoor/apps/baremetal1200/roms`, and pick **Bare Metal A1200** from trapdoor's menu. The user guide is
+in `manual/` and comes with each release as a PDF.
+
+trapdoor names the app's folder to the program (`/chosen/trapdoor,app-folder` in the device tree), and everything this
+document calls `baremetal/` is then that folder.
+
 ## Building
 
-`.github/workflows/build.yml` makes `emu68-h6-fel`: Emu68 for the H6, the boot loader with HDMI, the device tree and
-`sunxi-fel` from a trapdoor-linux release, and `start.cmd`, on every push that changes it, kept with the run for 14 days.
-`release.yml` is run by hand from the Actions tab: it builds, tags and publishes the same kit, with a PDF user guide
-built from `manual/` (`scripts/mkmanual.py`, pandoc and WeasyPrint), to [Releases](../../releases). Emu68 writes its
-messages to the TV (and the serial port). `h6/` holds the port.
-Seen on a machine: Emu68 starts, prints on the TV and runs its 68000 emulation.
-The kit starts from a USB stick (below). The test programs in `m68k/` are built but not in the kit.
+`build.sh` builds `Emu68.img`. `.github/workflows/build.yml` packs it as the app folder (`app/`, the program and the
+licences) on every push that changes it, kept with the run for 14 days. `release.yml` is run by hand from the Actions tab:
+it builds, tags and publishes the folder with the PDF user guide (`scripts/mkmanual.py`, pandoc and WeasyPrint).
 
-`start.cmd rom c:\path\to\kick.rom` boots a ROM image of your own (256 or 512 KB, not encrypted). Kickstart 3.1 (40.068,
-A1200) reaches its insert-disk screen, in QEMU and on a machine. The stand-in ROM here (`testrom.rom`, from
-`m68k/rom/`) checks, in QEMU, the places a Kickstart looks at. `start.cmd rom kick.rom disk.adf` also puts an 880 KB disk image in DF0, write protected. `testdisk.adf` (from
-`m68k/disk/`) is a boot disk of our own for testing it. Workbench 3.1 booted from a disk image this way on a machine, 2026-12-24.
-`start.cmd rom` runs the processor at 1.8 GHz. SysInfo on a machine, 2026-12-24: 205,832 Dhrystones (58,775 at 888 MHz).
-The chips now run on a second core: 333,727 Dhrystones and 49 pictures a second on a machine.
-The Amiga has 2 MB of chip memory and, as a Zorro II board, 8 MB of fast memory (seen on a machine; SysInfo's
-processor score is the same with it, 207,315).
-`start.cmd` with nothing after it takes the Kickstart from a `baremetal` folder on a USB stick (`fel/uEnv-stick.txt`).
-This form of it has not been tried on a machine.
-Kickstart ROMs are licensed
-software and are not part of this repository.
+`fel/`, `hdmi/` and `stick/` are from before trapdoor, for starting it from a PC; releases do not carry them. The test
+programs in `m68k/` are built but not shipped.
+
+## Measured
+
+Kickstart 3.1 (40.068, A1200) and Workbench 3.1 boot on a machine, from a disk image and from a hard drive image on the
+stick. SysInfo, 2026-12-24, with the chips on a second core: 333,727 Dhrystones and 49 pictures a second. The Amiga has
+2 MB of chip memory and, as a Zorro II board, 8 MB of fast memory.
 
 ## Hard drive
 

@@ -278,10 +278,10 @@ static const char *path_fault(const char *path)
     char name[H6_CONFIG_PATH_MAX + 1];
 
     if (path[0] == '/')
-        return "must not start with /: paths are below baremetal/";
+        return "must not start with /: paths start at Bare Metal's folder";
     for (uint32_t i = 0; path[i]; i++) {
         if (path[i] == ':')
-            return "must not contain ':': paths are below baremetal/";
+            return "must not contain ':': paths start at Bare Metal's folder";
         if ((!i || path[i - 1] == '/') && path[i] == '.' &&
             (!path[i + 1] || path[i + 1] == '/' || (path[i + 1] == '.' && (!path[i + 2] || path[i + 2] == '/'))))
             return "must not contain . or .. parts";

@@ -1,43 +1,31 @@
 # Troubleshooting
 
-## "It did not start. Is the machine in FEL mode?"
+## "Bare Metal A1200" is not in trapdoor's menu
 
-`start.cmd` could not talk to the machine over USB. Check that THE A1200 is actually in FEL mode (see Getting
-started), that the USB cable is a data cable (not a charge-only one), and that nothing else on the PC is holding the
-USB device (another `sunxi-fel` or driver tool running at the same time).
+The stick needs `trapdoor\apps\baremetal1200\app.txt` and `bin\Emu68.img`. Unzip the download onto the top of the
+stick, not into a folder of its own.
 
-## Nothing shows on the HDMI display
+## Its menu opens instead of the Amiga
 
-Make sure HDMI is connected **before** entering FEL mode. The boot loader does not detect a display being plugged in
-after it has already started (no hot-plug/EDID support), so a cable connected after the machine is already running
-won't bring up a picture until you start over.
+No default configuration, or the one named cannot start. Choose a configuration and press Start; the message says what is
+missing. A Kickstart is needed to start one, not to save it.
 
-## The on-screen menu doesn't open / the Stop button looks wrong / buttons seem greyed out for no reason
+## Nothing can be saved
 
-Most Settings-menu actions need the USB stick present and successfully read; if a button is greyed out, read its
-on-screen message first — it says what's missing (commonly, "plug in USB"). If the stick genuinely is in and a button
-still behaves oddly, that may be a real issue worth reporting upstream, with as much detail (what was plugged in,
-what configuration, what you expected) as you can give.
+"The stick was not ejected": put it in a PC and check the drive (`chkdsk X: /f`, with its letter), then eject it safely.
 
-## The network comes up but an Amiga can't reach anything, or the adapter never gets an address after a replug
+## The stick or an adapter is not seen after a restart
 
-See Networking — unplugging/replugging a USB Ethernet adapter, or its cable, reliably losing the network connection
-is a known, unfixed issue. Restarting the machine (power cycle) is the current workaround.
+Pull it out and put it back, or unplug the machine and start again.
 
-## A configuration with no Kickstart set won't start
+## A button is greyed out
 
-This is intentional, not a bug: a Kickstart is required to actually run a configuration (Start, or choosing it from
-the menu), but not to save, create, or otherwise edit one. Add a Kickstart to the configuration under Settings...,
-System tab, then Start will work.
+Read its message. Most need the stick present and read.
 
 ## Closing Settings without saving
 
-Closing the Settings dialog without pressing OK/Save discards whatever you changed in it — this is deliberate, not a
-bug, so that trying out a setting and backing out is always safe. To keep a change, use OK/Save (and then Start, or
-Make default, to actually apply it to the running or next-booted Amiga).
+Closing without OK/Save discards the changes; that is deliberate.
 
-## Getting the machine back to normal
+## Getting back to the machine's own system
 
-Unplugging THE A1200's power always returns it to its normal boot (whatever is on the internal NAND — ordinarily
-Trapdoor Linux running Amiberry), since nothing in this release writes to the NAND. There is no "undo" needed beyond
-that: a FEL session that goes wrong, or a machine that hangs, is solved by a power cycle.
+Tap the power button to leave BareMetal1200, and pick The A1200 in trapdoor's menu.

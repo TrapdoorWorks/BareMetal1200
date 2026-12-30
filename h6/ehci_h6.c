@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * See ehci_h6.h. Each endpoint has a queue head with a ring of transfer descriptors linked in a circle: the controller
  * stops at the first one not marked active and looks again later, so queueing is filling it in and marking it. Queue
