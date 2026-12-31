@@ -34,6 +34,8 @@
 static struct file { char path[64]; uint8_t data[4096]; uint32_t size; int there; } files[8];
 static int stick_in = 1, write_fails, renamed;
 static int drives_there, off;           /* a harddrives folder with two files; the Amiga is off */
+static int amiga_there, amiga_files, makes;     /* the folders of /Amiga, one bit each; the drives are there; folders made */
+static const char *const amiga[] = { "/Amiga/roms", "/Amiga/harddrives", "/Amiga/floppies", "/Amiga/shared" };
 
 static struct file *find(const char *path, int make)
 {
@@ -55,7 +57,7 @@ int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out
 {
     (void)from;
     memset(out, 0, sizeof *out);
-    if (!strcmp(path, "baremetal") || !strcmp(path, "/trapdoor/config")) {
+    if (!strcmp(path, "baremetal") || !strcmp(path, "baremetal/configs") || !strcmp(path, "/trapdoor/config")) {
         out->directory = 1;
         return 1;
     }
@@ -63,6 +65,12 @@ int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out
         out->directory = 1;
         return 1;
     }
+    for (int i = 0; i < 4; i++)
+        if ((amiga_there >> i & 1) && !strcmp(path, amiga[i])) {
+            out->directory = 1;
+            out->cluster = 100 + i;
+            return 1;
+        }
     struct file *f = find(path, 0);
     if (!f)
         return 0;
@@ -76,7 +84,13 @@ int32_t share_read(const share_entry_t *file, uint64_t offset, void *data, uint3
     return (int32_t)count;
 }
 static int listed;
-int share_dir_open(const share_entry_t *dir, share_dir_t *at) { (void)dir; (void)at; listed = 0; return drives_there ? 0 : -1; }
+int share_dir_open(const share_entry_t *dir, share_dir_t *at)
+{
+    (void)at;
+    /* the files are in the one folder or the other */
+    listed = amiga_files ? (dir->cluster == 101 ? 0 : 2) : dir->cluster >= 100 ? 2 : 0;
+    return drives_there ? 0 : -1;
+}
 int share_dir_next(share_dir_t *at, share_entry_t *out)
 {
     (void)at;
@@ -135,7 +149,20 @@ int h6_job_step(h6_job_t *j, char *e, uint32_t l) { (void)j; (void)e; (void)l; r
 void h6_job_cancel(h6_job_t *j) { (void)j; }
 uint32_t h6_job_done(const h6_job_t *j) { (void)j; return 0; }
 uint32_t h6_job_size(const h6_job_t *j) { (void)j; return 0; }
-const h6_store_t *h6_store(h6_store_raw_t r, int (*f)(void), uint32_t (*c)(void)) { (void)r; (void)f; (void)c; return NULL; }
+static int make_dir(const char *path)
+{
+    makes++;
+    for (int i = 0; i < 4; i++)
+        if (!strcmp(path, amiga[i]))
+            amiga_there |= 1 << i;
+    return 0;
+}
+const h6_store_t *h6_store(h6_store_raw_t r, int (*f)(void), uint32_t (*c)(void))
+{
+    static const h6_store_t store = { .make_dir = make_dir };
+    (void)r; (void)f; (void)c;
+    return &store;
+}
 void h6_store_changed(void) {}
 void h6_store_hold(int h) { (void)h; }
 void h6_dosdir_changed(void) {}
@@ -376,7 +403,8 @@ int main(int argc, char **argv)
 
     /* into Linux: two presses, and moving away takes the first one back */
     machine_page();
-    key(DOWN, 0);
+    for (int i = 0; i < 5; i++)
+        key(DOWN, 0);
     key(RETURN, 0);
     picture("linux-armed");
     CHECK(!to_linux);
@@ -384,6 +412,28 @@ int main(int argc, char **argv)
     CHECK(!to_linux);
     key(RETURN, 0);
     CHECK(to_linux == 1);
+
+    /* its button is in the same corner on every page: two clicks, and a click or a key in between takes one back */
+    static const int tabs[] = { 173, 292, 421, 540, 664 };
+    static const char *const names[] = { "exit-configs", "exit-storage", "exit-floppies", "exit-network", "exit-machine" };
+    for (int i = 0; i < 5; i++) {
+        machine_page();
+        click(tabs[i], 112);
+        click(1060, 640);
+        picture(names[i]);
+        click(tabs[i], 112);
+        click(1060, 640);
+        CHECK(to_linux == 1 + i);
+        click(1060, 640);
+        CHECK(to_linux == 2 + i);
+        click(tabs[i], 112), click(1060, 640);
+        key(UP, 0);
+        click(1060, 640);
+        CHECK(to_linux == 2 + i);
+        h6_menu_close(), poll(), h6_menu_open(), poll();
+        click(1060, 640);               /* closed in between: the first press again */
+        CHECK(to_linux == 2 + i);
+    }
 
     /* Join now asks the machine to join, and needs no typing */
     network_page();
@@ -502,7 +552,7 @@ int main(int argc, char **argv)
 
     /* remote access: a switch with no password asks for one; the file holds a hash and not the password */
     machine_page();
-    key(DOWN, 0), key(DOWN, 0);                 /* Web/API */
+    key(DOWN, 0);                               /* Web/API */
     key(RETURN, 0);                             /* on without a password */
     {
         struct file *a = find("/trapdoor/config/network.txt", 0);
@@ -556,7 +606,7 @@ int main(int argc, char **argv)
 
     /* the name: Down to it, Return, the field emptied, typed */
     machine_page();
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 4; i++)
         key(DOWN, 0);                     /* the name */
     key(RETURN, 0);
     key(DEL, 0);
@@ -803,6 +853,23 @@ int main(int argc, char **argv)
         poll();
     CHECK(cp.state == H6_CP_NONE && !h6_menu_busy());
 
+    /* ---- the drives are in /Amiga/harddrives ---- */
+    CHECK(amiga_there == 15 && makes == 5);     /* made at the first look, once */
+    amiga_files = 1;
+    amiga_there = 13;                   /* taken away: made again when the page opens */
+    cp.takes = 0;
+    off = 1;
+    h6_menu_close(), poll(), h6_menu_open(), poll();
+    CHECK(amiga_there == 15 && makes == 7);
+    click(292, 112);
+    picture("hard-amiga");
+    key(DOWN, 0);
+    key(RIGHT, 0);
+    for (int i = 0; i < 8; i++)
+        key(DOWN, 0);
+    key(RETURN, 0);
+    key(RETURN, 0);
+    CHECK(cp.takes == 1 && !strcmp(cp.path, "/Amiga/harddrives/Work.vhd"));
     puts(failed ? "screen: FAILED" : "screen: OK");
     return failed;
 }

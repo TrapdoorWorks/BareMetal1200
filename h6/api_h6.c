@@ -224,7 +224,7 @@ static int m_drive_ready(void *ctx, int drive, char *err)
 
 /* the image image_open() found */
 static struct {
-    char path[sizeof "baremetal/floppies/" + API_NAME_MAX];
+    char path[sizeof "baremetal/floppies/" + API_FILE_MAX];
     share_entry_t entry;
     uint32_t cluster, size;
 } image;
@@ -240,7 +240,7 @@ static int m_image_open(void *ctx, const char *name, uint32_t *size, char *err)
 {
     if (!usb_h6_disk_sectors() || share_open(h6_setup_raw))
         return refuse(err, "there is no stick", API_CONFLICT);
-    join(image.path, "baremetal/floppies/", name, "", sizeof image.path);
+    join(image.path, name[0] == '/' ? "" : "baremetal/floppies/", name, "", sizeof image.path);
     if (share_lookup(0, image.path, &image.entry) != 1 || image.entry.directory)
         return refuse(err, "there is no such file in floppies/", API_NOT_FOUND);
     if (image.entry.size > 0xffffffffu)
@@ -302,12 +302,11 @@ static int m_list(void *ctx, int what, char *to, uint32_t room, char *err)
         const char *leaf;
         latin1(name, h6_menu_offered(kind, i), sizeof name);
         leaf = name;
-        if (what == API_LIST_FLOPPIES) {        /* only those directly in floppies/, by file name */
-            int deeper = 0;
-            if (name[0] == '/')                 /* not ours: /Amiga/floppies */
-                continue;
-            leaf = name + sizeof "floppies/" - 1;
-            for (const char *p = leaf; *p; p++)
+        if (what == API_LIST_FLOPPIES) {        /* only those directly in a folder: ours by file name, */
+            int deeper = 0, away = name[0] == '/';      /* /Amiga/floppies' by the whole path */
+            if (!away)
+                leaf = name + sizeof "floppies/" - 1;
+            for (const char *p = away ? name + sizeof "/Amiga/floppies/" - 1 : leaf; *p; p++)
                 deeper |= *p == '/';
             if (deeper)
                 continue;

@@ -35,7 +35,7 @@ export const tools = {
     { drive: hard }, (a) => ['PUT', `/v1/drives/${hd(a)}:merge`]],
   a1200_floppies: ['The floppy images that can be inserted', {}, () => ['GET', '/v1/floppies']],
   a1200_insert: ['Put a floppy image in a drive', { drive, image: string('a file name from a1200_floppies') },
-    (a) => ['PUT', `/v1/drives/${df(a)}:mount?image=${q(one(a.image, /^(?!\.\.)[^/\\]+$/, 'image'))}`]],
+    (a) => ['PUT', `/v1/drives/${df(a)}:mount?image=${q(one(a.image, /^(\/Amiga\/floppies\/)?(?!\.\.)[^/\\]+$/, 'image'))}`]],
   a1200_eject: ['Empty a floppy drive', { drive, discard: { type: 'boolean', description: 'throw away changes that cannot be saved' } },
     (a) => ['PUT', `/v1/drives/${df(a)}:remove${a.discard === true ? '?discard=1' : ''}`], ['discard']],
   a1200_configs: ['The named configurations', {}, () => ['GET', '/v1/configs']],

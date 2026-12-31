@@ -933,7 +933,7 @@ static void names(void)
     refused("baremetal/configs/a ", 10, "dot or space");
     refused("baremetal/configs/con.cfg", 10, "Windows");
     refused("baremetal/configs/Com7", 10, "Windows");
-    refused("baremetal/nowhere/a.cfg", 10, "no such folder");
+    refused("baremetal/nowhere/a.cfg", 10, "no such folder: /baremetal/nowhere");
     refused("baremetal/configs/../a.cfg", 10, "no such folder");
     refused("baremetal/other.txt/a.cfg", 10, "no such folder");
     refused("baremetal/configs", 10, "is a folder");

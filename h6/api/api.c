@@ -251,17 +251,11 @@ int api_settings_parse(api_settings_t *s, const void *text, uint32_t size)
 
 /* ---- names ---- */
 
-/*
- * Percent-encoded UTF-8 into the Latin-1 name of a file in one of our folders: 0, or -1 for anything that is not one
- * plain file name
- */
-static int plain_name(const char *from, uint32_t length, char out[API_NAME_MAX + 1])
+/* UTF-8 into the Latin-1 name of a file in one of our folders: 0, or -1 for anything that is not one plain file name */
+static int plain_text(const char *utf, char out[API_NAME_MAX + 1])
 {
-    char utf[2 * API_NAME_MAX + 1];
     uint32_t n = 0;
 
-    if (http_decode(from, length, utf, sizeof utf) < 0)
-        return -1;
     for (const uint8_t *p = (const uint8_t *)utf; *p; p++) {
         uint32_t c = *p;
         if (c >= 0x80) {
@@ -278,6 +272,25 @@ static int plain_name(const char *from, uint32_t length, char out[API_NAME_MAX +
     }
     out[n] = 0;
     return !n || out[0] == '.' ? -1 : 0;
+}
+
+/* the same, percent-encoded */
+static int plain_name(const char *from, uint32_t length, char out[API_NAME_MAX + 1])
+{
+    char utf[2 * API_NAME_MAX + 1];
+
+    return http_decode(from, length, utf, sizeof utf) < 0 ? -1 : plain_text(utf, out);
+}
+
+/* a floppy's or drive's file: a plain name, or one after "/Amiga/floppies/" or "/Amiga/harddrives/", which stays */
+static int file_text(const char *utf, int hard, char out[API_FILE_MAX + 1])
+{
+    const char *folder = hard ? "/Amiga/harddrives/" : "/Amiga/floppies/", *rest = after(utf, folder);
+    uint32_t n = 0;
+
+    for (; rest && folder[n]; n++)
+        out[n] = folder[n];
+    return plain_text(rest ? rest : utf, out + n);
 }
 
 /* name=, a file name, from the query: 0, or -1 */
@@ -493,17 +506,17 @@ static int screen_busy(api_t *a)
 
 static void call_mount(api_t *a, int drive)
 {
-    char name[API_NAME_MAX + 1], path[API_PATH_MAX + 1], err[API_ERR_MAX];
+    char name[API_FILE_MAX + 1], utf[2 * API_FILE_MAX + 1], path[API_PATH_MAX + 1], err[API_ERR_MAX];
     const char *folder = "floppies/";
     api_drive_t now;
     uint32_t n = 0, size = 0;
     int r;
 
-    if (query_name(a->http.query, "image", name)) {
-        reply(a, 400, "image= must be the name of a file in floppies/");
+    if (http_query(a->http.query, "image", utf, sizeof utf) < 0 || file_text(utf, 0, name)) {
+        reply(a, 400, "image= must be the name of a file in floppies/, or /Amiga/floppies/ and a name");
         return;
     }
-    while (*folder)
+    while (name[0] != '/' && *folder)
         path[n++] = *folder++;
     for (const char *p = name; *p; p++)
         path[n++] = *p;
@@ -751,7 +764,7 @@ static void call_job(api_t *a)
 static void call_disk(api_t *a, int hard, const char *rest)
 {
     uint32_t mb = 500;
-    char name[API_NAME_MAX + 1], to[API_NAME_MAX + 1], err[API_ERR_MAX];
+    char name[API_FILE_MAX + 1], utf[2 * API_FILE_MAX + 1], to[API_NAME_MAX + 1], err[API_ERR_MAX];
     uint32_t n = 0;
     const char *verb = 0, *what = 0;
     int method = a->http.method;
@@ -760,7 +773,7 @@ static void call_disk(api_t *a, int hard, const char *rest)
         n++;
     if (rest[n] == ':')
         verb = rest + n + 1;
-    if (plain_name(rest, n, name)) {
+    if (http_decode(rest, n, utf, sizeof utf) < 0 || file_text(utf, hard, name)) {
         reply(a, 400, "that is not the name of a file");
         return;
     }

@@ -56,6 +56,9 @@ Across its top are five tabs:
 | Network | the adapter, the Wi-Fi network and the address (see Networking) |
 | Machine | the clock's time zone, the machine's name on the network, remote access (web, API, FTP) and its password |
 
+**Exit to trapdoor**, at the lower right of every tab, leaves BareMetal1200 for trapdoor's menu. It asks for a second
+press, as what the Amiga has not saved is lost. From the keyboard it is the last item of the Machine tab.
+
 The Configs tab lists the configurations found on the stick, with these buttons:
 
 | Button | Does |

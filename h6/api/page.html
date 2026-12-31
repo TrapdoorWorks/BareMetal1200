@@ -239,14 +239,24 @@ function act(promise, done) {
     });
 }
 
+/* what the API calls a file, and the path a configuration has: one of /Amiga goes by its whole path, one of the app's
+ * folder by its name */
+function pathOf(folder, name) {
+    return name.charAt(0) === "/" ? name : folder + "/" + name;
+}
+
+function leafOf(name) {
+    return name.slice(name.lastIndexOf("/") + 1);
+}
+
 function mountable(path) {
-    return path.indexOf("floppies/") === 0 && path.indexOf("/", 9) < 0;
+    return /^(\/Amiga\/)?floppies\/[^\/]+$/.test(path);
 }
 
 /* put a disk in a drive of the running Amiga, or with "" take it out */
 function changeDisk(drive, path) {
     if (path)
-        return api("PUT", "/v1/drives/df" + drive + ":mount?image=" + encodeURIComponent(path.slice(9)));
+        return api("PUT", "/v1/drives/df" + drive + ":mount?image=" + encodeURIComponent(diskName(path)));
     return api("PUT", "/v1/drives/df" + drive + ":remove");
 }
 
@@ -312,7 +322,7 @@ function nextDisk(path) {
             digits = "0" + digits;
         return path.slice(0, start) + name.slice(0, at) + digits + name.slice(at + found[1].length);
     };
-    var known = files.floppies.map(function (f) { return "floppies/" + f; });
+    var known = files.floppies.map(function (f) { return pathOf("floppies", f); });
     var next = make(Number(found[1]) + 1);
     if (known.indexOf(next) < 0)
         next = make(1);
@@ -433,7 +443,7 @@ function tabBar(names, current, go) {
 /* the files a setting can name, with "none" (but not for the Kickstart) and what it names now */
 function choices(key, kind, value) {
     var list = files[kind].map(function (name) {
-        return kind === "floppies" ? "floppies/" + name : name;
+        return kind === "floppies" ? pathOf("floppies", name) : name;
     });
     if (value && list.indexOf(value) < 0)
         list.unshift(value);
@@ -587,7 +597,7 @@ function diskList(d, change) {
     var image = drives[d].image;
     /* a disk that is in another drive is not offered */
     var elsewhere = drives.map(function (other, o) { return o === d ? "" : other.image; });
-    var disks = files.floppies.map(function (name) { return "floppies/" + name; }).filter(function (path) {
+    var disks = files.floppies.map(function (name) { return pathOf("floppies", name); }).filter(function (path) {
         return elsewhere.indexOf(path) < 0;
     });
     if (image && disks.indexOf(image) < 0)
@@ -677,16 +687,16 @@ function drawFiles() {
         }));
     };
     var used = function (name) {
-        return hardDrives.filter(function (d) { return d.image === "harddrives/" + name; })
+        return hardDrives.filter(function (d) { return d.image === pathOf("harddrives", name); })
             .map(function (d) { return deviceName(d.name); }).join(", ");
     };
     var isFile = function (name) { return /\.(vhd|hdf)$/i.test(name); };
-    var names = files.hardfiles.filter(function (path) { return path.indexOf("harddrives/") === 0; })
-        .map(function (path) { return path.slice(path.indexOf("/") + 1); });
+    var names = files.hardfiles.filter(function (path) { return /^(\/Amiga\/)?harddrives\//.test(path); })
+        .map(function (path) { return path.charAt(0) === "/" ? path : path.slice(path.indexOf("/") + 1); });
     var list = fileList("hardfiles", names, used);
     var file = marked.hardfiles;
     /* the running Amiga's own are left alone; folders, and what is in them, are not managed from here but by FTP */
-    var off = !file || !isFile(file) || file.indexOf("/") >= 0 || (info.state !== "stopped" && !!used(file));
+    var off = !file || !isFile(file) || !/^(\/Amiga\/harddrives\/)?[^\/]+$/.test(file) || (info.state !== "stopped" && !!used(file));
     return make("div", {}, [
         names.length ? list : make("div", { className: "faint", textContent: "Nothing here yet: New makes one" }),
         make("div", { className: "bar actions" }, [
@@ -709,7 +719,7 @@ function drawFiles() {
                     call("PUT", file, ":copy?to=" + encodeURIComponent(to), "Copied.", true);
             }, off),
             button("Rename...", function () {
-                var to = askFile("New name", file.replace(/\.[a-z]+$/i, ""));
+                var to = askFile("New name", leafOf(file).replace(/\.[a-z]+$/i, ""));
                 if (to)
                     call("PUT", file, ":rename?to=" + encodeURIComponent(to), "Renamed.");
             }, off),
@@ -909,8 +919,8 @@ var marked = { floppies: "", hardfiles: "" };
 
 /* the files of a page as a list: a click marks one, and the buttons below the list act on it */
 function fileList(kind, names, note) {
-    if (names.indexOf(marked[kind]) < 0)
-        marked[kind] = names[0] || "";
+    if (names.indexOf(marked[kind]) < 0)        /* a new one was marked by its name, and is in /Amiga */
+        marked[kind] = names.filter(function (name) { return leafOf(name) === marked[kind]; })[0] || names[0] || "";
     return make("table", {}, [make("tr", {}, ["Name", "Used"].map(function (t) { return make("th", { textContent: t }); }))].concat(
         names.map(function (name) {
             return make("tr", {
@@ -932,7 +942,7 @@ function drawFloppies() {
         }));
     };
     var inside = function (file) {
-        return drives.map(function (drive, d) { return drive.image === "floppies/" + file ? "DF" + d : ""; }).join("");
+        return drives.map(function (drive, d) { return drive.image === pathOf("floppies", file) ? "DF" + d : ""; }).join("");
     };
     var list = fileList("floppies", files.floppies, inside);
     var file = marked.floppies;
@@ -953,7 +963,7 @@ function drawFloppies() {
                     call("PUT", file, ":copy?to=" + encodeURIComponent(to), "Copied.");
             }, off),
             button("Rename...", function () {
-                var to = askFile("New name", file.replace(/\.adf$/i, ""));
+                var to = askFile("New name", leafOf(file).replace(/\.adf$/i, ""));
                 if (to)
                     call("PUT", file, ":rename?to=" + encodeURIComponent(to), "Renamed.");
             }, off),

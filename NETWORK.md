@@ -84,8 +84,9 @@ While a file is being uploaded over FTP, changes from the web page and API are r
 
 ## Restarting from the network
 
-BareMetal1200 does not come back by itself after a restart. The Machine tab's **Exit to trapdoor** (and any restart)
-goes to trapdoor's menu; a trapdoor older than the one that added this waits for the power button first.
+BareMetal1200 does not come back by itself after a restart. **Exit to trapdoor**, at the lower right of
+every settings tab (and any restart), goes to trapdoor's menu; a trapdoor older than the one that added this waits for
+the power button first.
 
 ## Wi-Fi
 
@@ -122,7 +123,9 @@ Plug the adapter in before power-on if it is not seen.
 ## Disk images
 
 `PUT /v1/floppies/NAME:new` makes a formatted, empty disk; `:copy?to=NAME` and `:rename?to=NAME` copy and rename one,
-and `DELETE /v1/floppies/NAME` deletes it. A disk that is in a drive of the running Amiga is left alone.
+and `DELETE /v1/floppies/NAME` deletes it. A new one goes into `/Amiga/floppies`; one there goes by its whole path,
+`/v1/floppies/%2FAmiga%2Ffloppies%2FNAME`, as `GET /v1/floppies` lists it. Hard files work the same way.
+A disk that is in a drive of the running Amiga is left alone.
 
 Drive files are the same below `/v1/hardfiles/`, with `:new?size=MB` (100, 250, 500, 1000 or 2000; `.vhd`, or `.hdf` if
 the name ends so). `:tovhd` makes a fixed VHD of an `.hdf` in place: what is in it stays. A new file or a copy takes a while: the A1200's screen shows it, and `GET /v1/hardfiles:job` says how

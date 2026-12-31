@@ -726,6 +726,13 @@ static void test_calls(void)
     CHECK(call("PUT", "/v1/floppies/a.adf:rename?to=c") == 200 && !strcmp(disk_call, "rename|a.adf|c|500"));
     CHECK(call("DELETE", "/v1/floppies/a.adf") == 200 && !strcmp(disk_call, "delete|a.adf||500"));
     CHECK(call("DELETE", "/v1/floppies/..%2Fapi.txt") == 400 && !strcmp(disk_call, "delete|a.adf||500"));
+    CHECK(call("DELETE", "/v1/floppies/%2FAmiga%2Ffloppies%2Fa.adf") == 200 && !strcmp(disk_call, "delete|/Amiga/floppies/a.adf||500"));
+    CHECK(call("PUT", "/v1/hardfiles/%2FAmiga%2Fharddrives%2Fw.vhd:copy?to=b") == 200 &&
+          !strcmp(disk_call, "hd copy|/Amiga/harddrives/w.vhd|b|500"));
+    disk_call[0] = 0;
+    CHECK(call("DELETE", "/v1/floppies/%2FAmiga%2Fharddrives%2Fw.vhd") == 400 && call("DELETE", "/v1/floppies/%2FAmiga%2Ffloppies%2F..%2Fa") == 400);
+    CHECK(call("DELETE", "/v1/floppies/%2FAmiga%2Ffloppies%2F") == 400 && call("DELETE", "/v1/hardfiles/%2Ftrapdoor%2Fx") == 400);
+    CHECK(!disk_call[0]);
     CHECK(call("PUT", "/v1/floppies/a.adf:copy") == 400 && call("GET", "/v1/floppies/a.adf") == 404);
     {   /* the picture, too big for got.all: every byte is looked at as it comes */
         static const char ask[] = "GET /v1/screen HTTP/1.1\r\nX-Password: " PASS "\r\n\r\n";

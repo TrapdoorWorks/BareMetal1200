@@ -1047,15 +1047,35 @@ static int open_root(void)
     return all_taken(0);
 }
 
+/* the folders walked through so far, and the one that is not there: the reason names it */
+static char no_folder[96];
+static uint32_t no_folder_n;
+
+static void walked(const char *name, uint32_t n)
+{
+    if (!name) {
+        static const char start[] = "there is no such folder: ";
+        for (no_folder_n = 0; start[no_folder_n]; no_folder_n++)
+            no_folder[no_folder_n] = start[no_folder_n];
+    } else {
+        if (no_folder_n < sizeof no_folder - 1)
+            no_folder[no_folder_n++] = '/';
+        for (uint32_t i = 0; i < n && no_folder_n < sizeof no_folder - 1; i++)
+            no_folder[no_folder_n++] = name[i];
+    }
+    no_folder[no_folder_n] = 0;
+}
+
 /* into the folder of that name */
 static int open_folder(const char *name, uint32_t n)
 {
+    walked(name, n);
     if (name[0] == '.' && (n == 1 || (n == 2 && name[1] == '.')))
-        return fail("there is no such folder");
+        return fail(no_folder);
     if (find(name, n, 0))
         return -1;
     if (!hit.found || !(hit.attr & 0x10))
-        return fail("there is no such folder");
+        return fail(no_folder);
     uint32_t count = 0, from = listed;
     if (v.exfat) {
         unsigned bytes = v.shift + 9;
@@ -1409,6 +1429,7 @@ static int open_parent(const char *path, const char **file, uint32_t *length)
     const char *p = path;
     static const char own[] = "baremetal/";
     uint32_t k = 0;
+    walked(0, 0);
     while (own[k] && path[k] == own[k])
         k++;
     if (home[0] && !own[k]) {                /* share_set_home(): the app's folder, for writing too */

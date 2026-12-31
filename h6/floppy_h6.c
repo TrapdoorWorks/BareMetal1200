@@ -65,6 +65,7 @@
 #define BOX_X       ((TV_W - BOX_W) / 2)
 #define BOX_Y       ((TV_H - BOX_H) / 2)
 #define TITLE_H     40
+#define FOOT_W      (BOX_W - 48 - SIDE_W - 16)  /* the bottom line, beside Exit to trapdoor */
 #define ROW_H       22
 
 /* 0x00RRGGBB */
@@ -164,7 +165,7 @@ static int fresh;                       /* just opened: the picture behind is st
 
 /* what can be clicked, as the popup was last drawn */
 enum { PAGE, CLOSE, CONFIG, ROW,
-       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER, ZONE, MACHINE, CP_SIZE };
+       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER, ZONE, MACHINE, CP_SIZE, EXIT };
 static struct spot { int16_t x, y, w, h, what, which; } spots[96];
 static int spot_count;
 
@@ -654,7 +655,7 @@ enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_LINUX, AT_API, AT_FTP, AT_ACCESS, 
        AT_SCAN, AT_UNSCAN, AT_LOG, AT_NET };         /* AT_NET and on: the rows of the list */
 #define AT_FORGET   (AT_NET + 100)              /* and on: the Forget beside a row */  /* what is marked, on the Machine or Network page */
 /* each page's, from the top down */
-static const uint8_t machine_rows[] = { AT_ZONE, AT_LINUX, AT_API, AT_FTP, AT_ACCESS, AT_HOST };
+static const uint8_t machine_rows[] = { AT_ZONE, AT_API, AT_FTP, AT_ACCESS, AT_HOST, AT_LINUX };
 static const uint8_t network_rows[] = { AT_ETHER, AT_AIR, AT_SSID, AT_PASS, AT_SCAN, AT_JOIN, AT_LEAVE, AT_DETAILS,
                                         AT_AUTO, AT_MANUAL, AT_IP, AT_MASK, AT_GATE, AT_DNS };
 static int linux_armed;                         /* pressed once: the next press restarts */
@@ -1941,11 +1942,12 @@ static void press_configs(uint8_t k)
     want_draw = 1;
 }
 
-/* ---- the Hard files page: what is in baremetal/harddrives, made, copied, renamed and deleted there ---- */
+/* ---- the Hard files page: what is in /Amiga/harddrives and baremetal/harddrives, made, copied, renamed and deleted
+ * there. A file of the first goes by its whole path, one of the second by its name alone ---- */
 
 #define HF_MOST     192
-#define HF_NAME     104                 /* what the stick writer takes */
-#define HF_FOLDER   "baremetal/harddrives/"      /* the longer of the two */
+#define HF_NAME     (sizeof AMIGA "harddrives/" - 1 + H6_WRITE_NAME_MOST)
+#define HF_FOLDER   "baremetal/harddrives/"      /* the longest of them */
 /* from HF_CHECKPOINT on: a hard file's checkpoint (checkpoint_h6.c), only with the Amiga off */
 enum { HF_NEW, HF_COPY, HF_RENAME, HF_DELETE, HF_CHECKPOINT, HF_REVERT, HF_MERGE, HF_CONVERT, HF_ACTIONS };
 enum { NAME_HF_NEW = 4, NAME_HF_COPY, NAME_HF_RENAME };
@@ -1970,7 +1972,13 @@ static const char *hf_root(void)
     return hf_adf ? "floppies/" : "harddrives/";
 }
 
-/* the name without its folder, of a floppy image in a folder of floppies/ */
+/* and in /Amiga, where new ones go */
+static const char *hf_away(void)
+{
+    return hf_adf ? AMIGA "floppies/" : AMIGA "harddrives/";
+}
+
+/* the name without its folder */
 static const char *hf_leaf(const char *name)
 {
     const char *leaf = name;
@@ -2021,10 +2029,19 @@ static void put_text(char *to, int room, const char *from)
     to[n] = 0;
 }
 
-/* "harddrives/NAME" or "floppies/NAME" as a configuration writes it, against a file of the list */
+/* a file of the list as a configuration writes it: "harddrives/NAME" or "/Amiga/harddrives/NAME" */
+static void hf_setting(char *to, int room, const char *name)
+{
+    to[0] = 0;
+    if (name[0] != '/')
+        put_text(to, room, hf_root());
+    put_text(to, room, name);
+}
+
+/* that, against a file of the list */
 static int names_file(const char *path, const char *name)
 {
-    const char *f = hf_root();
+    const char *f = name[0] == '/' ? "" : hf_root();
 
     while (*f)
         if (lower((uint8_t)*path++) != *f++)
@@ -2047,9 +2064,9 @@ static void hf_list(const share_entry_t *folder, const char *prefix, int depth)
 
         if (entry.name[0] == '.')
             continue;
-        for (; prefix[n] && n < HF_NAME; n++)
+        for (; prefix[n] && n < (int)HF_NAME; n++)
             name[n] = prefix[n];
-        for (; entry.name[length] && n < HF_NAME; length++, n++) {
+        for (; entry.name[length] && n < (int)HF_NAME; length++, n++) {
             plain &= (uint8_t)entry.name[length] >= 0x20 && (uint8_t)entry.name[length] < 0x7f;
             name[n] = entry.name[length];
         }
@@ -2057,7 +2074,7 @@ static void hf_list(const share_entry_t *folder, const char *prefix, int depth)
         if (!plain || entry.name[length])
             continue;
         if (entry.directory) {
-            if (hf_adf && depth < 3 && n < HF_NAME) {
+            if (hf_adf && depth < 3 && n < (int)HF_NAME) {
                 name[n] = '/';
                 name[n + 1] = 0;
                 hf_list(&entry, name, depth + 1);
@@ -2096,6 +2113,47 @@ static int name_ends(const char *name, const char *end)
     return 1;
 }
 
+/* is there a folder at path? The stick has been opened */
+static int folder_there(const char *path)
+{
+    share_entry_t e;
+
+    return share_lookup(0, path, &e) == 1 && e.directory;
+}
+
+/* the user's folders in /Amiga and the one of the configurations, those that are not there yet, on a stick that has ours */
+static void make_folders(void)
+{
+    static const char *const dirs[] = {
+        AMIGA "roms", AMIGA "harddrives", AMIGA "floppies", AMIGA "shared", "baremetal/configs"
+    };
+    const h6_store_t *store = 0;
+    share_entry_t e;
+
+    if (job_on || !usb_h6_disk_sectors() || share_open(raw_read) || !folder_there("baremetal"))
+        return;
+    for (uint32_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
+        if (share_lookup(0, dirs[i], &e))       /* there, or the stick cannot be read */
+            continue;
+        if (!store) {
+            store = h6_store(stick_rw, usb_h6_disk_flush, 0);
+            store->make_dir("/Amiga");
+        }
+        int r = store->make_dir(dirs[i]);
+        if (r && r != H6_STORE_EXISTS && !note_line[0]) {
+            say_note("could not make the folder ");
+            put_text(note_line, sizeof note_line, dirs[i]);
+        }
+        if (share_open(raw_read))
+            break;
+    }
+    if (store) {
+        usb_h6_disk_flush();
+        menu_wrote = 1;
+        want_lists = 1;
+    }
+}
+
 static void hf_scan(void)
 {
     share_entry_t folder;
@@ -2104,10 +2162,13 @@ static void hf_scan(void)
     char err[H6_CONFIG_ERR_MAX];
 
     hf_count = 0;
-    if (!usb_h6_disk_sectors() || share_open(raw_read) ||
-        share_lookup(0, hf_adf ? "baremetal/floppies" : "baremetal/harddrives", &folder) != 1 || !folder.directory)
+    make_folders();
+    if (!usb_h6_disk_sectors() || share_open(raw_read))
         return;
-    hf_list(&folder, "", 0);
+    if (share_lookup(0, hf_adf ? AMIGA "floppies" : AMIGA "harddrives", &folder) == 1 && folder.directory)
+        hf_list(&folder, hf_away(), 0);
+    if (share_lookup(0, hf_adf ? "baremetal/floppies" : "baremetal/harddrives", &folder) == 1 && folder.directory)
+        hf_list(&folder, "", 0);
     int configs_there = h6_config_list(names, CONFIGS, err, sizeof err);
     for (int c = 0; c < configs_there && c < CONFIGS; c++) {
         h6_config_load(names[c], &other, err, sizeof err);
@@ -2134,9 +2195,7 @@ static void hf_scan(void)
         int vhd = name_ends(hf[i].name, ".vhd");
         if (!vhd && !name_ends(hf[i].name, ".avhd"))
             continue;
-        path[0] = 0;
-        put_text(path, sizeof path, "harddrives/");
-        put_text(path, sizeof path, hf[i].name);
+        hf_setting(path, sizeof path, hf[i].name);
         if (vhd)
             h6_cp_info(path, &hf[i].cp);
         hf[i].keep = (uint8_t)h6_cp_protected(path);
@@ -2245,8 +2304,10 @@ static void press_hardfiles(uint8_t k)
 static void hf_path(char *to, int room, const char *name)
 {
     to[0] = 0;
-    put_text(to, room, "baremetal/");
-    put_text(to, room, hf_root());
+    if (name[0] != '/') {
+        put_text(to, room, "baremetal/");
+        put_text(to, room, hf_root());
+    }
     put_text(to, room, name);
 }
 
@@ -2292,9 +2353,7 @@ static void hf_follow(const char *was, const char *now)
             char *path = unit == 0 ? other.harddrive : unit == 1 ? other.harddrive1 : disk_of(&other, unit - 2);
             if (!names_file(path, was))
                 continue;
-            path[0] = 0;
-            put_text(path, H6_CONFIG_PATH_MAX + 1, hf_root());
-            put_text(path, H6_CONFIG_PATH_MAX + 1, now);
+            hf_setting(path, H6_CONFIG_PATH_MAX + 1, now);
             changed = 1;
         }
         if (changed) {
@@ -2408,9 +2467,7 @@ static int name_has_checkpoint(const char *name)
 
     if (hf_adf)
         return 0;
-    path[0] = 0;
-    put_text(path, sizeof path, "harddrives/");
-    put_text(path, sizeof path, name);
+    hf_setting(path, sizeof path, name);
     h6_cp_info(path, &cp);
     return cp.state != H6_CP_NONE;
 }
@@ -2422,9 +2479,7 @@ static int checkpointed(const char *name)
 
     if (hf_adf)
         return 0;
-    path[0] = 0;
-    put_text(path, sizeof path, "harddrives/");
-    put_text(path, sizeof path, name);
+    hf_setting(path, sizeof path, name);
     if (!h6_cp_protected(path))
         return 0;
     say_note("It has a checkpoint: merge or revert that first");
@@ -2450,6 +2505,8 @@ static void hf_named(int what)
         for (int i = 0; i < folder; i++)
             full[i] = marked[i];
         full[folder] = 0;
+    } else {
+        put_text(full, sizeof full, hf_away());
     }
     put_text(full, sizeof full, file);
     for (int i = 0; i < hf_count; i++) {
@@ -2490,7 +2547,7 @@ static void hf_named(int what)
         job_shown = 0;
         return;
     }
-    for (int i = 0; i <= HF_NAME; i++)
+    for (uint32_t i = 0; i <= HF_NAME; i++)
         was[i] = like[i];
     if (h6_rename_file(stick_rw, path, file, note_line, sizeof note_line))
         return;
@@ -2557,7 +2614,7 @@ static void type_name(const char *name, int n)
     typed[n] = 0;
 }
 
-/* an empty folder in harddrives, for a drive that is a folder: for the API and the web page */
+/* an empty folder in /Amiga/harddrives, for a drive that is a folder: for the API and the web page */
 static int new_folder(const char *name, char *err, uint32_t room)
 {
     static char path[sizeof HF_FOLDER + HF_NAME + 8];
@@ -2565,10 +2622,11 @@ static int new_folder(const char *name, char *err, uint32_t room)
 
     if (!disk_name(name) || name_ends(name, ".vhd") || name_ends(name, ".hdf") || name_ends(name, ".avhd"))
         return settings_no(err, room, "that cannot be the name of a folder", -1);
+    make_folders();
     if (share_open(raw_read))
         return settings_no(err, room, "there is no stick", -2);
     path[0] = 0;
-    put_text(path, sizeof path, HF_FOLDER);
+    put_text(path, sizeof path, AMIGA "harddrives/");
     put_text(path, sizeof path, name);
     if (share_lookup(0, path, &e) == 1)
         return settings_no(err, room, "there is one with that name already", -2);
@@ -2607,14 +2665,17 @@ int h6_disk_file(int hard, const char *what, const char *name, const char *to, u
     hf_scan();
     note_line[0] = 0;
     if (new) {
-        static char full[HF_NAME + 8];
+        static char full[HF_NAME + 8], leaf[HF_NAME + 8];
         int length = 0;
         while (name[length])
             length++;
         hf_hdf = length > 4 && name[length - 4] == '.' && lower((uint8_t)name[length - 3]) == 'h' &&
                  lower((uint8_t)name[length - 2]) == 'd' && lower((uint8_t)name[length - 1]) == 'f';
         type_name(name, n);
-        hf_typed_name(full, sizeof full, !hard ? ".adf" : hf_hdf ? ".hdf" : ".vhd");
+        hf_typed_name(leaf, sizeof leaf, !hard ? ".adf" : hf_hdf ? ".hdf" : ".vhd");
+        full[0] = 0;
+        put_text(full, sizeof full, hf_away());
+        put_text(full, sizeof full, leaf);
         if (disk_at(full) >= 0)
             r = settings_no(err, room, "there is one with that name already", -2);
         hf_count = 0;               /* beside no other: in the folder itself */
@@ -2709,7 +2770,7 @@ static void hf_convert(void)
         return;
     }
     int n = 0;
-    for (; hf[hf_chosen].name[n] && n < HF_NAME; n++)
+    for (; hf[hf_chosen].name[n] && n < (int)HF_NAME; n++)
         was[n] = full[n] = hf[hf_chosen].name[n];
     was[n] = full[n] = 0;
     full[n - 3] = 'v', full[n - 2] = 'h', full[n - 1] = 'd';
@@ -2759,9 +2820,7 @@ static void hf_work(void)
             hf_convert();
         } else if (what > HF_DELETE && hf_count && hf_can(what)) {
             static char path[sizeof "harddrives/" + HF_NAME];
-            path[0] = 0;
-            put_text(path, sizeof path, "harddrives/");
-            put_text(path, sizeof path, hf[hf_chosen].name);
+            hf_setting(path, sizeof path, hf[hf_chosen].name);
             cp_start(what, path, cp_sizes[cp_size]);
             if (!job_on)
                 hf_scan();
@@ -2809,6 +2868,10 @@ static void hf_work(void)
 
 static void press(uint8_t k, int shift)
 {
+    if (page != 1 && linux_armed) {
+        linux_armed = 0;
+        want_draw = 1;
+    }
     if (naming && (page == 1 || page == 4)) {
         type_machine(k, shift);
     } else if (naming) {
@@ -3263,7 +3326,7 @@ static int stick_needs_setup(void)
 static void do_stick_setup(void)
 {
     static const char *const dirs[] = {
-        "baremetal", "baremetal/configs", "baremetal/floppies", "baremetal/harddrives", "baremetal/roms", "baremetal/shared"
+        "baremetal", "baremetal/configs"
     };
     const h6_store_t *store = h6_store(stick_rw, usb_h6_disk_flush, 0);
     int r = 0;
@@ -3273,7 +3336,10 @@ static void do_stick_setup(void)
         if (r == H6_STORE_EXISTS)
             r = 0;
     }
-    say_note(r ? "Could not set it up." : "Set up.");
+    note_line[0] = 0;
+    make_folders();                     /* the rest are in /Amiga */
+    if (r || !note_line[0])
+        say_note(r ? "Could not set it up." : "Set up.");
     list_configs(edit_name);
 }
 
@@ -3301,6 +3367,8 @@ static void scan_configs(void)
 {
     cursor = naming = asking = detail = settings = 0;
     drop = -1;
+    note_line[0] = 0;
+    make_folders();
     scan_choices();
     edit = *h6_setup();
     name_edit(h6_setup_name()[0] ? h6_setup_name() : "Workbench");
@@ -4093,11 +4161,11 @@ static void draw_configs(volatile uint32_t *tv)
         }
     }
     if (note_line[0] && !settings)
-        text(tv, left, foot, BOX_W - 48, note_line, 0, INK, PANEL);
+        text(tv, left, foot, FOOT_W, note_line, 0, INK, PANEL);
     else if (cp_note[0] && !settings)
-        text(tv, left, foot, BOX_W - 48, cp_note, 0, INK, PANEL);
+        text(tv, left, foot, FOOT_W, cp_note, 0, INK, PANEL);
     else
-        text(tv, left, foot, BOX_W - 48, strip_shown() ? "0 to 3 change a floppy; Return opens Settings; the side button twice goes straight to DF0" :
+        text(tv, left, foot, FOOT_W, strip_shown() ? "0 to 3 change a floppy; Return opens Settings; the side button twice goes straight to DF0" :
              drives_offered() ? "Up and Down pick, Right to the actions, 0 to 3 change a floppy, Return opens Settings" :
              "Up and Down pick, Right to the actions, Return opens Settings, Tab next page",
              0, FAINT, PANEL);
@@ -4198,7 +4266,7 @@ static void draw_hardfiles(volatile uint32_t *tv)
 
     box(tv, left, top_y, left_w, 30 + rows * ROW_H + 8, FIELD, 1);
     fill(tv, left + 2, top_y + 2, left_w - 4, 26, TITLE);
-    text(tv, left + 36, top_y + 4, 340, hf_adf ? "File in floppies" : "File in harddrives", 0, FAINT, TITLE);
+    text(tv, left + 36, top_y + 4, 340, hf_adf ? "Disk image" : "Hard file", 0, FAINT, TITLE);
     text(tv, left + 380, top_y + 4, 80, "Size", 0, FAINT, TITLE);
     text(tv, left + 500, top_y + 4, 200, "Used by", 0, FAINT, TITLE);
     for (int i = 0; i < rows && first + i < hf_count; i++) {
@@ -4230,7 +4298,8 @@ static void draw_hardfiles(volatile uint32_t *tv)
     if (!usb_h6_disk_sectors())
         text(tv, left + 36, top_y + 32, left_w - 60, "Plug in a USB drive to add or change these", 0, FAINT, FIELD);
     else if (!hf_count)
-        text(tv, left + 36, top_y + 32, left_w - 60, hf_adf ? "No floppy images yet: New makes one" : "No hard files yet: New makes one", 0, FAINT, FIELD);
+        text(tv, left + 36, top_y + 32, left_w - 60, hf_adf ? "No floppy images in /Amiga/floppies: New makes one"
+                                                                       : "No hard files in /Amiga/harddrives: New makes one", 0, FAINT, FIELD);
     if (hf_count && hf[hf_chosen].cp.state != H6_CP_NONE) {
         static char line[128];
         cp_line(line, sizeof line, &hf[hf_chosen].cp);
@@ -4251,7 +4320,7 @@ static void draw_hardfiles(volatile uint32_t *tv)
             text(tv, side + (SIDE_W - width(actions[i], 1)) / 2, at + 5, SIDE_W - 10, actions[i], 1, FAINT, PANEL);
         }
     }
-    text(tv, left, foot, BOX_W - 48, note_line[0] ? note_line : hf_adf
+    text(tv, left, foot, FOOT_W, note_line[0] ? note_line : hf_adf
              ? "A new disk is formatted and empty. It goes beside the marked one." : "A new file is blank: partition it with HDToolBox", 0,
          note_line[0] ? INK : FAINT, PANEL);
 
@@ -4800,6 +4869,9 @@ static void draw(volatile uint32_t *tv)
     tab(tv, BOX_X + 520, "Machine", 1);
     tab(tv, BOX_X + 396, "Network", 4);
     tab(tv, BOX_X + 24, "Configs", 2);
+    /* in the same corner on every page */
+    button(tv, BOX_X + BOX_W - 24 - SIDE_W, BOX_Y + BOX_H - 40, SIDE_W, linux_armed ? "Press again to exit" : "Exit to trapdoor",
+           linux_armed || (page == 1 && machine_cursor == AT_LINUX), EXIT, 0);
     if (page == 2) {
         draw_configs(tv);
         return;
@@ -4811,7 +4883,7 @@ static void draw(volatile uint32_t *tv)
 
     int foot = BOX_Y + BOX_H - 34;
     int x = BOX_X + 24;
-    text(tv, x, foot, BOX_W - 48, machine_note[0] ? machine_note :
+    text(tv, x, foot, FOOT_W, machine_note[0] ? machine_note :
          "Up and Down pick a field, Return types in it, Tab turns the page, Esc closes", 0,
          machine_note[0] ? INK : FAINT, PANEL);
     if (page == 4) {
@@ -4954,8 +5026,6 @@ static void draw(volatile uint32_t *tv)
         text(tv, right, BOX_Y + 228, 456, "Name on the network", 1, INK, PANEL);
         field(tv, right, BOX_Y + 259, 70, 380, 30, "Name", host, AT_HOST);
         text(tv, right, BOX_Y + 295, 456, "Sent to the router, which may know it by this.", 0, FAINT, PANEL);
-        button(tv, x, BOX_Y + 360, 260, linux_armed ? "Press again to exit" : "Exit to trapdoor",
-               machine_cursor == AT_LINUX, MACHINE, AT_LINUX);
     }
     if (page == 4 && details && log_view)
         draw_log(tv);
@@ -5007,6 +5077,10 @@ static void pointer_show(volatile uint32_t *tv)
 
 static void click(void)
 {
+    int armed = linux_armed;
+
+    linux_armed = 0;                    /* a click anywhere else takes the first press back */
+    want_draw |= armed;
     for (int i = spot_count - 1; i >= 0; i--) {
         const struct spot *s = &spots[i];
         if (px < s->x || px >= s->x + s->w || py < s->y || py >= s->y + s->h)
@@ -5026,6 +5100,12 @@ static void click(void)
             break;
         case CLOSE:
             want_close = 1;
+            break;
+        case EXIT:
+            if (page == 1)
+                machine_cursor = AT_LINUX;
+            linux_armed = armed;
+            ask_linux();
             break;
         case CONFIG:                    /* a second click opens its settings */
             if (s->which == config_chosen) {
@@ -5112,11 +5192,6 @@ static void click(void)
             break;
         case MACHINE:
             machine_cursor = s->which;
-            if (s->which == AT_LINUX) {
-                ask_linux();
-                break;
-            }
-            linux_armed = 0;
             choose_machine(s->which);
             break;
         case YES:
@@ -5182,6 +5257,7 @@ static int menu_poll(volatile uint32_t *tv)
         }
         drawn = 0;
         fresh = 1;
+        linux_armed = 0;
         want_restart = want_close = want_use = clicked = 0;
         want_load = want_save = want_default = want_named = want_delete = want_setup = want_ok = want_stop = 0;
         want_hf_name = want_hf_delete = want_hf_cancel = hf_asking = 0;

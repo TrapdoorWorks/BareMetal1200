@@ -21,8 +21,10 @@ These places at the top of the stick are offered in the settings' lists too:
     THEA1200/Kickstarts/                                               the stock system's: only read
     thea1200_system.vhd, thea1200_work.vhd (or .hdf)                   the stock system's drives
 
-The lists for drives, floppies and the shared folder begin in the app folder, with `/Amiga/...` as an entry. The Storage
-and Floppies tabs, the web page's file lists, and new disks and drives stay in the app folder.
+The four `Amiga` folders are made when the settings screen opens, if they are not there. The Storage and Floppies tabs and
+the web page list what is in `Amiga/harddrives` and `Amiga/floppies` (shown with the whole path) and what is in the app
+folder's `harddrives` and `floppies`. A new drive or disk goes beside the marked one, or into the `Amiga` folder when the
+list is empty; from the web page always into the `Amiga` folder.
 
 ## Hard drive
 

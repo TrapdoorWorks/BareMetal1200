@@ -27,6 +27,7 @@
 #define API_PORT            80
 #define API_PASSWORD_LEAST  8
 #define API_NAME_MAX        100         /* bytes of a configuration's or a floppy's name (H6_CONFIG_NAME_MAX) */
+#define API_FILE_MAX        (API_NAME_MAX + 18)     /* with "/Amiga/harddrives/" or "/Amiga/floppies/" before it */
 #define API_PATH_MAX        255         /* of a path below baremetal/ */
 #define API_TEXT_MAX        4096        /* of a .cfg file */
 #define API_ERR_MAX         200
@@ -80,7 +81,8 @@ enum { API_CP_TAKE, API_CP_REVERT, API_CP_MERGE };
 /* what list() is asked for */
 enum {
     API_LIST_CONFIGS,                   /* names without ".cfg", as h6_config_list() */
-    API_LIST_FLOPPIES,                  /* file names of the .adf files directly in baremetal/floppies */
+    API_LIST_FLOPPIES,                  /* file names of the .adf files directly in baremetal/floppies, and the whole
+                                           paths of those directly in /Amiga/floppies */
     API_LIST_ROMS,                      /* paths below baremetal/, as a configuration has them: "roms/kick31.rom",
                                            or from the top of the stick, "/THEA1200/Kickstarts/kick31.rom" */
     API_LIST_HARDFILES,                 /* likewise "harddrives/system.vhd" */
@@ -118,7 +120,7 @@ typedef struct {
     void (*drive_info)(void *ctx, int drive, api_drive_t *out);
     /* save what the Amiga wrote, so that the disk may be changed (h6_floppy_ready()): API_OK, or API_CONFLICT */
     int (*drive_ready)(void *ctx, int drive, char *err);
-    /* find baremetal/floppies/name and remember it for image_read() and drive_insert(): API_OK and its size */
+    /* find baremetal/floppies/name, or a name that is a path in /Amiga/floppies, and remember it for image_read() and drive_insert(): API_OK and its size */
     int (*image_open)(void *ctx, const char *name, uint32_t *size, char *err);
     /* length bytes of it from offset, all of them: 0, or -1 */
     int (*image_read)(void *ctx, uint32_t offset, void *to, uint32_t length);
