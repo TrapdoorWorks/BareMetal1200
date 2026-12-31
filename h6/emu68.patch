@@ -85,7 +85,7 @@ index 3c103f4..fa99ee8 100644
          list(APPEND TARGET_FILES
              src/virt/start_virt.c
 diff --git a/src/ExecutionLoop.c b/src/ExecutionLoop.c
-index 3a45087..5fb2da4 100644
+index 3a45087..bf084fa 100644
 --- a/src/ExecutionLoop.c
 +++ b/src/ExecutionLoop.c
 @@ -10,6 +10,7 @@
@@ -157,23 +157,7 @@ index 3a45087..5fb2da4 100644
  void JITLoop()
  {
      struct M68KState *ctx = getCTX();
-@@ -702,6 +741,15 @@ void JITLoopWithCRC32()
-         /* Save context, functions called below can */
-         M68K_SaveContext(ctx);
- 
-+#ifdef THEA_H6
-+        /*
-+         * At a slower CPU speed, check and translate what is in memory now: both read through the emulated instruction
-+         * cache, which still has what was there before.
-+         */
-+        if (h6_slow)
-+            cache_invalidate_all(ICACHE);
-+#endif
-+
-         /* If unit was found, verify CRC32 */
-         if (likely(node != NULL)) {
-             node = M68K_VerifyUnitCRC32(node);
-@@ -718,6 +766,10 @@ void JITLoopWithCRC32()
+@@ -718,6 +757,10 @@ void JITLoopWithCRC32()
  
          /* Call the code */
          ARMCode();
@@ -184,7 +168,7 @@ index 3a45087..5fb2da4 100644
  
          /* Check if any interrupts are pending, modify PC and stack if necessary */
          if (unlikely(ctx->INT64 != 0))
-@@ -734,9 +786,42 @@ void JITLoopWithCRC32()
+@@ -734,9 +777,42 @@ void JITLoopWithCRC32()
      }
  }
  
@@ -227,7 +211,7 @@ index 3a45087..5fb2da4 100644
  
      LRU_InvalidateAll();
  
-@@ -745,6 +830,28 @@ void MainLoop()
+@@ -745,11 +821,45 @@ void MainLoop()
      /* The JIT loop is running forever */
      while(1)
      {
@@ -256,7 +240,24 @@ index 3a45087..5fb2da4 100644
  #ifndef PISTORM_ANY_MODEL
          if (unlikely(PC == 0)) {
              M68K_SaveContext(ctx);
-@@ -760,7 +867,11 @@ void MainLoop()
+             return;
+         }
++#endif
++#ifdef THEA_H6
++        {   /* a change of CACR comes back here; at a slower CPU speed the cache is not used either */
++            extern int h6_icache_off;
++            int off = !(getCACR() & CACR_IE) || h6_slow;
++            if (off && !h6_icache_off) {
++                M68K_SaveContext(ctx);
++                cache_invalidate_all(ICACHE);       /* nothing old in it when it is turned on again */
++                M68K_LoadContext(ctx);
++            }
++            h6_icache_off = off;
++        }
+ #endif
+         /* Get SR register */
+         uint32_t sr = vgetq_lane_u16(vreinterpretq_u16_u64(reserved_reg_q19), 5);
+@@ -760,7 +870,11 @@ void MainLoop()
              TraceInterpreterLoop();
          }
          /* If caches are enabled, go into JIT loop */
@@ -268,6 +269,73 @@ index 3a45087..5fb2da4 100644
          {
              JITLoop();
          }
+diff --git a/src/cache.c b/src/cache.c
+index e5303ff..1bdfe06 100644
+--- a/src/cache.c
++++ b/src/cache.c
+@@ -215,6 +215,17 @@ void cache_flush_line(enum CacheType type, uint32_t address)
+     }
+ }
+ 
++#ifdef THEA_H6
++/*
++ * Set while the 68000 has its instruction cache off (ExecutionLoop.c). Code is then read from memory itself: AROS changes
++ * a library vector and calls it at once, with the cache off, and what the cache still held was run instead.
++ */
++int h6_icache_off;
++#define H6_BYPASS(type) ((type) == ICACHE && h6_icache_off)
++#else
++#define H6_BYPASS(type) 0
++#endif
++
+ uint128_t cache_read_128(enum CacheType type, uint32_t address)
+ {
+     struct Cache *cache = (type == ICACHE) ? IC : DC;
+@@ -222,7 +233,7 @@ uint128_t cache_read_128(enum CacheType type, uint32_t address)
+     const uint32_t set = GET_SET(address);
+     int way = -1;
+ 
+-    if (address >= 0x01000000)
++    if (address >= 0x01000000 || H6_BYPASS(type))
+         return *(uint128_t *)(uintptr_t)address;
+ 
+     D(kprintf("[CACHE] %cCache read_128(%08lx)\n", type == ICACHE ? 'I':'D', address));
+@@ -299,7 +310,7 @@ uint64_t cache_read_64(enum CacheType type, uint32_t address)
+     const uint32_t set = GET_SET(address);
+     int way = -1;
+ 
+-    if (address >= 0x01000000)
++    if (address >= 0x01000000 || H6_BYPASS(type))
+         return *(uint64_t *)(uintptr_t)address;
+ 
+     D(kprintf("[CACHE] %cCache read_64(%08lx)\n", type == ICACHE ? 'I':'D', address));
+@@ -414,7 +425,7 @@ uint32_t cache_read_32(enum CacheType type, uint32_t address)
+     const uint32_t set = GET_SET(address);
+     int way = -1;
+ 
+-    if (address >= 0x01000000)
++    if (address >= 0x01000000 || H6_BYPASS(type))
+         return *(uint32_t *)(uintptr_t)address;
+ 
+     D(kprintf("[CACHE] %cCache read_32(%08lx)\n", type == ICACHE ? 'I':'D', address));
+@@ -506,7 +517,7 @@ uint16_t cache_read_16(enum CacheType type, uint32_t address)
+     const uint32_t set = GET_SET(address);
+     int way = -1;
+ 
+-    if (address >= 0x01000000)
++    if (address >= 0x01000000 || H6_BYPASS(type))
+         return *(uint16_t *)(uintptr_t)address;
+ 
+     D(kprintf("[CACHE] %cCache read_16(%08lx)\n", type == ICACHE ? 'I':'D', address));
+@@ -582,7 +593,7 @@ uint8_t cache_read_8(enum CacheType type, uint32_t address)
+     const uint32_t set = GET_SET(address);
+     int way = -1;
+ 
+-    if (address >= 0x01000000)
++    if (address >= 0x01000000 || H6_BYPASS(type))
+         return *(uint8_t *)(uintptr_t)address;
+ 
+     D(kprintf("[CACHE] %cCache read_8(%08lx)\n", type == ICACHE ? 'I':'D', address));
 diff --git a/src/M68k_LINE4.c b/src/M68k_LINE4.c
 index 5981ec7..1d3e6f8 100644
 --- a/src/M68k_LINE4.c

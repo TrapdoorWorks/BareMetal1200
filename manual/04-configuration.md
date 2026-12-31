@@ -39,7 +39,7 @@ with more in them. Name the second part with `extrom=`, or **Extended ROM** on t
 
 Both parts in one 1 MB file, in either order, need only `kickstart=`. An ordinary A1200 Kickstart needs no extended ROM.
 The extended ROMs of the CD32 and the CDTV are of no use here: they want hardware this machine does not have.
-AROS, the free Kickstart replacement, is also in two parts, but does not start here yet: it stops on a plain screen.
+AROS, the free Kickstart replacement, is such a pair: `kickstart=roms/aros-rom.bin` and `extrom=roms/aros-ext.bin`.
 
 ## The on-screen menu
 
