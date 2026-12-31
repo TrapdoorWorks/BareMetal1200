@@ -200,7 +200,7 @@ static int identical(const h6_config_t *a, const h6_config_t *b)
     return !strcmp(a->kickstart, b->kickstart) && !strcmp(a->extrom, b->extrom) && !strcmp(a->harddrive, b->harddrive) && !strcmp(a->df0, b->df0) &&
            !strcmp(a->df1, b->df1) && !strcmp(a->df2, b->df2) && !strcmp(a->harddrive1, b->harddrive1) && !strcmp(a->df3, b->df3) && a->floppydrives == b->floppydrives && a->ntsc == b->ntsc && !strcmp(a->shared, b->shared) && a->graphicscard == b->graphicscard &&
            a->fastmem == b->fastmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1 &&
-           a->cpuspeed == b->cpuspeed && a->network == b->network;
+           a->cpuspeed == b->cpuspeed && a->floppyspeed == b->floppyspeed && a->network == b->network;
 }
 
 /* every key as U-Boot reads it */
@@ -230,6 +230,11 @@ static void uboot_agrees(const char *text, size_t size, const h6_config_t *c)
     CHECK(slowed == (c->cpuspeed != 0));
     if (slowed)
         CHECK(!strcmp(value, speeds[c->cpuspeed]));
+    snprintf(want, sizeof want, "%u", c->floppyspeed);
+    int faster = uboot_get(text, size, "floppyspeed", value, sizeof value);
+    CHECK(faster == (c->floppyspeed != 1));
+    if (faster)
+        CHECK(!strcmp(value, want));
 }
 
 /* 1 written and read back, 0 refused */
@@ -260,10 +265,10 @@ static int plain_comes_back(const h6_config_t *c)
         return 0;
     int n = snprintf(text, sizeof text,
                      "kickstart=%s\nharddrive=%s\nharddrive1=%s\ndf0=%s\ndf1=%s\ndf2=%s\ndf3=%s\nfloppydrives=%u\nvideo=%s\nshared=%s\ngraphicscard=%s\nfastmem=%u\nstereo=%u\n"
-                     "port0=%s\nport1=%s\ncpuspeed=%s\nnetwork=%s\nextrom=%s\n", c->kickstart, c->harddrive, c->harddrive1, c->df0, c->df1, c->df2,
+                     "port0=%s\nport1=%s\ncpuspeed=%s\nnetwork=%s\nextrom=%s\nfloppyspeed=%u\n", c->kickstart, c->harddrive, c->harddrive1, c->df0, c->df1, c->df2,
                      c->df3, c->floppydrives, c->ntsc ? "ntsc" : "pal", c->shared,
                      c->graphicscard ? "on" : "off", c->fastmem, c->stereo, ports[c->port0], ports[c->port1],
-                     c->cpuspeed == 2 ? "a500" : c->cpuspeed == 1 ? "a1200" : "full", c->network ? "on" : "off", c->extrom);
+                     c->cpuspeed == 2 ? "a500" : c->cpuspeed == 1 ? "a1200" : "full", c->network ? "on" : "off", c->extrom, c->floppyspeed);
     return !h6_config_parse(&back, text, (uint32_t)n, err, sizeof err) && identical(c, &back);
 }
 
@@ -330,6 +335,9 @@ static void configurations(void)
         h6_config_defaults(&c);
         c.cpuspeed = (uint8_t)v;
         CHECK(round_trip(&c) == (v <= 2));
+        h6_config_defaults(&c);
+        c.floppyspeed = (uint8_t)v;
+        CHECK(round_trip(&c) == (v == 1 || v == 2 || v == 4 || v == 8));
     }
 
     /* every room up to what is needed */
@@ -384,6 +392,7 @@ static void fuzz_configurations(long rounds)
         c.port0 = (uint8_t)(rand() % 3);
         c.port1 = (uint8_t)(rand() % 3);
         c.cpuspeed = (uint8_t)(rand() % 3);
+        c.floppyspeed = (uint8_t)(1 << rand() % 4);
         if (round_trip(&c))
             written++;
         else

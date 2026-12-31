@@ -136,7 +136,8 @@ async function press(label, which = 0, root = ids.view) {
     const config = page.parseConfig("kickstart=a\r\nfloppyclick=on\nsharedboot=-5\n");
     assert(config.floppyclick === "60" && config.sharedboot === "-5");
     const text = page.formatConfig(page.parseConfig(""));
-    assert(!text.includes("sharedboot") && !text.includes("cpuspeed") && text.startsWith("kickstart=\nharddrive=\n"));
+    assert(!text.includes("sharedboot") && !text.includes("cpuspeed") && !text.includes("floppyspeed") && text.startsWith("kickstart=\nharddrive=\n"));
+    assert(page.formatConfig(page.parseConfig("floppyspeed=4\n")).endsWith("floppyspeed=4\n"));
     assert(page.nextDisk("floppies/Game disk2.adf") === "floppies/Game disk1.adf");
     assert(page.nextDisk("floppies/other.adf") === "");
 

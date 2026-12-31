@@ -30,6 +30,7 @@ void h6_machine_stop(void);
 void h6_machine_start(void);
 int h6_machine_stopped(void);
 void h6_disk_connect(int count);        /* how many floppy drives the machine sees */
+void h6_disk_speed(int times);          /* floppies read at so many times a real drive's speed */
 /* start_h6.c: at a reset, take the configuration that was chosen */
 void h6_setup_reset(void);
 void h6_disk_insert(const void *adf, uint32_t size);

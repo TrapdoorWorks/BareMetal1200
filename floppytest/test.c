@@ -47,6 +47,64 @@ static void dma_write_track(aga_t *a)
     for (int i = 0; i < TRACK && a->dsk->dma_active; i++) dsk_line_tick(a);
 }
 
+/* one read DMA of a track from the sync: the lines it takes, or -1 if it does not end */
+static int dma_read_track(aga_t *a, int speed)
+{
+    int lines = 0;
+    aga_disk_speed(a, speed);
+    memset(a->chip, 0, 2 * TRACK);
+    a->dsk->drv[0].pos = 0;
+    a->adkcon = 0x0400;                              /* WORDSYNC */
+    dsk_write(a, DSKSYNC, 0x4489);
+    dsk_write(a, DSKPTH, 0);
+    dsk_write(a, DSKPTL, 0);
+    dsk_write(a, DSKLEN, 0x8000 | TRACK);
+    dsk_write(a, DSKLEN, 0x8000 | TRACK);
+    while (a->dsk->dma_active && lines < 2 * TRACK) dsk_line_tick(a), lines++;
+    return a->dsk->dma_active ? -1 : lines;
+}
+
+/* a faster drive reads the same words in fewer lines; writes and the idle disk stay as they are */
+static void speeds(aga_t *a, uint8_t *adf)
+{
+    static uint8_t slow[2 * TRACK];
+    disk_drive_t *dr = &a->dsk->drv[0];
+    int real = 0;
+
+    for (uint32_t i = 0; i < DD_SIZE; i++) adf[i] = (uint8_t)(i * 7 + (i >> 9));
+    if (aga_disk_insert(a, 0, adf, DD_SIZE, 0)) exit(2);
+    seek(a, 40);
+    for (int speed = 1; speed <= 8; speed *= 2) {
+        int lines = dma_read_track(a, speed);
+        if (speed == 1) {
+            real = lines;
+            memcpy(slow, a->chip, sizeof slow);
+            check(lines >= TRACK / 2, "real speed", 40);
+        }
+        printf("floppyspeed=%d: %d lines a track\n", speed, lines);
+        check(lines > 0 && lines <= real / speed + 1 && lines >= real / speed, "lines a read takes", 40);
+        check(!memcmp(slow, a->chip, sizeof slow), "the words read", 40);
+
+        int at = dr->pos;
+        dsk_line_tick(a);
+        check((dr->pos - at + TRACK) % TRACK == 2, "idle speed", 40);
+
+        dsk_write(a, DSKPTH, 0);
+        dsk_write(a, DSKPTL, 0);
+        dsk_write(a, DSKLEN, 0xC000 | 100);
+        dsk_write(a, DSKLEN, 0xC000 | 100);
+        for (lines = 0; a->dsk->dma_active && lines < 1000; lines++) dsk_line_tick(a);
+        check(lines == 50, "write speed", 40);
+        dr->mfm_valid = 0;                           /* as it was */
+        if (aga_disk_insert(a, 0, adf, DD_SIZE, 0)) exit(2);
+        seek(a, 40);
+    }
+    dsk_reset(a);
+    check(a->dsk->speed == 8, "the speed after a reset", 0);
+    aga_disk_speed(a, 0);
+    check(a->dsk->speed == 1, "a speed out of range", 0);
+}
+
 int main(void)
 {
     static uint8_t adf[DD_SIZE], chip[0x10000];
@@ -98,6 +156,8 @@ int main(void)
             check(!syncs, "dropped write reads back", track);
         }
     }
+
+    speeds(a, adf);
 
     dsk_destroy(a);
     free(a);

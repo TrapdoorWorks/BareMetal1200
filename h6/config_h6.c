@@ -13,6 +13,7 @@
  *     df2=
  *     df3=
  *     floppydrives=2
+ *     floppyspeed=1                    1, 2, 4, 8: how many times a real drive's speed floppies are read at
  *     video=pal
  *     shared=shared                    a folder, the read-only volume Shared: in AmigaDOS
  *     graphicscard=on                  on, off
@@ -252,16 +253,17 @@ static int key_is(const line_t *line, const char *key)
 
 /* ---- a configuration ---- */
 
-enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, KEYS };
+enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, FLOPPYSPEED, KEYS };
 
 static const char *const keys[KEYS] = {
-    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom"
+    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom", "floppyspeed"
 };
 
 void h6_config_defaults(h6_config_t *c)
 {
     c->kickstart[0] = c->extrom[0] = c->harddrive[0] = c->harddrive1[0] = c->df0[0] = c->df1[0] = c->df2[0] = c->df3[0] = c->shared[0] = 0;
     c->floppydrives = 2;
+    c->floppyspeed = 1;
     c->sharedboot = -128;
     c->ntsc = 0;
     c->graphicscard = 1;
@@ -340,6 +342,11 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
         if (!number(value, &n) || n < 1 || n > 4)
             return fail_line(err, errlen, line, "floppydrives must be 1 to 4", "", "");
         c->floppydrives = (uint8_t)n;
+        return 0;
+    case FLOPPYSPEED:
+        if (!number(value, &n) || (n != 1 && n != 2 && n != 4 && n != 8))
+            return fail_line(err, errlen, line, "floppyspeed must be 1, 2, 4 or 8", "", "");
+        c->floppyspeed = (uint8_t)n;
         return 0;
     case VIDEO:
         if (!equal(value, "pal") && !equal(value, "ntsc"))

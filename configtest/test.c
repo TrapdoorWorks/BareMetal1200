@@ -266,6 +266,14 @@ static void parser(void)
     CHECK(!parse("cpuspeed=a500\n", &c) && c.cpuspeed == H6_CPU_A500);
     CHECK(!parse("cpuspeed=full\n", &c) && c.cpuspeed == H6_CPU_FULL);
     CHECK(!parse("cpuspeed=\n", &c) && c.cpuspeed == H6_CPU_FULL);
+    CHECK(!parse("", &c) && c.floppyspeed == 1);
+    CHECK(!parse("floppyspeed=1\n", &c) && c.floppyspeed == 1);
+    CHECK(!parse("floppyspeed=8\n", &c) && c.floppyspeed == 8);
+    CHECK(!parse("floppyspeed=\n", &c) && c.floppyspeed == 1);
+    refused("floppyspeed=0\n", "1, 2, 4 or 8");
+    refused("floppyspeed=3\n", "1, 2, 4 or 8");
+    refused("floppyspeed=16\n", "1, 2, 4 or 8");
+    refused("floppyspeed=4x\n", "1, 2, 4 or 8");
     refused("cpuspeed=14\n", "full, a1200 or a500");
     refused("cpuspeed=A1200\n", "full, a1200 or a500");
     refused("cpuspeed=a500\ncpuspeed=a500\n", "given twice");

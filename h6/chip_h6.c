@@ -849,6 +849,12 @@ void h6_disk_connect(int count)
         aga_disk_connect(aga, count);
 }
 
+void h6_disk_speed(int times)
+{
+    if (aga)
+        aga_disk_speed(aga, times);
+}
+
 int h6_floppy_ready(int drive)
 {
     int r = aga ? h6_disk_ready(aga, drive) : 0;

@@ -1,5 +1,5 @@
 diff --git a/machine/core/include/aga/chipset.h b/machine/core/include/aga/chipset.h
-index 51306f5..d90c1f9 100644
+index 51306f5..22fcf12 100644
 --- a/machine/core/include/aga/chipset.h
 +++ b/machine/core/include/aga/chipset.h
 @@ -26,7 +26,7 @@ extern "C" {
@@ -11,16 +11,17 @@ index 51306f5..d90c1f9 100644
  #define AGA_OUT_LEFT_LORES 0x50            /* first visible lores pixel column  */
  #define AGA_OUT_W          800             /* hires pixels per output line (400 lores) */
  #define AGA_OUT_TOP        0x1A            /* first visible line (PAL)          */
-@@ -226,6 +226,7 @@ int      aga_disk_insert(aga_t *a, int drive, const uint8_t *adf, uint32_t size,
+@@ -226,6 +226,8 @@ int      aga_disk_insert(aga_t *a, int drive, const uint8_t *adf, uint32_t size,
  int      aga_disk_swap(aga_t *a, int drive, const uint8_t *adf, uint32_t size, int wprot); /* disk-change interval, copies */
  
  void     aga_disk_eject(aga_t *a, int drive);
 +void     aga_disk_connect(aga_t *a, int count);    /* how many drives the machine sees, 1 to 4 */
++void     aga_disk_speed(aga_t *a, int times);      /* reads at so many times a real drive's speed, 1 to 8 */
  int      aga_disk_inserted(const aga_t *a, int drive);
  int      aga_disk_active(const aga_t *a);
  const uint8_t *aga_disk_image(const aga_t *a, int drive, uint32_t *size, int *dirty);
 diff --git a/machine/core/src/disk.c b/machine/core/src/disk.c
-index 3b6a1ee..d56d667 100644
+index 3b6a1ee..edc510c 100644
 --- a/machine/core/src/disk.c
 +++ b/machine/core/src/disk.c
 @@ -73,6 +73,12 @@ static void fill_clocks(uint32_t *l, int n, int prev_bit0)
@@ -70,7 +71,18 @@ index 3b6a1ee..d56d667 100644
  #else
          if (sel && !dr->inserted) continue;
  #endif
-@@ -505,9 +522,16 @@ void dsk_line_tick(aga_t *a)
+@@ -492,6 +509,10 @@ void dsk_line_tick(aga_t *a)
+                                        2*DSK_WORDS_PER_LINE;
+         if(i==reader) {
+             for(int n=0;n<words;n++)head_word(a,dr);
++            /* A faster drive only while DMA reads: writes, loaders that poll DSKBYTR and
++             * the idle disk's index pulses keep a real drive's pace. */
++            for(int n=words*(d->speed-1);n>0 && d->dma_active && !d->dma_write &&
++                aga_dma_enabled(a,DMAF_DSKEN);n--)head_word(a,dr);
+         } else {
+             /* Unselected drives still rotate and fire index pulses, but
+              * must not overwrite the selected drive's DSKDAT or DMA. */
+@@ -505,9 +526,23 @@ void dsk_line_tick(aga_t *a)
      }
  }
  
@@ -80,22 +92,30 @@ index 3b6a1ee..d56d667 100644
 +        a->dsk->connected = count < 1 ? 1 : count > AGA_MAX_DRIVES ? AGA_MAX_DRIVES : count;
 +}
 +
++void aga_disk_speed(aga_t *a, int times)
++{
++    if (a->dsk)
++        a->dsk->speed = times < 1 ? 1 : times > 8 ? 8 : times;
++}
++
  void dsk_create(aga_t *a)
  {
      a->dsk = calloc(1, sizeof(disk_t));
 +    a->dsk->connected = 2;
++    a->dsk->speed = 1;
      dsk_reset(a);
  }
  
 diff --git a/machine/core/src/internal.h b/machine/core/src/internal.h
-index 98829e0..38d9bc2 100644
+index 98829e0..41cb958 100644
 --- a/machine/core/src/internal.h
 +++ b/machine/core/src/internal.h
-@@ -161,6 +161,7 @@ typedef struct disk_drive {
+@@ -161,6 +161,8 @@ typedef struct disk_drive {
  
  typedef struct disk {
      disk_drive_t drv[AGA_MAX_DRIVES];
 +    int      connected;               /* drives the machine sees: DF0 up to here */
++    int      speed;                   /* words pass this many times as fast while they are read by DMA */
      int      selected;                /* virtualni pogon odabran preko CIA-B PRB, -1 nijedan */
      uint8_t  prb;                     /* posljednja CIA-B PRB vrijednost */
      uint16_t dsklen, dsksync, dskdat, dskbytr;

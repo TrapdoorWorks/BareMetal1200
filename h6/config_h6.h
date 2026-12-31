@@ -41,6 +41,7 @@ typedef struct {
     uint8_t stereo;                     /* separation, 0 (mono) to 100 (the default: as the Amiga has it) */
     uint8_t port0, port1;               /* H6_PORT_*: by default a mouse and a joystick */
     uint8_t cpuspeed;                   /* H6_CPU_*: as fast as it goes (the default), or about a stock machine */
+    uint8_t floppyspeed;                /* floppies read at 1 (the default), 2, 4 or 8 times a real drive's speed */
     uint8_t network;                    /* bsdsocket.library offered to the Amiga: 1 on (the default), 0 off */
 } h6_config_t;
 

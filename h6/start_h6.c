@@ -1287,6 +1287,7 @@ static void setup_apply(void)
     drives_apply();
 
     h6_floppy_drives(config->floppydrives);
+    h6_disk_speed(config->floppyspeed);
     /* all files let go of first, so that one can move from a drive to another and stay writable */
     for (int i = 0; i < config->floppydrives; i++)
         h6_floppy_release(i);

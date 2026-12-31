@@ -1107,7 +1107,10 @@ int main(int argc, char **argv)
     key(RETURN, 0), key(TAB, 0);        /* Settings, its Drives page */
     for (int i = 0; i < 4; i++)
         key(DOWN, 0);
-    key(RETURN, 0);                     /* DF0: the way up, then the disks */
+    key(RETURN, 0);                     /* Floppy speed: from 1x to 4x */
+    picture("floppy-speed");
+    key(DOWN, 0), key(DOWN, 0), key(RETURN, 0);
+    key(DOWN, 0), key(RETURN, 0);       /* DF0: the way up, then the disks */
     WHEEL(-2);
     picture("wheel-picker");
     key(RETURN, 0);
@@ -1116,6 +1119,7 @@ int main(int argc, char **argv)
     memset(&asked, 0, sizeof asked);
     key(RETURN, 0);
     CHECK(!strcmp(asked.df0, "/Amiga/floppies/Disk 06.adf"));
+    CHECK(asked.floppyspeed == 4);
     key(ESC, 0), key(ESC, 0);
     configs_there = 0;
     tree = 1;

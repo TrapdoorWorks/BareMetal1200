@@ -72,6 +72,7 @@ var TABS = [
         ["harddrive1", "Device 1", "hardfiles"],
         ["shared", "Shared folder", "shared"],
         ["sharedboot", "Boot from Shared", [[NONE_BOOT, "no"], ["-5", "yes, priority -5"], ["0", "yes, priority 0"], ["5", "yes, priority 5"], ["10", "yes, priority 10"]]],
+        ["floppyspeed", "Floppy speed", [["1", "1x, as a real drive"], ["2", "2x"], ["4", "4x"], ["8", "8x"]]],
         ["df0", "DF0", "floppies"],
         ["df1", "DF1", "floppies"],
         ["df2", "DF2", "floppies"],
@@ -109,7 +110,8 @@ var logNext = 0, logText = "", logTimer = 0;
 function defaults() {
     return { kickstart: "", harddrive: "", harddrive1: "", df0: "", df1: "", df2: "", df3: "", floppydrives: "2",
              video: "pal", shared: "", sharedboot: NONE_BOOT, graphicscard: "on", network: "on", fastmem: "8",
-             stereo: "100", floppyclick: "0", hardsound: "0", port0: "mouse", port1: "joystick", cpuspeed: "full" };
+             stereo: "100", floppyclick: "0", hardsound: "0", port0: "mouse", port1: "joystick", cpuspeed: "full",
+             floppyspeed: "1" };
 }
 
 function parseConfig(text) {
@@ -135,9 +137,10 @@ function parseConfig(text) {
 function formatConfig(config) {
     var order = ["kickstart", "harddrive", "harddrive1", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared",
                  "sharedboot", "graphicscard", "network", "fastmem", "stereo", "floppyclick", "hardsound", "port0",
-                 "port1", "cpuspeed"];
+                 "port1", "cpuspeed", "floppyspeed"];
     return order.filter(function (key) {
-        return !(key === "sharedboot" && config[key] === NONE_BOOT) && !(key === "cpuspeed" && config[key] === "full");
+        return !(key === "sharedboot" && config[key] === NONE_BOOT) && !(key === "cpuspeed" && config[key] === "full") &&
+               !(key === "floppyspeed" && config[key] === "1");
     }).map(function (key) {
         return key + "=" + config[key] + "\n";
     }).join("");

@@ -65,6 +65,11 @@ Floppy images are read once when the stick is scanned, then written to directly 
 each track is saved as soon as it's finished, in the order the Amiga wrote it, so a power cut mid-write leaves the
 image in a state a real floppy drive could also have left it in, never a mix of old and new data for one track.
 
+**Floppy speed** (`floppyspeed`, on the Drives tab of Settings) reads disks at 2, 4 or 8 times a real drive's speed. The
+motor's start and the steps from track to track take as long as ever, so loading gets faster by less than that, and
+writing is not changed. Some games with their own disk loaders or copy protection want a real drive's speed: if one does
+not load, set it back to 1x. It takes effect at the next start.
+
 ## A folder as a drive
 
 A configuration's Device 0 or Device 1 can be a folder directly in `harddrives` (one with no `.vhd` or `.hdf` in it).
