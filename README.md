@@ -71,6 +71,14 @@ growing (dynamic) VHD has to be converted first:
 
     python stick/make-drive.py system.vhd E:/baremetal/drive.vhd
 
+A hard file that is one formatted partition with no partition table, as WinUAE makes them, works too, if it is an `.hdf`
+with the Amiga's own file system (OFS or FFS, blocks of 512 bytes): the Amiga is shown a partition table that is not in
+the file, with the partition as HF0 (HF1 on Device 1). HDToolBox cannot
+change that table. "To VHD" makes a VHD beside such a file, with a table of its own; the `.hdf` stays.
+
+The menu's New makes a drive with a partition table always, so that WinUAE too takes it for a whole drive: "Ready to use" with
+one formatted partition (DH0, FFS, named after the file, boot priority -1), or "Set up in HDToolBox" with none.
+
 The stick has to be in at power-on, as do the keyboard and mouse. Pull it out or switch off only after disk activity has
 ended. Seen on a machine: Workbench boots from the stick, and a new drawer was still there after a power cycle.
 

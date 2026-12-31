@@ -17,7 +17,7 @@
  *   PUT  /v1/drives/hdN:checkpoint[?size=MB], :revert, :merge         only with the Amiga off
  *   GET  /v1/floppies, /v1/roms, /v1/hardfiles, /v1/shared
  *   PUT  /v1/floppies/NAME:new, :copy?to=NAME, :rename?to=NAME; DELETE /v1/floppies/NAME
- *   the same below /v1/hardfiles/, :new?size=MB, :newfolder and :tovhd (an .hdf); GET /v1/hardfiles:job while a file is written
+ *   the same below /v1/hardfiles/, :new?size=MB (&ready=0: a partition table only, not formatted), :newfolder and :tovhd (an .hdf); GET /v1/hardfiles:job while a file is written
  *   GET  /v1/configs
  *   GET, PUT, DELETE /v1/configs/NAME
  *   PUT  /v1/configs/NAME:start, :default[?clear=1], :rename?to=NAME
@@ -790,6 +790,13 @@ static void call_disk(api_t *a, int hard, const char *rest)
             reply(a, 400, "size= must be a number of MB");
             return;
         }
+        uint32_t ready = 1;
+        if (query_number(a->http.query, "ready", &ready) < 0 || ready > 1) {
+            reply(a, 400, "ready= must be 0 or 1");
+            return;
+        }
+        if (hard && !ready)
+            what = "newtable";
     }
     else if (verb && method == HTTP_PUT && (equal(verb, "copy") || equal(verb, "rename"))) {
         what = verb[0] == 'c' ? "copy" : "rename";

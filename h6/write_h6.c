@@ -44,6 +44,8 @@
 #include <stdint.h>
 
 #include "write_h6.h"
+#include "drive_h6.h"
+#include "stick_h6.h"
 
 #define SECTOR      512
 #define WINDOW      32          /* sectors read at a time */
@@ -1751,9 +1753,10 @@ struct __attribute__((may_alias)) job {
     uint32_t free, next;        /* FSInfo as it was */
     uint32_t source_first, source_cluster, source_index;
     uint32_t source_valid;      /* bytes of the source that hold something */
-    uint8_t copying, source_contiguous, info, marked, vhd, adf;
+    uint8_t copying, source_contiguous, info, marked, vhd, make, kind;
+    uint32_t front, span;       /* a copy: sectors before its source's, and how many of the source's */
     uint8_t stream;             /* the size is not known: h6_stream_write() feeds it, and size is what has come */
-    uint32_t date[3];           /* for a floppy image: days since 1978, minutes, ticks */
+    uint32_t date[3];           /* for a new volume: days since 1978, minutes, ticks */
     char path[PATH_MOST];
 };
 
@@ -1897,61 +1900,58 @@ static void big(uint8_t *at, uint64_t value, int bytes)
     }
 }
 
-/*
- * Sector n of an empty, formatted, not bootable double density floppy (OFS): the boot block, the root block in the
- * middle and its bitmap after it; the rest is zeros, as s is on the way in. The volume takes the file's name.
- */
 #define ADF_BYTES       901120u
-#define ADF_ROOT        880u
 
-static void adf_sector(uint8_t *s, uint32_t n, const struct job *j)
+/* a hard drive's table: 16 heads of 32, the partition from cylinder 2, which leaves HDToolBox room before it */
+#define DRIVE_HEADS     16u
+#define DRIVE_TRACK     32u
+#define DRIVE_LOW       2u
+
+enum { MAKE_ZEROS, MAKE_FLOPPY, MAKE_TABLE, MAKE_DRIVE, MAKE_AROUND };
+
+/* an empty formatted volume named after the file: block n of blocks */
+static void volume_sector(uint8_t *s, uint32_t n, uint32_t blocks, uint8_t kind, const struct job *j)
 {
-    uint32_t sum = 0, at;
+    const char *name = j->path;
+    uint32_t length = 0;
 
-    if (n == 0) {
-        s[0] = 'D', s[1] = 'O', s[2] = 'S';
-        return;
-    }
-    if (n == ADF_ROOT) {
-        const char *name = j->path;
-        uint32_t length = 0;
+    for (const char *p = j->path; *p; p++)
+        if (*p == '/')
+            name = p + 1;
+    while (name[length] && length < 30)
+        length++;
+    for (uint32_t i = 0; name[i]; i++)              /* without ".adf" */
+        if (name[i] == '.' && !name[i + 4] && i < length)
+            length = i;
+    h6_drive_volume(s, n, blocks, kind, name, length, j->date);
+}
 
-        for (const char *p = j->path; *p; p++)
-            if (*p == '/')
-                name = p + 1;
-        while (name[length] && length < 30)
-            length++;
-        for (uint32_t i = 0; name[i]; i++)              /* without ".adf" */
-            if (name[i] == '.' && !name[i + 4] && i < length)
-                length = i;
-        big(s, 2, 4);                                   /* a header block */
-        big(s + 12, 72, 4);                             /* its hash table's size */
-        big(s + 312, 0xffffffffu, 4);                   /* the bitmap is good */
-        big(s + 316, ADF_ROOT + 1, 4);
-        for (int k = 0; k < 3; k++) {
-            big(s + 420 + 4 * k, j->date[k], 4);        /* last changed */
-            big(s + 472 + 4 * k, j->date[k], 4);        /* the disk */
-            big(s + 484 + 4 * k, j->date[k], 4);        /* made */
-        }
-        s[432] = (uint8_t)length;
-        for (uint32_t i = 0; i < length; i++)
-            s[433 + i] = (uint8_t)name[i];
-        big(s + 508, 1, 4);                             /* the root */
-        at = 20;
-    } else if (n == ADF_ROOT + 1) {
-        /* a bit for each block from the third, set where it is free */
-        for (uint32_t block = 2; block < ADF_BYTES / SECTOR; block++) {
-            uint32_t bit = block - 2;
-            if (block != ADF_ROOT && block != ADF_ROOT + 1)
-                s[4 + 4 * (bit / 32) + 3 - bit % 32 / 8] |= (uint8_t)(1u << bit % 8);
-        }
-        at = 0;
-    } else {
-        return;
+/* sector n of a file made here, or of what a copy has around its source; s is zeros on the way in */
+static void made_sector(uint8_t *s, uint32_t n, const struct job *j)
+{
+    if (j->make == MAKE_FLOPPY) {
+        volume_sector(s, n, ADF_BYTES / SECTOR, 0, j);
+    } else if (j->make == MAKE_TABLE || j->make == MAKE_DRIVE) {
+        const uint32_t cylinder = DRIVE_HEADS * DRIVE_TRACK, first = DRIVE_LOW * cylinder;
+        uint32_t all = j->sectors - j->vhd;
+        all -= all % H6_DRIVE_CYLINDER;
+        /* after any other drive: an empty one would start to a bare prompt, with the Workbench on the other */
+        struct h6_drive d = { DRIVE_HEADS, DRIVE_TRACK, DRIVE_LOW, all / cylinder - 1, j->make == MAKE_DRIVE,
+                              "DH0", { 'D', 'O', 'S', 3 }, -1 };
+        uint32_t blocks = (d.high + 1 - DRIVE_LOW) * cylinder;
+        if (n < 2)
+            h6_drive_table(s, n, &d);
+        else if (d.partition && n >= first && n - first < blocks)
+            volume_sector(s, n - first, blocks, 3, j);
+    } else if (j->make == MAKE_AROUND && n < 2) {
+        struct h6_drive d = { .heads = 1, .track = H6_BARE_FRONT, .partition = 1, .name = "DH0",
+                              .dos = { 'D', 'O', 'S', j->kind } };
+        while (j->span % d.track)
+            d.track /= 2;
+        d.low = H6_BARE_FRONT / d.track;
+        d.high = d.low + j->span / d.track - 1;
+        h6_drive_table(s, n, &d);
     }
-    for (uint32_t i = 0; i < SECTOR; i += 4)
-        sum += (uint32_t)s[i] << 24 | (uint32_t)s[i + 1] << 16 | (uint32_t)s[i + 2] << 8 | s[i + 3];
-    big(s + at, 0u - sum, 4);
 }
 
 static uint64_t vhd_seed;
@@ -2029,8 +2029,13 @@ static int write_part(struct job *j)
 
     if (more && choose_more(j, more))
         return -1;
-    if (j->copying)
-        for (uint32_t i = lo; i <= hi; i++) {
+    /* which of the source's sectors, if any */
+    uint32_t a = j->sector > j->front ? j->sector - j->front : 0, b = end > j->front ? end - j->front : 0;
+    if (b > j->span)
+        b = j->span;
+    lo = a >> v.shift;
+    if (j->copying && a < b)
+        for (uint32_t i = lo; i <= (b - 1) >> v.shift; i++) {
             while (!j->source_contiguous && j->source_index < i) {
                 if (fat_get(0, j->source_cluster, &j->source_cluster))
                     return -1;
@@ -2043,38 +2048,44 @@ static int write_part(struct job *j)
 
     /* cluster number i of the new file: the last one taken before, or one of the new ones */
 #define TO(s)   (sector_of((s) >> v.shift < j->have ? j->tail : batch[((s) >> v.shift) - j->have]) + ((s) & mask))
-#define FROM(s) (sector_of(sources[((s) >> v.shift) - lo]) + ((s) & mask))
+#define FROM(s) (sector_of(sources[(((s) - j->front) >> v.shift) - lo]) + (((s) - j->front) & mask))
+#define REAL(s) (j->copying && (s) >= j->front && (s) - j->front < j->span)
     if (!j->copying)
         clear(bulk, sizeof bulk);
     for (uint32_t s = j->sector; s < end;) {
         uint32_t to = TO(s), r = 1;
-        while (r < BULK && s + r < end && TO(s + r) == to + r && (!j->copying || FROM(s + r) == FROM(s) + r))
+        int real = REAL(s);
+        while (r < BULK && s + r < end && TO(s + r) == to + r && REAL(s + r) == real &&
+               (!real || FROM(s + r) == FROM(s) + r))
             r++;
-        if (j->copying) {
+        if (real) {
             /* what was never written, and what is past the end, is zeros */
-            uint64_t at = (uint64_t)s * SECTOR;
+            uint64_t at = (uint64_t)(s - j->front) * SECTOR;
             uint32_t good = at >= j->source_valid ? 0 : j->source_valid - at < r * SECTOR ?
                             (uint32_t)(j->source_valid - at) : r * SECTOR;
             if (good && disk(FROM(s), r, bulk, 0))
                 return fail("the stick could not be read");
             clear(bulk + good, r * SECTOR - good);
+        } else {
+            if (j->copying)
+                clear(bulk, r * SECTOR);
+            for (uint32_t k = 0; k < r && j->make; k++)
+                made_sector(bulk + k * SECTOR, s + k, j);
         }
-        int footer = j->vhd && !j->copying && s + r == j->sectors;
+        int footer = j->vhd && s + r == j->sectors;
         if (footer)
             vhd_footer(bulk + (r - 1) * SECTOR, j->size - SECTOR);
-        if (j->adf && !j->copying)
-            for (uint32_t k = 0; k < r; k++)
-                adf_sector(bulk + k * SECTOR, s + k, j);
         if (put(to, r, bulk))
             return -1;
-        if (footer)
-            clear(bulk + (r - 1) * SECTOR, SECTOR);
-        if (j->adf && !j->copying)
+        if (!j->copying && j->make)
             clear(bulk, r * SECTOR);
+        else if (footer)
+            clear(bulk + (r - 1) * SECTOR, SECTOR);
         s += r;
     }
 #undef TO
 #undef FROM
+#undef REAL
 
     if (more) {
         /* an exFAT file in one piece has nothing in the table */
@@ -2207,7 +2218,57 @@ static int start_create(struct job *j, const char *path, uint32_t size)
     return prepare(j, name, n);
 }
 
-static int start_copy(struct job *j, const char *path, const char *new_name)
+/*
+ * The source, whose folder entry was just found, is one partition with no rigid disk block (stick_h6.c): 0, and what
+ * the VHD of it is to be. 1 if it is not such a file
+ */
+static int start_around(struct job *j)
+{
+    uint32_t sectors = j->size / SECTOR, cluster = j->source_first, index = 0;
+    const uint8_t *s = j->size >= 2 * SECTOR ? peek(sector_of(cluster), 1) : 0;
+
+    if (j->size >= 2 * SECTOR && !s)
+        return -1;
+    if (!s || !same(s, "DOS"))
+        return 1;
+    int ours = h6_bare_dos(s);
+    j->kind = s[3];
+    for (int i = 0; ours && i < H6_BARE_SIZES && !j->span; i++) {
+        uint32_t size = h6_bare_size(sectors, i), root = h6_bare_root(size);
+        if (!size || (uint64_t)root * SECTOR + SECTOR > j->source_valid)
+            continue;
+        uint32_t to = root >> v.shift;
+        if (j->source_contiguous) {
+            cluster = j->source_first + to;
+        } else {
+            if (index > to)
+                cluster = j->source_first, index = 0;
+            for (; index < to; index++) {
+                if (fat_get(0, cluster, &cluster))
+                    return -1;
+                if (!in_volume(cluster))
+                    return damaged();
+            }
+        }
+        s = peek(sector_of(cluster) + (root & ((1u << v.shift) - 1)), 1);
+        if (!s)
+            return -1;
+        if (h6_bare_is_root(s))
+            j->span = size;
+    }
+    if (!j->span)
+        return fail("no partition table, and not the Amiga's own file system");
+    j->front = H6_BARE_FRONT;
+    uint32_t all = (j->front + j->span + H6_DRIVE_CYLINDER - 1) / H6_DRIVE_CYLINDER * H6_DRIVE_CYLINDER;
+    if (all > 0xfffffc00u / SECTOR)
+        return fail("a VHD is below 4 GB: there is no room for the table");
+    j->size = (all + 1) * SECTOR;
+    j->make = MAKE_AROUND;
+    j->vhd = 1;
+    return 0;
+}
+
+static int start_copy(struct job *j, const char *path, const char *new_name, int around)
 {
     const char *name;
     uint32_t n, m;
@@ -2227,6 +2288,13 @@ static int start_copy(struct job *j, const char *path, const char *new_name)
     j->source_valid = hit.valid < hit.length ? (uint32_t)hit.valid : (uint32_t)hit.length;
     j->source_first = j->source_cluster = hit.cluster;
     j->source_contiguous = (uint8_t)hit.contiguous;
+    if (around) {
+        int r = start_around(j);
+        if (r)
+            return r;
+    } else {
+        j->span = j->size / SECTOR + (j->size % SECTOR != 0);
+    }
     return prepare(j, new_name, m);
 }
 
@@ -2300,6 +2368,13 @@ static int add_footer(const char *path, const char *new_name)
             return 0;
         return fail("it is a VHD already");
     }
+
+    /* one partition with no rigid disk block (stick_h6.c): not a drive as a VHD is one */
+    const uint8_t *start = peek(sector_of(old.first), 1);
+    if (!start)
+        return -1;
+    if (same(start, "DOS"))
+        return fail("it has no partition table, which a VHD needs");
 
     int more = !(sectors & (per - 1));          /* the last cluster is full */
     uint32_t free = NONE, next = NONE, to = last;
@@ -2381,6 +2456,13 @@ int h6_create_vhd_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32
     return r;
 }
 
+static void dated(struct job *j, uint32_t amiga_seconds)
+{
+    j->date[0] = amiga_seconds / 86400u;
+    j->date[1] = amiga_seconds % 86400u / 60u;
+    j->date[2] = amiga_seconds % 60u * 50u;
+}
+
 int h6_create_adf_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32_t amiga_seconds, char *err,
                         uint32_t errlen)
 {
@@ -2388,12 +2470,44 @@ int h6_create_adf_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32
 
     if (!r) {
         struct job *j = state(job);
-        j->adf = 1;
-        j->date[0] = amiga_seconds / 86400u;
-        j->date[1] = amiga_seconds % 86400u / 60u;
-        j->date[2] = amiga_seconds % 60u * 50u;
+        j->make = MAKE_FLOPPY;
+        dated(j, amiga_seconds);
     }
     return r;
+}
+
+int h6_create_drive_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32_t data_size, int vhd, int ready,
+                          uint32_t amiga_seconds, char *err, uint32_t errlen)
+{
+    if (data_size < 1u << 20 || data_size % SECTOR || data_size > 0xfffffc00u) {
+        begin(raw);
+        return told(fail("a drive is whole sectors, from 1 MB to below 4 GB"), "could not create", err, errlen);
+    }
+    int r = h6_create_begin(job, raw, path, data_size + (vhd ? SECTOR : 0), err, errlen);
+
+    if (!r) {
+        struct job *j = state(job);
+        j->vhd = vhd != 0;
+        j->make = ready ? MAKE_DRIVE : MAKE_TABLE;
+        dated(j, amiga_seconds);
+    }
+    return r;
+}
+
+int h6_table_vhd_begin(h6_job_t *job, write_raw_t raw, const char *path, const char *new_name, char *err, uint32_t errlen)
+{
+    struct job *j = state(job);
+
+    begin(raw);
+    int r = busy() ? -1 : 0;
+    if (!r) {
+        clear(job, sizeof *job);
+        j->raw = raw;
+        r = start_copy(j, path, new_name, 1);
+        if (!r)
+            active = job;
+    }
+    return told(r, "could not convert", err, errlen);
 }
 
 int h6_create_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32_t size, char *err, uint32_t errlen)
@@ -2421,7 +2535,7 @@ int h6_copy_begin(h6_job_t *job, write_raw_t raw, const char *path, const char *
     if (!r) {
         clear(job, sizeof *job);
         j->raw = raw;
-        r = start_copy(j, path, new_name);
+        r = start_copy(j, path, new_name, 0);
         if (!r)
             active = job;
     }

@@ -55,6 +55,16 @@ void pad_map_device(struct pad *pad, uint16_t vendor, uint16_t product);
 /* one input report, as it arrived; returns all that is held down now */
 uint16_t pad_report(struct pad *pad, const uint8_t *report, uint32_t length);
 
+/*
+ * A mouse's report descriptor, for its wheel, which the boot protocol leaves out. Returns 1 when it has both directions
+ * and a wheel in one report, else 0: the boot protocol then does
+ */
+int mouse_parse(struct pad *mouse, const uint8_t *desc, uint32_t length);
+
+/* one of its reports: 1, with bits 0 to 2 of *buttons for left, right and middle, or 0 if it is not of the mouse.
+ * *wheel: notches, away from the user above zero */
+int mouse_report(struct pad *mouse, const uint8_t *report, uint32_t length, int *buttons, int *dx, int *dy, int *wheel);
+
 /* an XInput (Xbox 360 wired) report: 1 and *state set if it was one with the controls, else 0 and *state kept */
 int pad_x360_report(const uint8_t *report, uint32_t length, uint16_t *state);
 

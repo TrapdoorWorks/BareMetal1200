@@ -33,6 +33,14 @@ needs as input.
 
     idetest/stick.sh drive.vhd [work folder]
 
+## bare.c / bare.sh
+
+`h6/stick_h6.c` and `h6/config_h6.c` with hard files that are one formatted partition with no partition table, as WinUAE
+makes them: the partition and a file in it are read back by amitools from what the Amiga would be shown, writes reach the
+file and only there, and files laid out otherwise are refused. Needs dosfstools, mtools, python3 and amitools.
+
+    idetest/bare.sh [work folder]
+
 ## twostick.c / twostick.sh
 
 Tests `h6/stick_h6.c` together with `h6/share_h6.c`: two drive files open at once, one per IDE unit, sharing one

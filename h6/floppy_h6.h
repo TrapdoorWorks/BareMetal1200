@@ -63,6 +63,8 @@ void h6_floppy_set(int drive, const share_entry_t *file);
 int h6_menu_keyboard(const uint8_t report[8]);
 /* a mouse report, likewise */
 int h6_menu_mouse(int buttons, int dx, int dy);
+/* and its wheel: notches, away from the user above zero */
+void h6_menu_wheel(int notches);
 /* the popup away, as when the Amiga restarts */
 void h6_menu_close(void);
 

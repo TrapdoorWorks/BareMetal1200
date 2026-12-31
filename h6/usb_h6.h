@@ -73,6 +73,7 @@ void usb_h6_power_on(void);
 
 /* provided by the user of the driver, called from usb_h6_poll() */
 void usb_h6_mouse(int buttons, int dx, int dy);
+void usb_h6_wheel(int notches);             /* away from the user above zero; may be left out */
 void usb_h6_keyboard(const uint8_t report[8]);
 /* pad: 0 and up, in the order found; state: all that it holds down now (PAD_* of pad_h6.h) */
 void usb_h6_pad(int pad, uint16_t state);

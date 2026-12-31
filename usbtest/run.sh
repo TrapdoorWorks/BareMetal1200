@@ -15,6 +15,8 @@ rm -f "$out/serial.txt"
     echo "mouse_move 5 -3"; sleep 1
     echo "mouse_button 1"; sleep 1
     echo "mouse_button 0"; sleep 1
+    echo "mouse_move 0 0 1"; sleep 1
+    echo "mouse_move 2 0 -1"; sleep 1
     echo "sendkey a"; sleep 1
     echo quit
 } | timeout 30 qemu-system-aarch64 -machine virt,highmem=off -cpu cortex-a53 -m 256 -display none \

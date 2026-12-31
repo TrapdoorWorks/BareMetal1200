@@ -15,6 +15,7 @@
 #define KIND_HAT        3
 #define KIND_BUTTON     4
 #define KIND_DPAD_UP    5       /* then down, right, left, as the usages 0x90 to 0x93 */
+#define KIND_WHEEL      9
 
 #define MAX_USAGES      32
 #define MAX_IDS         16
@@ -82,7 +83,7 @@ static uint32_t usage_of(const struct locals *l, uint32_t i)
     return 0;
 }
 
-static void add_field(struct pad *pad, const struct globals *g, uint32_t usage, uint32_t offset)
+static void add_field(struct pad *pad, const struct globals *g, uint32_t usage, uint32_t offset, int mouse)
 {
     uint32_t page = usage >> 16, id = usage & 0xffff;
     int kind = 0, button = 0;
@@ -92,6 +93,10 @@ static void add_field(struct pad *pad, const struct globals *g, uint32_t usage, 
             kind = KIND_X;
         else if (id == 0x31)
             kind = KIND_Y;
+        else if (id == 0x38 && mouse)
+            kind = KIND_WHEEL;
+        else if (mouse)
+            return;
         else if (id == 0x39)
             kind = KIND_HAT;
         else if (id >= 0x90 && id <= 0x93)
@@ -119,7 +124,8 @@ static void add_field(struct pad *pad, const struct globals *g, uint32_t usage, 
     }
 }
 
-int pad_parse(struct pad *pad, const uint8_t *desc, uint32_t length, int index)
+/* the fields of a pad's collection, or with mouse of a mouse's */
+static int parse(struct pad *pad, const uint8_t *desc, uint32_t length, int index, int mouse)
 {
     struct globals g, stack[MAX_STACK];
     struct locals l;
@@ -193,7 +199,7 @@ int pad_parse(struct pad *pad, const uint8_t *desc, uint32_t length, int index)
         case 0xa0: {                                    /* collection */
             uint32_t usage = usage_of(&l, 0);
             depth++;
-            if (!inside && u == 1 && (usage == 0x10004 || usage == 0x10005 || usage == 0x10008) && seen++ == index)
+            if (!inside && u == 1 && (mouse ? usage == 0x10002 : usage == 0x10004 || usage == 0x10005 || usage == 0x10008) && seen++ == index)
                 inside = depth;
             l.usages = l.range = 0;
             break;
@@ -217,10 +223,10 @@ int pad_parse(struct pad *pad, const uint8_t *desc, uint32_t length, int index)
             }
             if (g.size > MAX_BITS || g.count > MAX_BITS || (uint64_t)g.size * g.count > MAX_BITS - bits[i])
                 return 0;
-            /* data, variable, absolute */
-            if (inside && (u & 7) == 2 && g.size >= 1 && g.size <= 32)
+            /* data, variable, absolute; a mouse's ways are relative, its buttons not */
+            if (inside && ((u & 7) == 2 || (mouse && (u & 7) == 6)) && (!mouse || (g.page == 9) == !(u & 4)) && g.size >= 1 && g.size <= 32)
                 for (uint32_t k = 0; k < g.count && k < 256; k++)
-                    add_field(pad, &g, usage_of(&l, k), bits[i] + k * g.size);
+                    add_field(pad, &g, usage_of(&l, k), bits[i] + k * g.size, mouse);
             bits[i] += g.size * g.count;
             l.usages = l.range = 0;
             break;
@@ -237,11 +243,85 @@ int pad_parse(struct pad *pad, const uint8_t *desc, uint32_t length, int index)
         if (n > pad->bytes)
             pad->bytes = (uint16_t)n;
     }
-    for (int i = 0; i < pad->fields; i++)
+    for (int i = 0; i < pad->fields && !mouse; i++)
         if (pad->field[i].kind != KIND_BUTTON)
             return 1;
+    for (int i = 0; i < pad->fields && mouse; i++) {
+        int ways = 0;
+        for (int k = 0; k < pad->fields; k++)
+            if (pad->field[k].id == pad->field[i].id)
+                ways |= pad->field[k].kind == KIND_X ? 1 : pad->field[k].kind == KIND_Y ? 2 :
+                        pad->field[k].kind == KIND_WHEEL ? 4 : 0;
+        if (ways == 7)
+            return 1;
+    }
     pad->fields = 0;
     return 0;
+}
+
+int pad_parse(struct pad *pad, const uint8_t *desc, uint32_t length, int index)
+{
+    return parse(pad, desc, length, index, 0);
+}
+
+int mouse_parse(struct pad *mouse, const uint8_t *desc, uint32_t length)
+{
+    return parse(mouse, desc, length, 0, 1);
+}
+
+static uint32_t bits_of(const struct pad_field *f, const uint8_t *report)
+{
+    uint32_t raw = 0;
+
+    for (uint32_t k = 0; k < f->size; k++) {
+        uint32_t bit = f->offset + k;
+        raw |= (uint32_t)((report[bit / 8] >> (bit % 8)) & 1) << k;
+    }
+    return raw;
+}
+
+/* no further than the boot protocol's one byte says: the Amiga's own counters hold no more */
+static int within(int64_t v)
+{
+    return v < -127 ? -127 : v > 127 ? 127 : (int)v;
+}
+
+int mouse_report(struct pad *mouse, const uint8_t *report, uint32_t length, int *buttons, int *dx, int *dy, int *wheel)
+{
+    int64_t x = 0, y = 0, turned = 0;
+    uint8_t id = 0;
+    int ours = 0;
+
+    *buttons = 0;
+    if (mouse->has_ids && length) {
+        id = report[0];
+        report++;
+        length--;
+    }
+    for (int i = 0; i < mouse->fields; i++) {
+        struct pad_field *f = &mouse->field[i];
+
+        if (f->id == id && ((uint32_t)f->offset + f->size + 7) / 8 <= length) {
+            int64_t v = bits_of(f, report);
+            ours = 1;
+            if (f->kind == KIND_BUTTON)
+                f->state = v != 0;
+            else if (f->size > 1 && (v >> (f->size - 1)) & 1)
+                v -= (int64_t)1 << f->size;
+            if (f->kind == KIND_X)
+                x += v;
+            else if (f->kind == KIND_Y)
+                y += v;
+            else if (f->kind == KIND_WHEEL)
+                turned += v;
+        }
+        if (f->kind == KIND_BUTTON && f->state && f->button < 3)
+            *buttons |= 1 << f->button;
+    }
+    *dx = within(x);
+    *dy = within(y);
+    *wheel = within(turned);
+    return ours;
 }
 
 /* opposite directions at once, which no joystick can do, are neither */
@@ -303,12 +383,7 @@ uint16_t pad_report(struct pad *pad, const uint8_t *report, uint32_t length)
 
         /* a report with another ID, or too short, leaves the field as it was */
         if (f->id == id && ((uint32_t)f->offset + f->size + 7) / 8 <= length) {
-            uint32_t raw = 0;
-            for (uint32_t k = 0; k < f->size; k++) {
-                uint32_t bit = f->offset + k;
-                raw |= (uint32_t)((report[bit / 8] >> (bit % 8)) & 1) << k;
-            }
-            f->state = field_state(pad, f, raw);
+            f->state = field_state(pad, f, bits_of(f, report));
         }
         state |= f->state;
     }

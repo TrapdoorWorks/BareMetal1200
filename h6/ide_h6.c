@@ -317,6 +317,26 @@ static uint32_t address(void)
     return ((ata.hcyl << 8 | ata.lcyl) * d->heads + (ata.select & 15)) * d->spt + ata.sector - 1;
 }
 
+/*
+ * A rigid disk block may say that no drive comes after its own (bits 0 and 2 of its flags): HDToolBox and others put
+ * that on a drive that was alone when it was partitioned, and AmigaOS then does not look for the second one. With two
+ * drives here, the first one's is shown without it, its sum made right again. The image stays as it is
+ */
+static void not_the_last(uint32_t lba, uint32_t count, uint8_t *data)
+{
+    if (selected() || !disks[1].sectors)
+        return;
+    for (; count && lba < 16; lba++, count--, data += SECTOR) {
+        uint32_t last = data[23] & 5u;
+        if (!same(data, "RDSK") || !last)
+            continue;
+        uint32_t sum = (uint32_t)be(data + 8, 4) + last;
+        data[23] &= (uint8_t)~5u;
+        for (int i = 0; i < 4; i++)
+            data[8 + i] = (uint8_t)(sum >> (24 - 8 * i));
+    }
+}
+
 /* the next part of a read, into the buffer */
 static void read_block(void)
 {
@@ -327,6 +347,7 @@ static void read_block(void)
         fail(ABRT);
         return;
     }
+    not_the_last(d->lba, n, d->buffer);
     d->lba += n;
     d->left -= n;
     d->at = 0;

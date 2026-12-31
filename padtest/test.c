@@ -41,6 +41,44 @@ static const uint8_t mouse[] = {
     0x09, 0x31, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06, 0xc0, 0xc0,
 };
 
+/* the same with a wheel; and one with report IDs, 12 bits a way, a 16-bit wheel and a second collection of keys */
+static const uint8_t wheeled[] = {
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00,
+    0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30,
+    0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06, 0xc0, 0xc0,
+};
+static const uint8_t fancy[] = {
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x10,
+    0x15, 0x00, 0x25, 0x01, 0x95, 0x10, 0x75, 0x01, 0x81, 0x02, 0x05, 0x01, 0x16, 0x01, 0xf8, 0x26, 0xff, 0x07,
+    0x75, 0x0c, 0x95, 0x02, 0x09, 0x30, 0x09, 0x31, 0x81, 0x06, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10,
+    0x95, 0x01, 0x09, 0x38, 0x81, 0x06, 0xc0, 0xc0,
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x15, 0x00, 0x25, 0x65,
+    0x75, 0x08, 0x95, 0x06, 0x81, 0x00, 0xc0,
+};
+
+static void test_mice(void)
+{
+    struct pad m;
+    int b, x, y, w;
+#define MOUSE(r, bb, xx, yy, ww) CHECK(mouse_report(&m, r, sizeof r, &b, &x, &y, &w) && b == bb && x == xx && y == yy && w == ww)
+
+    CHECK(!mouse_parse(&m, mouse, sizeof mouse));           /* no wheel: the boot protocol does */
+    CHECK(!mouse_parse(&m, generic, sizeof generic) && !mouse_parse(&m, wheeled, 0));
+    CHECK(!pad_parse(&m, wheeled, sizeof wheeled, 0) && !pad_parse(&m, fancy, sizeof fancy, 0));
+
+    CHECK(mouse_parse(&m, wheeled, sizeof wheeled) && m.bytes == 4 && !m.has_ids);
+    MOUSE(((const uint8_t[]){ 0x01, 5, 0xfd, 1 }), 1, 5, -3, 1);
+    MOUSE(((const uint8_t[]){ 0x06, 0, 0x81, 0xff }), 6, 0, -127, -1);
+    MOUSE(((const uint8_t[]){ 0x00, 0, 0, 0 }), 0, 0, 0, 0);
+
+    CHECK(mouse_parse(&m, fancy, sizeof fancy) && m.bytes == 8 && m.has_ids);
+    MOUSE(((const uint8_t[]){ 2, 0x02, 0x00, 0xfe, 0x3f, 0x00, 0xfe, 0xff }), 2, -2, 3, -2);
+    MOUSE(((const uint8_t[]){ 2, 0x81, 0x01, 0xff, 0x07, 0x80, 0, 0 }), 1, 127, -127, 0);      /* the fourth on: not ours */
+    CHECK(!mouse_report(&m, (const uint8_t[]){ 1, 4, 0, 0, 0, 0, 0 }, 7, &b, &x, &y, &w));      /* its keys */
+    CHECK(!mouse_report(&m, (const uint8_t[]){ 2 }, 1, &b, &x, &y, &w) && b == 1);
+    CHECK(!mouse_report(&m, (const uint8_t[]){ 2 }, 0, &b, &x, &y, &w));
+}
+
 static void test_generic(void)
 {
     struct pad p;
@@ -220,24 +258,38 @@ static void test_devices(void)
 /* random and damaged descriptors, in buffers of exactly their size so that the sanitiser sees any step beyond */
 static void fuzz(long rounds)
 {
-    static const uint8_t *const base[] = { generic, wide, twin, mouse };
-    static const uint32_t size[] = { sizeof generic, sizeof wide, sizeof twin, sizeof mouse };
+    static const uint8_t *const base[] = { generic, wide, twin, mouse, wheeled, fancy };
+    static const uint32_t size[] = { sizeof generic, sizeof wide, sizeof twin, sizeof mouse, sizeof wheeled, sizeof fancy };
     static const uint8_t items[] = { 0x05, 0x06, 0x09, 0x0b, 0x15, 0x17, 0x25, 0x27, 0x75, 0x77, 0x81, 0x85, 0x95,
                                      0x97, 0xa1, 0xa4, 0xb4, 0xc0, 0xfe, 0x19, 0x29, 0x91 };
-    long accepted = 0;
+    long accepted = 0, mice = 0;
 
     for (long n = 0; n < rounds; n++) {
-        uint32_t b = rnd(5), length = b < 4 ? size[b] : rnd(200);
-        if (b < 4 && !rnd(4))
+        uint32_t b = rnd(7), length = b < 6 ? size[b] : rnd(200);
+        if (b < 6 && !rnd(4))
             length = rnd(length + 1);
         uint8_t *d = malloc(length ? length : 1);
         for (uint32_t i = 0; i < length; i++)
-            d[i] = b < 4 ? base[b][i] : rnd(2) ? items[rnd(sizeof items)] : rnd(256);
+            d[i] = b < 6 ? base[b][i] : rnd(2) ? items[rnd(sizeof items)] : rnd(256);
         for (uint32_t i = rnd(8); length && i; i--) {
             uint32_t at = rnd(length);
             d[at] = rnd(3) ? rnd(256) : rnd(2) ? items[rnd(sizeof items)] : 0xff;
         }
         struct pad p;
+        if (mouse_parse(&p, d, length)) {
+            mice++;
+            for (int k = 0; k < 8; k++) {
+                uint32_t rl = rnd(20);
+                uint8_t *r = malloc(rl ? rl : 1);
+                int b, x, y, w;
+                for (uint32_t i = 0; i < rl; i++)
+                    r[i] = rnd(4) ? rnd(256) : rnd(3);
+                mouse_report(&p, r, rl, &b, &x, &y, &w);
+                if (b & ~7 || x < -127 || x > 127 || y < -127 || y > 127 || w < -127 || w > 127)
+                    CHECK(0);
+                free(r);
+            }
+        }
         if (pad_parse(&p, d, length, rnd(3))) {
             accepted++;
             CHECK(p.fields > 0 && p.fields <= PAD_FIELDS);
@@ -256,7 +308,7 @@ static void fuzz(long rounds)
         }
         free(d);
     }
-    printf("fuzzed %ld descriptors, %ld taken for pads\n", rounds, accepted);
+    printf("fuzzed %ld descriptors, %ld taken for pads, %ld for mice\n", rounds, accepted, mice);
 }
 
 int main(int argc, char **argv)
@@ -264,6 +316,7 @@ int main(int argc, char **argv)
     test_generic();
     test_wide();
     test_others();
+    test_mice();
     test_devices();
     test_joydat();
     test_ports();

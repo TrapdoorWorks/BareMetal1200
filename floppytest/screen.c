@@ -53,6 +53,29 @@ static struct file *find(const char *path, int make)
 
 int share_open(share_raw_t raw) { (void)raw; return stick_in ? 0 : -1; }
 void share_root(share_entry_t *out) { memset(out, 0, sizeof *out); }
+/* the same folder, with a '/' at its end or without */
+static int same_dir(const char *path, const char *dir)
+{
+    size_t n = strlen(dir);
+    return !strncmp(path, dir, n) && (!path[n] || !strcmp(path + n, "/"));
+}
+/* with tree set, a stick with folders in its folders instead of the two files */
+static int tree, own_too;               /* own_too: something in baremetal/ as well */
+static const struct { uint32_t in; const char *name; uint32_t folder; } branches[] = {
+    { 102, "Workbench.adf", 0 }, { 102, "Games", 200 }, { 102, "Boot.adf", 0 }, { 102, "Tools", 202 },
+    { 200, "Defender of the Crown (Cinemaware) (Disk 2 of 2).adf", 0 }, { 200, "Extra", 201 },
+    { 200, "Defender of the Crown (Cinemaware) (Disk 1 of 2).adf", 0 }, { 200, "notes.txt", 0 },
+    { 201, "Deep.adf", 0 }, { 202, "Tool.adf", 0 },
+    { 101, "Work.vhd", 0 }, { 101, "Old", 210 }, { 101, "Dh1", 211 },
+    { 210, "System.vhd", 0 }, { 210, "readme.txt", 0 }, { 211, "Startup-Sequence", 0 },
+    { 300, "Mine.adf", 0 }, { 301, "Mine.hdf", 0 },
+};
+static char did[256];                   /* the last file made, copied, renamed or deleted */
+static int do_file(const char *what, const char *path, const char *name)
+{
+    snprintf(did, sizeof did, "%s %s%s%s", what, path, name ? " " : "", name ? name : "");
+    return -1;
+}
 int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out)
 {
     (void)from;
@@ -61,12 +84,17 @@ int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out
         out->directory = 1;
         return 1;
     }
-    if (drives_there && !strcmp(path, "baremetal/harddrives")) {
+    if (tree && (same_dir(path, "baremetal/harddrives") || same_dir(path, "baremetal/floppies"))) {
+        out->directory = 1;
+        out->cluster = same_dir(path, "baremetal/floppies") ? 300 : 301;
+        return 1;
+    }
+    if (drives_there && same_dir(path, "baremetal/harddrives")) {
         out->directory = 1;
         return 1;
     }
     for (int i = 0; i < 4; i++)
-        if ((amiga_there >> i & 1) && !strcmp(path, amiga[i])) {
+        if ((amiga_there >> i & 1) && same_dir(path, amiga[i])) {
             out->directory = 1;
             out->cluster = 100 + i;
             return 1;
@@ -86,14 +114,38 @@ int32_t share_read(const share_entry_t *file, uint64_t offset, void *data, uint3
 static int listed;
 int share_dir_open(const share_entry_t *dir, share_dir_t *at)
 {
-    (void)at;
+    memset(at, 0, sizeof *at);
+    at->chain.cluster = dir->cluster;
+    if (tree)
+        return 0;
     /* the files are in the one folder or the other */
     listed = amiga_files ? (dir->cluster == 101 ? 0 : 2) : dir->cluster >= 100 ? 2 : 0;
     return drives_there ? 0 : -1;
 }
 int share_dir_next(share_dir_t *at, share_entry_t *out)
 {
-    (void)at;
+    if (tree == 2) {                    /* forty disks in /Amiga/floppies */
+        if (at->chain.cluster != 102 || at->entry >= 40)
+            return 0;
+        memset(out, 0, sizeof *out);
+        snprintf(out->name, sizeof out->name, "Disk %02u.adf", (unsigned)++at->entry);
+        out->size = 901120;
+        return 1;
+    }
+    if (tree) {
+        while (at->entry < sizeof branches / sizeof *branches) {
+            int i = (int)at->entry++;
+            if (branches[i].in != at->chain.cluster || (branches[i].in >= 300 && !own_too))
+                continue;
+            memset(out, 0, sizeof *out);
+            strcpy(out->name, branches[i].name);
+            out->directory = branches[i].folder != 0;
+            out->cluster = branches[i].folder;
+            out->size = 901120;
+            return 1;
+        }
+        return 0;
+    }
     if (listed >= 2)
         return 0;
     memset(out, 0, sizeof *out);
@@ -130,21 +182,24 @@ void h6_setup_renamed(const char *n) { (void)n; }
 const char *h6_setup_error(void) { return ""; }
 int h6_setup_use(const h6_config_t *c, const char *n, char *e, uint32_t l) { (void)c; (void)n; (void)e; (void)l; return -1; }
 void h6_config_defaults(h6_config_t *c) { memset(c, 0, sizeof *c); }
-int h6_config_validate(const h6_config_t *c, int r, char *e, uint32_t l) { (void)c; (void)r; (void)e; (void)l; return -1; }
+static int bare_there;                  /* the .hdf has no partition table */
+static int configs_there;               /* one configuration, "Test" */
+static h6_config_t loaded, asked;       /* what is in it; what was last asked to be saved */
+int h6_config_validate(const h6_config_t *c, int r, char *e, uint32_t l) { asked = *c; (void)r; (void)e; (void)l; return -1; }
 int h6_config_file(const char *p, share_entry_t *o) { (void)p; (void)o; return 0; }
-int h6_config_list(char n[][H6_CONFIG_NAME_MAX + 1], int m, char *e, uint32_t l) { (void)n; (void)m; (void)e; (void)l; return 0; }
-int h6_config_load(const char *n, h6_config_t *c, char *e, uint32_t l) { (void)n; (void)c; (void)e; (void)l; return -1; }
+int h6_config_list(char n[][H6_CONFIG_NAME_MAX + 1], int m, char *e, uint32_t l) { (void)m; (void)e; (void)l; if (configs_there) strcpy(n[0], "Test"); return configs_there; }
+int h6_config_load(const char *n, h6_config_t *c, char *e, uint32_t l) { (void)n; (void)e; (void)l; if (configs_there) *c = loaded; return configs_there ? 0 : -1; }
 int h6_config_default(char n[H6_CONFIG_NAME_MAX + 1], char *e, uint32_t l) { (void)n; (void)e; (void)l; return 0; }
 int h6_config_format(const h6_config_t *c, char *t, uint32_t r) { (void)c; (void)t; (void)r; return -1; }
 int h6_config_format_default(const char *n, char *t, uint32_t r) { (void)n; (void)t; (void)r; return -1; }
 int h6_config_same(const h6_config_t *a, const h6_config_t *b) { return !memcmp(a, b, sizeof *a); }
-int h6_delete_file(write_raw_t r, const char *p, char *e, uint32_t l) { (void)r; (void)p; (void)e; (void)l; return -1; }
+int h6_delete_file(write_raw_t r, const char *p, char *e, uint32_t l) { (void)r; (void)e; (void)l; return do_file("delete", p, 0); }
 int h6_make_vhd(write_raw_t r, const char *p, const char *n, char *e, uint32_t l) { (void)r; (void)p; (void)n; (void)e; (void)l; return -1; }
-int h6_rename_file(write_raw_t r, const char *p, const char *n, char *e, uint32_t l) { (void)r; (void)p; (void)n; (void)e; (void)l; return -1; }
-int h6_create_begin(h6_job_t *j, write_raw_t r, const char *p, uint32_t s, char *e, uint32_t l) { (void)j; (void)r; (void)p; (void)s; (void)e; (void)l; return -1; }
-int h6_create_vhd_begin(h6_job_t *j, write_raw_t r, const char *p, uint32_t s, char *e, uint32_t l) { (void)j; (void)r; (void)p; (void)s; (void)e; (void)l; return -1; }
-int h6_create_adf_begin(h6_job_t *j, write_raw_t r, const char *p, uint32_t s, char *e, uint32_t l) { (void)j; (void)r; (void)p; (void)s; (void)e; (void)l; return -1; }
-int h6_copy_begin(h6_job_t *j, write_raw_t r, const char *p, const char *n, char *e, uint32_t l) { (void)j; (void)r; (void)p; (void)n; (void)e; (void)l; return -1; }
+int h6_rename_file(write_raw_t r, const char *p, const char *n, char *e, uint32_t l) { (void)r; (void)e; (void)l; return do_file("rename", p, n); }
+int h6_table_vhd_begin(h6_job_t *j, write_raw_t r, const char *p, const char *n, char *e, uint32_t l) { (void)j; (void)r; (void)n; (void)e; (void)l; return bare_there ? do_file("table", p, 0) : 1; }
+int h6_create_drive_begin(h6_job_t *j, write_raw_t r, const char *p, uint32_t s, int vhd, int ready, uint32_t t, char *e, uint32_t l) { (void)j; (void)r; (void)s; (void)t; (void)e; (void)l; return do_file(vhd ? ready ? "vhd" : "vhd-empty" : ready ? "hdf" : "hdf-empty", p, 0); }
+int h6_create_adf_begin(h6_job_t *j, write_raw_t r, const char *p, uint32_t s, char *e, uint32_t l) { (void)j; (void)r; (void)s; (void)e; (void)l; return do_file("adf", p, 0); }
+int h6_copy_begin(h6_job_t *j, write_raw_t r, const char *p, const char *n, char *e, uint32_t l) { (void)j; (void)r; (void)e; (void)l; return do_file("copy", p, n); }
 int h6_job_step(h6_job_t *j, char *e, uint32_t l) { (void)j; (void)e; (void)l; return 0; }
 void h6_job_cancel(h6_job_t *j) { (void)j; }
 uint32_t h6_job_done(const h6_job_t *j) { (void)j; return 0; }
@@ -390,6 +445,29 @@ static int name_file_is(const char *want)
     if (f)
         f->data[f->size] = 0;
     return f && strstr((char *)f->data, want);
+}
+
+/* Device 0's picker opened, these keys pressed in it, then Apply: the drive that would be saved */
+static const char *drive_after(int away, const char *before, const uint8_t *keys, const char *name)
+{
+    configs_there = 1;
+    amiga_files = away;
+    strcpy(loaded.harddrive, before);
+    h6_menu_close(), poll(), h6_menu_open(), poll();
+    key(RETURN, 0);                     /* Settings */
+    key(TAB, 0);                        /* its Drives page */
+    key(RETURN, 0);
+    if (name)
+        picture(name);
+    for (; *keys; keys++)
+        key(*keys, 0);
+    for (int i = 0; i < 12; i++)
+        key(DOWN, 0);
+    memset(&asked, 0, sizeof asked);
+    key(RETURN, 0);
+    key(ESC, 0), key(ESC, 0);
+    configs_there = 0;
+    return asked.harddrive;
 }
 
 int main(int argc, char **argv)
@@ -870,6 +948,189 @@ int main(int argc, char **argv)
     key(RETURN, 0);
     key(RETURN, 0);
     CHECK(cp.takes == 1 && !strcmp(cp.path, "/Amiga/harddrives/Work.vhd"));
+
+    /* the picker opens where the drives are, on the first of them */
+    static const uint8_t top[] = { RETURN, 0 }, next[] = { DOWN, RETURN, 0 };
+    static char got[H6_CONFIG_PATH_MAX + 1];
+#define DRIVE(away, before, keys, name, want) do { strcpy(got, drive_after(away, before, keys, name)); \
+        if (strcmp(got, want)) { printf("FAIL: line %d: got \"%s\"\n", __LINE__, got); failed = 1; } } while (0)
+    DRIVE(1, "", top, "pick-amiga", "/Amiga/harddrives/Other.hdf");
+    DRIVE(1, "", next, NULL, "/Amiga/harddrives/Work.vhd");
+    DRIVE(1, "/Amiga/harddrives/Work.vhd", top, "pick-chosen", "/Amiga/harddrives/Work.vhd");
+    DRIVE(0, "", top, "pick-own", "harddrives/Other.hdf");
+    DRIVE(0, "harddrives/Work.vhd", top, NULL, "harddrives/Work.vhd");
+    /* ---- the Floppies and the Storage page go through the folders ---- */
+#define DID(want) do { if (strcmp(did, want)) { printf("FAIL: line %d: did \"%s\"\n", __LINE__, did); failed = 1; } did[0] = 0; } while (0)
+#define DELETE() (key(DEL, 0), key(RETURN, 0))
+#define PAGE_AT(x) (h6_menu_close(), poll(), h6_menu_open(), poll(), click(x, 112))
+    tree = 1;
+    cp.state = H6_CP_NONE;              /* the checks above left a checkpoint */
+    off = 1;
+    did[0] = 0;
+    PAGE_AT(421);
+    picture("nav-floppies");            /* Games/, Tools/, Boot.adf, Workbench.adf; Games/ marked */
+    DELETE();
+    DID("");                            /* a folder is not deleted */
+    key(ESC, 0);
+    PAGE_AT(421);
+    key(DOWN, 0), key(DOWN, 0);
+    DELETE();
+    DID("delete /Amiga/floppies/Boot.adf");
+    key(BACKSPACE, 0);                  /* nothing in baremetal/: no way up from here */
+    DELETE();
+    DID("delete /Amiga/floppies/Boot.adf");
+    key(UP, 0), key(UP, 0), key(RETURN, 0);
+    picture("nav-games");               /* .., Extra/, the two disks; Extra/ marked */
+    key(DOWN, 0);
+    DELETE();
+    DID("delete /Amiga/floppies/Games/Defender of the Crown (Cinemaware) (Disk 1 of 2).adf");
+    key(UP, 0);                         /* a folder marked: New goes into the one shown */
+    type_text("n"), type_text("save"), key(RETURN, 0);
+    DID("adf /Amiga/floppies/Games/save.adf");
+    key(RETURN, 0);
+    DELETE();
+    DID("delete /Amiga/floppies/Games/Extra/Deep.adf");
+    type_text("r"), key(BACKSPACE, 0), type_text("t"), key(RETURN, 0);
+    DID("rename /Amiga/floppies/Games/Extra/Deep.adf Deet.adf");
+    key(LEFT, 0);                       /* up, onto Extra/ */
+    key(DOWN, 0);
+    DELETE();
+    DID("delete /Amiga/floppies/Games/Defender of the Crown (Cinemaware) (Disk 1 of 2).adf");
+    key(LEFT, 0), key(DOWN, 0), key(RETURN, 0);
+    DELETE();
+    DID("delete /Amiga/floppies/Tools/Tool.adf");
+    click(300, 182);                    /* the way up, by mouse, then Games/ */
+    click(300, 182);
+    click(300, 248);
+    DELETE();
+    DID("delete /Amiga/floppies/Games/Defender of the Crown (Cinemaware) (Disk 2 of 2).adf");
+
+    PAGE_AT(297);
+    picture("nav-storage");             /* Old/ and Work.vhd: Dh1 is a drive itself, with no images in it */
+    key(DOWN, 0);
+    DELETE();
+    DID("delete /Amiga/harddrives/Work.vhd");
+    key(UP, 0), key(RETURN, 0);
+    DELETE();
+    DID("delete /Amiga/harddrives/Old/System.vhd");
+    key(DOWN, 0), key(DOWN, 0);         /* and nothing after it */
+    DELETE();
+    DID("delete /Amiga/harddrives/Old/System.vhd");
+    type_text("n"), type_text("two"), key(RETURN, 0);
+    DID("vhd /Amiga/harddrives/Old/two.vhd");
+    /* what it holds, with Tab, or the mouse; the kind with Down */
+    type_text("n"), type_text("three");
+    picture("new-ready");
+    key(TAB, 0);
+    picture("new-table");
+    key(RETURN, 0);
+    DID("vhd-empty /Amiga/harddrives/Old/three.vhd");
+    type_text("n"), type_text("four"), key(DOWN, 0);
+    click(400 + 20 + 40, 360 - 110 - 45 + 176 + 10);
+    key(RETURN, 0);
+    DID("hdf /Amiga/harddrives/Old/four.hdf");
+    type_text("n"), key(DOWN, 0), key(ESC, 0);
+
+    /* asked for over the network, the page in a folder: made in /Amiga/harddrives, and the page stays where it was */
+    char why[128];
+    h6_disk_file(1, "new", "net.vhd", "", 100, why, sizeof why);
+    DID("vhd /Amiga/harddrives/net.vhd");
+    h6_disk_file(1, "newtable", "net.hdf", "", 100, why, sizeof why);
+    DID("hdf-empty /Amiga/harddrives/net.hdf");
+    h6_disk_file(0, "delete", "/Amiga/floppies/Games/Extra/Deep.adf", "", 0, why, sizeof why);
+    DID("delete /Amiga/floppies/Games/Extra/Deep.adf");
+    poll();
+    DELETE();
+    DID("delete /Amiga/harddrives/Old/System.vhd");
+
+    /* a folder the running Amiga has as its drive: what is in it is in use */
+    off = 0;
+    strcpy(config.harddrive, "/Amiga/harddrives/Old");
+    PAGE_AT(297);
+    key(RETURN, 0);
+    picture("nav-in-use");
+    DELETE();
+    DID("");
+    config.harddrive[0] = 0;
+    off = 1;
+
+    /* with files in baremetal/ too, that is above /Amiga's */
+    own_too = 1;
+    PAGE_AT(421);
+    key(LEFT, 0);
+    picture("nav-own");                 /* /Amiga/floppies/ marked, then Mine.adf */
+    key(DOWN, 0);
+    DELETE();
+    DID("delete baremetal/floppies/Mine.adf");
+    key(UP, 0), key(RETURN, 0), key(DOWN, 0), key(DOWN, 0);
+    DELETE();
+    DID("delete /Amiga/floppies/Boot.adf");
+
+    /* the wheel: three rows a notch, the marked row stays in sight; nothing moves where all is seen */
+#define WHEEL(n) (h6_menu_wheel(n), poll())
+    own_too = 0;
+    PAGE_AT(421);
+    WHEEL(-1);
+    key(DOWN, 0), key(DOWN, 0);
+    DELETE();
+    DID("delete /Amiga/floppies/Boot.adf");
+    tree = 2;                           /* forty disks */
+    PAGE_AT(421);
+    WHEEL(-1);
+    picture("wheel-1");                 /* from the fourth on, that marked */
+    DELETE();
+    DID("delete /Amiga/floppies/Disk 04.adf");
+    WHEEL(1);
+    DELETE();
+    DID("delete /Amiga/floppies/Disk 04.adf");  /* still in sight */
+    WHEEL(-3), WHEEL(-3), WHEEL(-3), WHEEL(-3);
+    picture("wheel-end");
+    DELETE();
+    DID("delete /Amiga/floppies/Disk 25.adf");
+    click(300, 182 + 15 * 22);          /* the last row seen */
+    DELETE();
+    DID("delete /Amiga/floppies/Disk 40.adf");
+    key(DEL, 0);
+    WHEEL(5);                           /* not behind a question */
+    key(RETURN, 0);
+    DID("delete /Amiga/floppies/Disk 40.adf");
+    WHEEL(100);
+    DELETE();
+    DID("delete /Amiga/floppies/Disk 16.adf");
+    key(UP, 0);
+    DELETE();
+    DID("delete /Amiga/floppies/Disk 15.adf");
+    /* and in the picker of the settings */
+    configs_there = 1;
+    loaded.df0[0] = 0, loaded.floppydrives = 1;
+    h6_menu_close(), poll(), h6_menu_open(), poll();
+    key(RETURN, 0), key(TAB, 0);        /* Settings, its Drives page */
+    for (int i = 0; i < 4; i++)
+        key(DOWN, 0);
+    key(RETURN, 0);                     /* DF0: the way up, then the disks */
+    WHEEL(-2);
+    picture("wheel-picker");
+    key(RETURN, 0);
+    for (int i = 0; i < 12; i++)
+        key(DOWN, 0);
+    memset(&asked, 0, sizeof asked);
+    key(RETURN, 0);
+    CHECK(!strcmp(asked.df0, "/Amiga/floppies/Disk 06.adf"));
+    key(ESC, 0), key(ESC, 0);
+    configs_there = 0;
+    tree = 1;
+    own_too = 1;
+    PAGE_AT(421);
+    key(DOWN, 0), key(DOWN, 0);
+
+    /* the stick is pulled in a folder */
+    key(UP, 0), key(UP, 0), key(RETURN, 0);
+    stick_in = 0;
+    poll();
+    key(RETURN, 0), key(LEFT, 0), key(DOWN, 0);
+    picture("nav-no-stick");
+    DELETE();
+    DID("");
     puts(failed ? "screen: FAILED" : "screen: OK");
     return failed;
 }

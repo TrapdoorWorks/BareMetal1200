@@ -778,6 +778,9 @@ static void test_calls(void)
     CHECK(call("PUT", "/v1/floppies/Games:newfolder") == 404);
     CHECK(call("PUT", "/v1/hardfiles/w.vhd:new?size=250") == 200 && !strcmp(disk_call, "hd new|w.vhd||250"));
     CHECK(call("PUT", "/v1/hardfiles/w.vhd:new?size=big") == 400);
+    CHECK(call("PUT", "/v1/hardfiles/w.vhd:new?size=250&ready=1") == 200 && !strcmp(disk_call, "hd new|w.vhd||250"));
+    CHECK(call("PUT", "/v1/hardfiles/w.vhd:new?size=250&ready=0") == 200 && !strcmp(disk_call, "hd newtable|w.vhd||250"));
+    CHECK(call("PUT", "/v1/hardfiles/w.vhd:new?size=250&ready=2") == 400);
     CHECK(call("GET", "/v1/hardfiles:job") == 200 && HAS("\"busy\":true,\"percent\":40"));
     CHECK(call("PUT", "/v1/machine:poweroff") == 200 && fake.stopped);
     CHECK(call("GET", "/v1/info") == 200 && HAS("\"state\":\"stopped\""));

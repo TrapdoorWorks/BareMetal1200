@@ -95,6 +95,41 @@ static void read_one(int u, uint32_t lba, int seed)
     ack();
 }
 
+/* the flags of the rigid disk block at lba as the Amiga reads them; its sum must be right */
+static uint32_t rdb_flags(int u, uint32_t lba)
+{
+    uint32_t sum = 0, flags = 0;
+
+    command(u, lba, 1, 0x20);
+    check(status() == 0x58);
+    for (int i = 0; i < 128; i++) {
+        uint32_t v = h6_ide_read(DATA, 2) << 16;
+        v |= h6_ide_read(DATA, 2) & 0xffff;
+        if (i < 64)
+            sum += v;
+        if (i == 5)
+            flags = v;
+    }
+    ack();
+    check(!sum);
+    return flags;
+}
+
+/* one with every flag HDToolBox sets, "the last drive" too */
+static void rdb_put(int u, uint32_t lba)
+{
+    static const uint8_t start[24] = { 'R', 'D', 'S', 'K', 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 2, 0, 0, 0, 0, 0x17 };
+    uint8_t *to = store[u] + lba * 512;
+    uint32_t sum = 0;
+
+    memset(to, 0, 512);
+    memcpy(to, start, sizeof start);
+    for (int i = 0; i < 256; i += 4)
+        sum -= (uint32_t)to[i] << 24 | to[i + 1] << 16 | to[i + 2] << 8 | to[i + 3];
+    for (int i = 0; i < 4; i++)
+        to[8 + i] = (uint8_t)(sum >> (24 - 8 * i));
+}
+
 int main(void)
 {
     h6_ide_detach();
@@ -109,6 +144,13 @@ int main(void)
     read_one(0, 100, 0x1000);
     read_one(1, 100, 0x2000);
     check(store[0][100 * 512] == 0x10 && store[1][100 * 512] == 0x20);
+
+    /* the first drive does not call itself the last while there is a second; nothing else is touched */
+    static uint8_t was[512];
+    rdb_put(0, 0), rdb_put(0, 15), rdb_put(0, 16), rdb_put(1, 0);
+    memcpy(was, store[0], 512);
+    check(rdb_flags(0, 0) == 0x12 && rdb_flags(0, 15) == 0x12 && rdb_flags(0, 16) == 0x17 && rdb_flags(1, 0) == 0x17);
+    check(!memcmp(was, store[0], 512));
 
     /* each drive's own limit */
     command(1, 5000, 1, 0x20);
@@ -169,6 +211,7 @@ int main(void)
     command(1, 0, 1, 0xec);
     check(!h6_ide_irq() && status() == 0 && h6_ide_read(DATA, 2) == 0xffff);
     check(identify(0) == size[0]);
+    check(rdb_flags(0, 0) == 0x17);             /* it is the last */
 
     /* Device 1 alone */
     h6_ide_detach();

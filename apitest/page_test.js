@@ -217,7 +217,7 @@ async function press(label, which = 0, root = ids.view) {
     assert(ids.view.textContent.includes("85% of 256 MB used. NEARLY FULL"));
     calls.length = 0;
     await press("New...");
-    assert(calls[0].url === "/v1/hardfiles/Copy.vhd:new?size=500");
+    assert(calls[0].url === "/v1/hardfiles/Copy.vhd:new?size=500&ready=1");
     assert(buttons("Convert to VHD...").length === 1);
     ["Checkpoint...", "Revert...", "Merge..."].forEach((l) => assert(buttons(l)[0].disabled, l + " is on"));
     machine.state = "stopped";

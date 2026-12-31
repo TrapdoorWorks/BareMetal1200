@@ -668,7 +668,7 @@ function watchFile() {
     }, 1000);
 }
 
-var newSize = "500", newKind = ".vhd";
+var newSize = "500", newKind = ".vhd", newReady = "1";
 
 /* the API's hd0 and hd1 are the settings' Device 0 and Device 1 */
 function deviceName(name) {
@@ -703,14 +703,14 @@ function drawFiles() {
             button("New...", function () {
                 var folder = newKind === "folder";
                 var name = askFile(folder ? "Name of the new folder"
-                    : "Name of the new hard file (it is blank: partition it with HDToolBox)", "");
+                    : "Name of the new hard file" + (newReady === "1" ? "" : " (partition it in HDToolBox, then format it)"), "");
                 if (name && folder) {
                     marked.hardfiles = name;
                     call("PUT", name, ":newfolder", "Made.");
                 } else if (name) {
                     var full = name.replace(/\.(vhd|hdf)$/i, "") + newKind;
                     marked.hardfiles = full;
-                    call("PUT", full, ":new?size=" + newSize, "", true);
+                    call("PUT", full, ":new?size=" + newSize + "&ready=" + newReady, "", true);
                 }
             }),
             button("Copy...", function () {
@@ -728,15 +728,18 @@ function drawFiles() {
                     call("DELETE", file, "", "Deleted.");
             }, off),
             button("Convert to VHD...", function () {
-                if (window.confirm("Make a VHD of this hard file? What is in it stays; it gets a .vhd name.\n" + file))
-                    call("PUT", file, ":tovhd", "Converted.");
+                if (window.confirm("Make a VHD of this hard file? What is in it stays; it gets a .vhd name. " +
+                                   "One with no partition table is copied, and the .hdf stays.\n" + file))
+                    call("PUT", file, ":tovhd", "", true);
             }, off || !/\.hdf$/i.test(file))
         ]),
         make("div", { className: "row" }, [
             make("label", { textContent: "A new one is" }),
             select([["100", "100 MB"], ["250", "250 MB"], ["500", "500 MB"], ["1000", "1 GB"], ["2000", "2 GB"]], newSize,
                 function (value) { newSize = value; }, newKind === "folder"),
-            select([[".vhd", "VHD"], [".hdf", "HDF"], ["folder", "Folder"]], newKind, function (value) { newKind = value; draw(); })
+            select([[".vhd", "VHD"], [".hdf", "HDF"], ["folder", "Folder"]], newKind, function (value) { newKind = value; draw(); }),
+            select([["1", "Ready to use"], ["0", "Set up in HDToolBox"]], newReady, function (value) { newReady = value; },
+                newKind === "folder")
         ])
     ]);
 }

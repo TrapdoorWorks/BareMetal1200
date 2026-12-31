@@ -614,7 +614,22 @@ static int check_drive(const char *key, const char *path, char *err, uint32_t er
         if (same(block, "RDSK"))
             return 0;
     }
-    /* without a rigid disk block: only a blank one, still to be partitioned */
+    /* without a rigid disk block: one formatted partition, which stick_h6.c puts one in front of */
+    if (share_read(&file, 0, block, SECTOR) != SECTOR)
+        goto unreadable;
+    if (h6_bare_dos(block)) {
+        for (int i = 0; sectors == (uint32_t)(file.size / SECTOR) && i < H6_BARE_SIZES; i++) {
+            uint32_t size = h6_bare_size(sectors, i);
+            if (!size)
+                continue;
+            if (share_read(&file, (uint64_t)h6_bare_root(size) * SECTOR, block, SECTOR) != SECTOR)
+                goto unreadable;
+            if (h6_bare_is_root(block))
+                return 0;
+        }
+        return fail(err, errlen, key, ": no partition table, and its file system is not laid out as usual", "");
+    }
+    /* or a blank one, still to be partitioned */
     if (sectors < H6_STICK_BLANK_LEAST)
         goto other;
     uint32_t most = sectors < H6_STICK_BLANK_SECTORS ? sectors : H6_STICK_BLANK_SECTORS;

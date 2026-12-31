@@ -63,6 +63,20 @@ int h6_create_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32_t s
 int h6_create_vhd_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32_t data_size, char *err, uint32_t errlen);
 
 /*
+ * A new hard drive of data_size bytes, with vhd in a VHD, else as it is. It always has a partition table, so that other
+ * programs (WinUAE) take it for a whole drive too: with ready, one partition DH0 over all of it, formatted (FFS,
+ * international) and empty, named after the file and dated as a floppy is; else none, for HDToolBox to set up
+ */
+int h6_create_drive_begin(h6_job_t *job, write_raw_t raw, const char *path, uint32_t data_size, int vhd, int ready,
+                          uint32_t amiga_seconds, char *err, uint32_t errlen);
+
+/*
+ * A VHD beside a hard file that is one formatted partition without a table (stick_h6.h), with a table before what it
+ * holds; the file itself stays. 1, and nothing is begun, if it is not such a file: h6_make_vhd() is for the others
+ */
+int h6_table_vhd_begin(h6_job_t *job, write_raw_t raw, const char *path, const char *new_name, char *err, uint32_t errlen);
+
+/*
  * A new floppy image: 880 KB, formatted and empty, named after the file, dated amiga_seconds (since 1978, 0 if the time
  * is not known). Otherwise as h6_create_begin
  */

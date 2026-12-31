@@ -2186,6 +2186,12 @@ static void vhds(int ex)
     CHECK(save("even.hdf", 1024) == 0 && save("even.vhd", 10) == 0);
     CHECK(h6_make_vhd(raw, "even.hdf", "even.vhd", err, sizeof err) == -1 && strstr(err, "taken"));
     CHECK(h6_make_vhd(raw, "none.hdf", "none.vhd", err, sizeof err) == -1 && strstr(err, "no such file"));
+    /* one partition with no table: left alone */
+    CHECK(save("dos.hdf", 1024) == 0);
+    fill(1024, 1);
+    memcpy(content, "DOS\3", 4);
+    CHECK(!h6_write_file(raw, "dos.hdf", content, 1024, err, sizeof err));
+    CHECK(h6_make_vhd(raw, "dos.hdf", "dos.vhd", err, sizeof err) == -1 && strstr(err, "no partition table"));
     /* a footer that is not of what is before it: left alone */
     CHECK(save("odd2.hdf", 1024) == 0);
     fill(1024, 1);

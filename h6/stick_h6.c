@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "stick_h6.h"
+#include "drive_h6.h"
 
 #define SECTOR      512
 #define EXTENTS     1024        /* pieces the file may be in */
@@ -26,6 +27,8 @@ static struct unit {
     int extents;
     uint32_t sectors;                   /* 0: holds no file */
     uint32_t length;                    /* of the whole file, a VHD's footer included */
+    uint32_t bare;                      /* it is one partition of this many sectors: see bare_block() */
+    uint8_t dos[4];                     /* and its file system */
 } units[H6_STICK_SLOTS];                /* the two drives, then their checkpoints' side files */
 
 static struct {
@@ -401,6 +404,43 @@ static int blank(const struct unit *u, uint32_t sectors)
     return 1;
 }
 
+/* is the file one formatted partition with no rigid disk block? Its size, or 0; its first sector is in sector */
+static uint32_t bare_partition(struct unit *u, uint32_t sectors)
+{
+    if (!h6_bare_dos(sector))
+        return 0;
+    for (int i = 0; i < 4; i++)
+        u->dos[i] = sector[i];
+    for (int i = 0; i < H6_BARE_SIZES; i++) {
+        uint32_t size = h6_bare_size(sectors, i);
+        if (size && !file_sector(u, h6_bare_root(size), sector) && h6_bare_is_root(sector))
+            return size;
+    }
+    return 0;
+}
+
+/*
+ * The sectors the Amiga sees before such a partition: 0 the rigid disk block, 1 the partition's, the rest zeros. A
+ * cylinder is one head of as many sectors, up to H6_BARE_FRONT, as go into the partition's size without a rest: the file
+ * system finds its root block by the size, so that has to be the one it was formatted with
+ */
+static void bare_block(int unit, uint32_t lba, uint8_t *to)
+{
+    const struct unit *u = &units[unit];
+    /* not DH0 or DH1, which the other drive's own partitions are likely to be called */
+    struct h6_drive d = { .heads = 1, .track = H6_BARE_FRONT, .partition = 1, .name = { 'H', 'F', (char)('0' + unit), 0 } };
+
+    for (int i = 0; i < SECTOR; i++)
+        to[i] = 0;
+    while (u->bare % d.track)
+        d.track /= 2;
+    d.low = H6_BARE_FRONT / d.track;
+    d.high = d.low + u->bare / d.track - 1;
+    for (int i = 0; i < 4; i++)
+        d.dos[i] = u->dos[i];
+    h6_drive_table(to, lba, &d);
+}
+
 /* take a file as a unit's drive: its size in sectors, or 0 */
 static uint32_t take(int unit, const struct found *f)
 {
@@ -416,7 +456,7 @@ static uint32_t take(int unit, const struct found *f)
     u->length = sectors;
 
     /* a fixed VHD is the drive and a footer; anything else must be the drive itself, with its rigid disk block, or a
-     * blank one that has none yet */
+     * blank one that has none yet, or one formatted partition */
     if (file_sector(u, sectors - 1, sector))
         return 0;
     if (fixed_vhd_footer(sector))
@@ -429,7 +469,10 @@ static uint32_t take(int unit, const struct found *f)
     for (uint32_t s = 0; s < 16 && s < sectors; s++)
         if (!file_sector(u, s, sector))
             rdb |= same(sector, "RDSK");
-    if (!rdb && !blank(u, sectors))
+    if (!rdb && sectors == u->length && !file_sector(u, 0, sector) && (u->bare = bare_partition(u, sectors)) != 0)
+        /* in whole cylinders of the drive's own, 16 heads of 63: some of them are all that ide_h6.c tells of */
+        sectors = (H6_BARE_FRONT + u->bare + 1007) / 1008 * 1008;
+    else if (!rdb && !blank(u, sectors))
         return 0;
     u->sectors = sectors;
     return sectors;
@@ -437,7 +480,7 @@ static uint32_t take(int unit, const struct found *f)
 
 static void forget(int unit)
 {
-    units[unit].sectors = 0;
+    units[unit].sectors = units[unit].bare = 0;
     units[unit].extents = 0;
     for (int i = 0; i < WINDOWS; i++)
         if (window[i].unit == unit)
@@ -618,7 +661,22 @@ int h6_stick_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int write
 {
     if (unit < 0 || unit >= H6_STICK_DRIVES || lba >= units[unit].sectors || count > units[unit].sectors - lba)
         return -1;
-    return slot_rw(unit, lba, count, data, write);
+    uint32_t bare = units[unit].bare;
+    if (!bare)
+        return slot_rw(unit, lba, count, data, write);
+    /* what is around the partition is not in the file: it cannot be written */
+    if (lba >= H6_BARE_FRONT && lba - H6_BARE_FRONT < bare && count <= bare - (lba - H6_BARE_FRONT))
+        return slot_rw(unit, lba - H6_BARE_FRONT, count, data, write);
+    if (write)
+        return -1;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t at = lba + i;
+        if (at < H6_BARE_FRONT || at - H6_BARE_FRONT >= bare)
+            bare_block(unit, at, data + i * SECTOR);
+        else if (read_sector(unit, at - H6_BARE_FRONT, data + i * SECTOR))
+            return -1;
+    }
+    return 0;
 }
 
 int h6_stick_file_rw(int slot, uint32_t lba, uint32_t count, void *data, int write)

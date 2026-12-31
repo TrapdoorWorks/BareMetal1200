@@ -417,6 +417,17 @@ static void build(void)
     file(&d, "blank.hdf", 4096 * 512);
     p = file(&d, "late.hdf", 4096 * 512);
     p[2047 * 512 + 3] = 1;
+    /* one formatted partition: its root block in the middle, and one with none */
+    for (int i = 0; i < 3; i++) {
+        p = file(&d, i == 0 ? "bare.hdf" : i == 1 ? "noroot.hdf" : "bare.vhd", (4096 + (i == 2)) * 512);
+        memcpy(p, "DOS\3", 4);
+        uint8_t *root = p + 2048 * 512;
+        root[3] = 2, root[15] = 72, root[511] = 1;
+        uint32_t sum = 0u - (2 + 72 + 1 + (i == 1));
+        root[20] = sum >> 24, root[21] = sum >> 16, root[22] = sum >> 8, root[23] = sum;
+        if (i == 2)
+            vhd_footer(p + 4096 * 512, 2);
+    }
 
     text_file(&cfg, "workbench.cfg", "kickstart=roms/Kick 3.1.rom\r\nharddrive=drives/fixed.vhd\r\n");
     text_file(&cfg, "Kickstart screen.cfg", "kickstart=roms/Kick 3.1.rom\n");
@@ -557,6 +568,9 @@ static void stick(void)
     valid(KICK "harddrive=drives/plain.hdf\nharddrive1=drives/blank.hdf\n");
     invalid(KICK "harddrive1=drives/fixed.vhd\n", "needs a Device 0");
     invalid(KICK "harddrive=drives/late.hdf\n", "nor blank");
+    valid(KICK "harddrive=drives/bare.hdf\n");
+    invalid(KICK "harddrive=drives/noroot.hdf\n", "no partition table");
+    invalid(KICK "harddrive=drives/bare.vhd\n", "no partition table");
     invalid(KICK "harddrive1=drives/nordb.hdf\n", "harddrive1: neither");
     invalid(KICK "harddrive=drives/plain.hdf\nharddrive1=Drives/PLAIN.hdf\n", "the same file");
 

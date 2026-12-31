@@ -3,7 +3,7 @@
  *
  * A small USB host driver for THE A1200: the H6's xHCI controller (in a DesignWare USB3 block), the hub behind it,
  * two EHCI controllers for the other sockets (their transfers are in ehci_h6.c),
- * the boot protocol of a keyboard and a mouse, HID gamepads and joysticks and XInput ones (decoded by pad_h6.c), one
+ * the boot protocol of a keyboard and a mouse (a mouse with a wheel sends its whole reports), HID gamepads and joysticks and XInput ones (decoded by pad_h6.c), one
  * USB stick (bulk-only mass storage) and one Ethernet adapter (the transport for ecm_h6.c). No interrupts:
  * usb_h6_poll() looks for what has arrived. Each input device always has one request waiting, which the device answers
  * when something happens.
@@ -105,6 +105,8 @@ struct hid {
     int slot, dci;
     int kind;
     int first_pad, pads;        /* which of pads[] it feeds: two for a twin adapter */
+    int whole;                  /* a mouse that sends its own reports, as mouse says, and not the boot protocol's */
+    struct pad mouse;
     uint32_t length;
     uintptr_t buffer;
     struct ring ring;
@@ -299,6 +301,11 @@ static void hid_queue(struct hid *h)
     doorbell(h->slot, h->dci);
 }
 
+__attribute__((weak)) void usb_h6_wheel(int notches)
+{
+    (void)notches;
+}
+
 static void hid_report(struct hid *h, uint32_t got)
 {
     uint8_t r[REPORT_MOST];
@@ -311,7 +318,14 @@ static void hid_report(struct hid *h, uint32_t got)
 
     if (h->kind == HID_KEYBOARD)
         usb_h6_keyboard(r);
-    else if (h->kind == HID_MOUSE && got >= 3)
+    else if (h->kind == HID_MOUSE && h->whole) {
+        int buttons, dx, dy, wheel;
+        if (got && mouse_report(&h->mouse, r, got, &buttons, &dx, &dy, &wheel)) {
+            usb_h6_mouse(buttons, dx, dy);
+            if (wheel)
+                usb_h6_wheel(wheel);
+        }
+    } else if (h->kind == HID_MOUSE && got >= 3)
         usb_h6_mouse(r[0] & 7, (int8_t)r[1], (int8_t)r[2]);
     else if (h->kind == HID_PAD)
         for (int i = h->first_pad; i < h->first_pad + h->pads; i++)
@@ -871,33 +885,44 @@ struct interface {
     int report;                 /* the length of its report descriptor */
 };
 
+/* what an interface's reports are, into report_descriptor: its length, or 0 */
+static int descriptor_of(struct device *d, const struct interface *f)
+{
+    int asked = f->report > 0 && f->report <= DESCRIPTOR_MOST ? f->report : DESCRIPTOR_MOST;
+    int got = control(d, 0x81, 6, 0x2200, f->number, asked);
+
+    if (got <= 0 || got > asked)
+        return 0;
+    for (int i = 0; i < got; i++)
+        report_descriptor[i] = data8(i);
+    return got;
+}
+
+/* a transfer ends with a short packet or when it is full: full must mean one whole report */
+static uint32_t transfer_of(const struct interface *f, uint32_t bytes)
+{
+    uint32_t packet = f->max_packet, want = bytes > packet ? bytes : packet;
+
+    want = (want + packet - 1) / packet * packet;
+    while (want > REPORT_MOST)
+        want -= packet;
+    return want;
+}
+
 /*
  * A HID interface that is no boot keyboard or mouse: read what its reports are. Returns how many gamepads or joysticks
  * it has (kept from pads[pad_count] on), and in *length how long a transfer to ask for.
  */
 static int pads_of(struct device *d, const struct interface *f, uint16_t vendor, uint16_t product, uint32_t *length)
 {
-    int asked = f->report > 0 && f->report <= DESCRIPTOR_MOST ? f->report : DESCRIPTOR_MOST;
-    int got = control(d, 0x81, 6, 0x2200, f->number, asked);
-    int n = 0;
+    int got = descriptor_of(d, f), n = 0;
 
-    if (got <= 0 || got > asked)
-        return 0;
-    for (int i = 0; i < got; i++)
-        report_descriptor[i] = data8(i);
     while (n < 2 && pad_count + n < PADS_MOST && pad_parse(&pads[pad_count + n].pad, report_descriptor, got, n)) {
         pad_map_device(&pads[pad_count + n].pad, vendor, product);
         n++;
     }
-    if (n) {
-        /* a transfer ends with a short packet or when it is full: full must mean one whole report */
-        uint32_t packet = f->max_packet;
-        uint32_t want = pads[pad_count].pad.bytes > packet ? pads[pad_count].pad.bytes : packet;
-        want = (want + packet - 1) / packet * packet;
-        while (want > REPORT_MOST)
-            want -= packet;
-        *length = want;
-    }
+    if (n)
+        *length = transfer_of(f, pads[pad_count].pad.bytes);
     return n;
 }
 
@@ -911,7 +936,14 @@ static void interface_start(struct device *d, const struct interface *f, uint16_
 
     if (hid_count >= MAX_HID || max_packet < 1 || max_packet > 64)
         return;
-    if (f->kind == HID_PAD)
+    struct hid *h = &hids[hid_count];
+    h->whole = 0;
+    if (f->kind == HID_MOUSE) {
+        int got = descriptor_of(d, f);
+        h->whole = got && mouse_parse(&h->mouse, report_descriptor, got) && h->mouse.bytes <= REPORT_MOST;
+        if (h->whole)
+            length = transfer_of(f, h->mouse.bytes);
+    } else if (f->kind == HID_PAD)
         n = pads_of(d, f, vendor, product, &length);
     else if (f->kind == HID_XINPUT && pad_count < PADS_MOST) {
         pads[pad_count].state = 0;
@@ -920,7 +952,6 @@ static void interface_start(struct device *d, const struct interface *f, uint16_
     if (!boot && !n)
         return;
 
-    struct hid *h = &hids[hid_count];
     h->slot = d->slot;
     h->dci = dci;
     h->kind = f->kind;
@@ -940,7 +971,7 @@ static void interface_start(struct device *d, const struct interface *f, uint16_
         return;
 
     if (boot)
-        control(d, 0x21, 11, 0, number, 0);         /* boot protocol */
+        control(d, 0x21, 11, h->whole, number, 0);  /* the boot protocol, or its own reports */
     if (f->kind != HID_XINPUT)
         control(d, 0x21, 10, 0, number, 0);         /* report only when something changes; some refuse */
 
@@ -953,7 +984,7 @@ static void interface_start(struct device *d, const struct interface *f, uint16_
         usb_h6_keyboard(r);
     }
 
-    kprintf("[USB] %s ready\n", hid_name(f->kind));
+    kprintf("[USB] %s ready%s\n", hid_name(f->kind), h->whole ? ", with a wheel" : "");
     pad_count += n;
     hid_count++;
     hid_queue(h);

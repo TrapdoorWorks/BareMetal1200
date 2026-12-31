@@ -127,6 +127,12 @@ void usb_h6_mouse(int buttons, int dx, int dy)
     h6_joy_mouse(buttons, dx, dy);
 }
 
+/* for the popup's lists; the Amiga's mouse has none */
+void usb_h6_wheel(int notches)
+{
+    h6_menu_wheel(notches);
+}
+
 void usb_h6_pad(int pad, uint16_t state)
 {
     h6_joy_pad(pad, state);

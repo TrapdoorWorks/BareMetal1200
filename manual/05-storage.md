@@ -34,6 +34,15 @@ Device 1). The image is read and written in place on the stick, so keep a backup
 - a plain `.hdf` (a raw drive image with a rigid disk block), or
 - a **fixed** `.vhd`.
 
+**New...** on the Storage tab makes a drive in either of two ways:
+
+- **Ready to use**: formatted and empty, named after the file. It is there the next time the Amiga starts. To start from
+  it, install Workbench onto it.
+- **Set up in HDToolBox**: for partitions of your own. Partition it in HDToolBox, restart, then format them.
+
+An `.hdf` from WinUAE that is one formatted partition, with no partition table, works as it is. **To VHD...** makes a
+`.vhd` of it, which can have checkpoints; the `.hdf` stays, so the stick needs room for both.
+
 A growing (dynamic) VHD, as WinUAE or Amiga Forever create by default, has to be converted to a fixed VHD first,
 since the drive emulation writes into the image file in place and cannot grow it:
 
