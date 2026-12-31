@@ -261,8 +261,14 @@ static int is_meta(const char *name)
     return 1;
 }
 
+/* where the app's folder and trapdoor's settings are on the stick: 0 not known */
+static uint32_t own, settings;
+
+/* these hold the network's passwords, and the program: a volume they are in does not show them */
 static int shown(const share_entry_t *e)
 {
+    if (e->directory && e->cluster && (e->cluster == own || e->cluster == settings))
+        return 0;
     return !e->hidden && !is_meta(e->name) && length_of(e->name) <= NAME_MOST && e->size <= 0x7fffffff;
 }
 
@@ -334,15 +340,16 @@ static uint32_t follow(const char *name, char *path, share_entry_t *entry)
             continue;
         }
 
-        char part[NAME_MOST + 1];
+        char part[NAME_MOST + 2];
         uint32_t n = 0;
+        part[0] = '/';                          /* so that "baremetal" is only a name here (share_set_home) */
         while (name[n] && name[n] != '/') {
             if (n == NAME_MOST)
                 return INVALID_COMPONENT_NAME;
-            part[n] = name[n];
+            part[n + 1] = name[n];
             n++;
         }
-        part[n] = 0;
+        part[n + 1] = 0;
         if (!entry->directory)
             return OBJECT_WRONG_TYPE;
 
@@ -652,11 +659,21 @@ static uint32_t startup(uint8_t *request, uint32_t node_b)
 
 /* ---- changes --------------------------------------------------------------------------------------------------- */
 
+/* the volume read afresh */
+static void find_own(void)
+{
+    share_entry_t e;
+    own = share_lookup(0, "baremetal", &e) == 1 && e.directory ? e.cluster : 0;
+    settings = share_lookup(0, "/trapdoor/config", &e) == 1 && e.directory ? e.cluster : 0;
+}
+
 /* the stick has been written: whatever was read from it is out of date */
 static void look_again(void)
 {
     present = stick && !share_open(stick) && share_lookup(0, folder_path, &folder) == 1 && folder.directory;
-    if (!present)
+    if (present)
+        find_own();
+    else
         zero(&folder, sizeof folder);           /* every look in it now fails */
     copy(&object[0].entry, &folder, sizeof folder);
     object[0].seen = epoch;
@@ -682,11 +699,18 @@ static void full_path(char *out /* 2 * PATH_MOST */, const char *path)
     uint32_t n = length_of(folder_path);
     copy(out, folder_path, n);
     if (*path) {
-        out[n++] = '/';
+        if (n != 1 || out[0] != '/')            /* the whole stick is "/" */
+            out[n++] = '/';
         copy(out + n, path, length_of(path));
         n += length_of(path);
     }
     out[n] = 0;
+}
+
+__attribute__((weak)) int h6_dosdir_disk(const char *path)
+{
+    (void)path;
+    return 0;
 }
 
 /* may this be changed, as far as the stick and the machine go? 0, or an error */
@@ -702,10 +726,12 @@ static uint32_t may(const char *path)
     if (keep_all)
         return FILE_PROTECTED;
     full_path(full, path);
+    if (share_protected(full))
+        return FILE_PROTECTED;
     for (int i = 0; i < keeping; i++)
         if (holds(full, kept[i]))
             return OBJECT_IN_USE;
-    return 0;
+    return h6_dosdir_disk(full) ? OBJECT_IN_USE : 0;
 }
 
 static int good_name(const char *name)
@@ -951,6 +977,8 @@ static void name_volume(void)
         uint32_t m = n - at < LABEL_MOST ? n - at : LABEL_MOST;
         copy(V->name, folder_path + at, m);
         V->name[m] = 0;
+        if (!m)
+            copy(V->name, "Stick", 6);
     }
     if (!present || share_lookup(&folder, VOLUME_FILE, &e) != 1 || e.directory || !e.size || e.size > LABEL_MOST)
         return;
@@ -1720,6 +1748,7 @@ static void look_at_volume(void)
               folder.directory;
 
     if (present) {
+        find_own();
         object[0].kind = LOCK;
         object[0].path[0] = 0;
         object[0].seen = epoch;
@@ -1781,8 +1810,6 @@ int h6_dosdir_keep(const char *path)
         keeping = keep_all = 0;
         return 1;
     }
-    while (*path == '/')
-        path++;
     uint32_t n = length_of(path);
     if (keeping == KEPT || n >= PATH_MOST) {
         keep_all = 1;

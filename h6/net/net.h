@@ -58,6 +58,8 @@ typedef struct {
 void ns_init(const net_config_t *config, uint64_t seed, uint32_t now_ms);
 /* new settings. Connections on an address that goes away are aborted */
 void ns_configure(const net_config_t *config);
+/* another time server, as net_config_t's ntp; connections stay */
+void ns_ntp(const char *server);
 /* take in received frames and run the timers */
 void ns_poll(uint32_t now_ms);
 

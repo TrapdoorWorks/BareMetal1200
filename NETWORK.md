@@ -29,7 +29,11 @@ what speed. Unplugging the adapter or the cable and plugging it back in may not 
 On the settings screen's Machine tab, under Remote access: **Set password** (8 to 63 characters), then switch **Web/API** and **FTP** on or
 off. The change takes effect at once. Without a password every API call is answered 401 and FTP refuses the login.
 
-The stick's `baremetal/api.txt` holds a salted hash of the password, not the password. A line `password=...` written
+The network settings are in `/trapdoor/config/network.txt` and `/trapdoor/config/wifi.bin` on the stick, which trapdoor
+uses too: address, DNS, time server, time zone, Wi-Fi and password are set once for both. Settings in BareMetal1200's
+own older files (`api.txt`, `network.txt`, `time.txt`, `wifi.txt`) are taken over at the first start.
+
+`network.txt` holds a salted hash of the password, not the password. A line `password=...` written
 there on a PC is replaced by its hash at the next start. `developer=on`, added by hand, adds the log, timing and memory
 calls.
 
@@ -43,13 +47,19 @@ The calls behind it are in `h6/api/api.h`; `mcp/` lets Claude use them.
 
 ## FTP
 
-The stick's `baremetal/` folder, port 21, passive mode, one connection at a time (in FileZilla set the limit to 1). Any
-user name, the password from `api.txt`. Windows' own `ftp.exe` does not work (it needs active mode).
+The whole USB stick, port 21, passive mode, one connection at a time (in FileZilla set the limit to 1). Any user name,
+the password from `network.txt`. Windows' own `ftp.exe` does not work (it needs active mode). The app's folder is
+`/trapdoor/apps/baremetal1200` (`baremetal/` in this document). In it:
 
 - New version: upload `bin/Emu68.img`. The old one stays until the new one has arrived whole. Then restart.
 - `logs/serial.log` and `logs/timing.txt` can be downloaded.
-- A hard drive or disk in use is refused.
 - `SITE REBOOT` restarts the A1200.
+
+Refused:
+
+- changing a hard drive or disk in use
+- changing anything in `/THEA1200` (the stock system's) or `/trapdoor/boot` (it starts the machine)
+- moving or deleting the app's folder, or a folder it is in
 
 `GET /v1/screen` answers what is on the TV now as a 1280 x 720 BMP (the Machine tab's **Screenshot**):
 
@@ -99,7 +109,7 @@ and hardware addresses left out, and **Save report** writes both to `baremetal/w
 Only WPA2 networks can be joined: not open, WEP or WPA3-only ones. **Disconnect** leaves the network.
 
 Up to eight networks are saved, each with its own passphrase, encrypted in `baremetal/wifinets.txt` (the one in use is
-also in `baremetal/wifi.txt`). The **Scan** list marks them **Saved**: picking one joins it without typing, and
+also in `/trapdoor/config/wifi.bin`). The **Scan** list marks them **Saved**: picking one joins it without typing, and
 **Forget** removes it, also when it is out of range. At start the one in use is joined, or if it is not heard, the last
 used of the saved ones that is.
 
@@ -127,7 +137,7 @@ on the A1200's screen.
 
 ## A key for a program on your PC
 
-A `key-hash=sha256$1$salt$hash` line in `baremetal/api.txt` lets a long random key in as well as the password, for the web
+A `key-hash=sha256$1$salt$hash` line in `/trapdoor/config/network.txt` lets a long random key in as well as the password, for the web
 page, the API and FTP: a script can upload a new build without knowing your password. `salt` is 16 bytes in hex and
 `hash` is SHA-256 of the salt's bytes followed by the key. The drive holds only the hash. Delete the line to revoke it.
 

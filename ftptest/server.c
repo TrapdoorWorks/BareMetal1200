@@ -5,7 +5,8 @@
  * would answer is made up here. Port 21 becomes $FTPPORT (2121). usage: ftpserver image password [--init]
  *
  * Names with "inuse" in them are in use by the machine, those with "amigaopen" open on the Amiga; a file
- * "<image>.inuse" holds one more name (below baremetal/) that is. SIGUSR1 moves the clock on 400 seconds.
+ * "<image>.inuse" holds one more name (as a configuration has it) that is. $FTPHOME: the app's folder on the stick, instead
+ * of baremetal. SIGUSR1 moves the clock on 400 seconds.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -26,6 +27,7 @@
 #include "log_h6.h"
 #include "net.h"
 #include "perf_h6.h"
+#include "share_h6.h"
 #include "store_h6.h"
 
 static int image = -1, port_21 = 2121;
@@ -173,18 +175,26 @@ int main(int argc, char **argv)
         return 2;
     }
     image_name = argv[1];
+    if (getenv("FTPHOME")) {
+        share_set_home(getenv("FTPHOME"));
+        h6_write_set_home(getenv("FTPHOME"));
+        h6_store_set_home(getenv("FTPHOME"));
+    }
     sectors = (uint32_t)(st.st_size / 512);
 
     if (argc > 3 && !strcmp(argv[3], "--init")) {
-        static const char *const folders[] = { "baremetal", "baremetal/bin", "baremetal/floppies",
-                                               "baremetal/shared", "baremetal/harddrives", "outside" };
+        static const char *const folders[] = { "/trapdoor", "/trapdoor/boot", "/trapdoor/apps", "/trapdoor/apps/BareMetal",
+                                               "baremetal", "baremetal/bin", "baremetal/floppies", "baremetal/shared",
+                                               "baremetal/harddrives", "/THEA1200", "/Amiga" };
         const h6_store_t *store = h6_store(raw, 0, 0);
-        for (int i = 0; i < 6; i++)
-            if (store->make_dir(folders[i]))
+        for (unsigned i = 0; i < sizeof folders / sizeof *folders; i++) {
+            int r = store->make_dir(folders[i]);
+            if (r && !(i == 4 && r == H6_STORE_EXISTS))
                 return 1;
+        }
         char err[80] = "";
-        if (h6_write_file(raw, "secret.txt", "not for ftp\n", 12, err, sizeof err) ||
-            h6_write_file(raw, "outside/secret.txt", "not for ftp\n", 12, err, sizeof err)) {
+        if (h6_write_file(raw, "/trapdoor/boot/boot.txt", "not to change\n", 14, err, sizeof err) ||
+            h6_write_file(raw, "/THEA1200/kick.rom", "not to change\n", 14, err, sizeof err)) {
             fprintf(stderr, "%s\n", err);
             return 1;
         }

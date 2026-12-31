@@ -26,13 +26,15 @@ int h6_menu_wifi(const char **name, const char **pass);
 int h6_menu_link(void);
 /* with the address set by hand: 1, and ip, netmask, gateway and DNS server (0: none). Read with the name */
 int h6_menu_address(uint32_t address[4]);
+/* the time server, once h6_menu_hostname() has been asked: "-" for none */
+const char *h6_menu_time_server(void);
 
 #define H6_VERSION  "0.1.0"
-/* the name for net_config_t.hostname, read off baremetal/network.txt at the first call with a stick in; */
+/* the name for net_config_t.hostname, read off the network settings at the first call with a stick in; */
 const char *h6_menu_hostname(void);
 /* and, defined there if at all, what is called when the name changes while the machine is up */
 void h6_network_renamed(void);
-/* the API or FTP was switched, or their password changed: api.txt is saved (the start gives its own) */
+/* the API or FTP was switched, or their password changed: the settings are saved (the start gives its own) */
 void h6_access_changed(void);
 /* the Machine page's settings for the web page; the same checks and files as the screen's own */
 typedef struct {
@@ -50,7 +52,7 @@ int h6_settings_set(const char *name, const char *value, char *err, uint32_t roo
 int h6_disk_file(int hard, const char *what, const char *name, const char *to, uint32_t mb, char *err, uint32_t room);
 /* 1 while a file is being written, with how far it is; the message is the screen's bottom line */
 int h6_file_job(int *percent, char *message, uint32_t room);
-/* at power on: a password in the clear in api.txt is replaced by its hash */
+/* at power on: a password in the clear in the network settings is replaced by its hash */
 void h6_menu_access_convert(void);
 
 /* a configuration's disk into DF0 or DF1, or with file 0 none */

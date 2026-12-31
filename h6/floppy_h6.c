@@ -36,12 +36,14 @@
 #include "wifi_h6.h"
 #include "ecm_h6.h"
 #include "access_h6.h"
+#include "netfile_h6.h"
 #include "secret_h6.h"
 #include "net.h"
 #include "net_host.h"
 #include "support.h"
 
 #define FOLDER      "baremetal/floppies"
+#define AMIGA       "/Amiga/"           /* the user's own files at the top of the stick, for Linux and us alike */
 #define DRIVES      4
 #define DISKS_MOST  256
 #define CONFIGS     16                  /* configurations listed */
@@ -133,23 +135,23 @@ enum { NAME_NEW = 1, NAME_COPY, NAME_RENAME };
 static int want_zone;                   /* the time zone to be moved by so many half hours, and saved */
 static char typed[H6_WIFI_PASS_MOST + 1];       /* the longest thing typed here */
 static int typed_length;
-enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SET_NETWORK, SETTINGS };
+enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SET_NETWORK, SET_EXTROM, SETTINGS };
 enum { TAB_SYSTEM, TAB_DRIVES, TAB_SOUND, TAB_NETWORK, DETAILS };
 static const char *const detail_names[DETAILS] = { "System", "Drives", "Sound", "Network" };
 enum { ACT_START, ACT_STOP, ACT_SETTINGS, ACT_DEFAULT, ACT_COPY, ACT_RENAME, ACT_DELETE, ACT_NEW, ACT_CLOSE, ACTIONS };
-static const uint8_t detail_rows[DETAILS][8] = {
-    { SET_KICKSTART, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_DRIVES, SET_PORT0, SET_PORT1, SET_CPU },
+static const uint8_t detail_rows[DETAILS][9] = {
+    { SET_KICKSTART, SET_EXTROM, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_DRIVES, SET_PORT0, SET_PORT1, SET_CPU },
     { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_BOOT, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
     { SET_STEREO, SET_CLICK, SET_HDSOUND },
     { SET_NETWORK },
 };
-static const int detail_count[DETAILS] = { 8, 4, 3, 1 };      /* plus the floppy drives there are */
+static const int detail_count[DETAILS] = { 9, 4, 3, 1 };      /* plus the floppy drives there are */
 
 typedef struct {
     char path[CHOICES][H6_CONFIG_PATH_MAX + 1];         /* below baremetal/, UTF-8, as a configuration has it */
     int count;
 } choices_t;
-static choices_t roms, drives, floppies, folders;
+static choices_t roms, exts, drives, floppies, folders;
 static int units = 2;                   /* the floppy drives the running machine has */
 static char in_path[DRIVES][H6_CONFIG_PATH_MAX + 1];    /* of the disks in the drives, likewise */
 static int up, page;
@@ -274,13 +276,13 @@ static int boot_step(int8_t priority)
 
 static const choices_t *files_of(int setting)
 {
-    return setting == SET_KICKSTART ? &roms : setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1 ? &drives :
+    return setting == SET_KICKSTART ? &roms : setting == SET_EXTROM ? &exts : setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1 ? &drives :
            is_disk(setting) ? &floppies : setting == SET_SHARED ? &folders : 0;
 }
 
 static char *path_of(int setting)
 {
-    return setting == SET_KICKSTART ? edit.kickstart : setting == SET_HARDDRIVE ? edit.harddrive :
+    return setting == SET_KICKSTART ? edit.kickstart : setting == SET_EXTROM ? edit.extrom : setting == SET_HARDDRIVE ? edit.harddrive :
            setting == SET_HARDDRIVE1 ? edit.harddrive1 :
            is_disk(setting) ? disk_of(&edit, setting - SET_DF0) : edit.shared;
 }
@@ -293,7 +295,7 @@ static int picked(int setting)
 
 /* ---- the picker: one folder of the choices at a time, made from the paths already read from the stick ---- */
 
-enum { ITEM_UP, ITEM_FOLDER, ITEM_HERE, ITEM_FILE, ITEM_NONE };
+enum { ITEM_UP, ITEM_FOLDER, ITEM_AWAY, ITEM_HERE, ITEM_FILE, ITEM_NONE };   /* AWAY: the like folder in /Amiga */
 static struct { uint8_t kind; uint16_t at; } view[2 * CHOICES + 3];
 static int view_count;
 static char pick_dir[H6_CONFIG_PATH_MAX + 2];          /* ends in '/' */
@@ -303,6 +305,12 @@ static const char *pick_root(int setting)
     return is_disk(setting) ? "floppies/" : setting == SET_SHARED ? "shared/" : "harddrives/";
 }
 
+/* the folder for the same in /Amiga at the top of the stick, which Linux uses too: offered at the picker's top */
+static const char *pick_away(int setting)
+{
+    return is_disk(setting) ? AMIGA "floppies/" : setting == SET_SHARED ? AMIGA "shared/" : AMIGA "harddrives/";
+}
+
 /* the length of dir if path lies in it, else 0 */
 static int inside(const char *path, const char *dir)
 {
@@ -310,6 +318,14 @@ static int inside(const char *path, const char *dir)
     while (dir[n] && path[n] == dir[n])
         n++;
     return dir[n] ? 0 : n;
+}
+
+/* is path the folder dir, which ends in '/'? */
+static int is_folder(const char *path, const char *dir)
+{
+    while (*path && *path == *dir)
+        path++, dir++;
+    return !*path && dir[0] == '/' && !dir[1];
 }
 
 static int same_part(const char *a, const char *b)
@@ -328,16 +344,15 @@ static void view_add(int kind, int at)
 static void view_build(int setting)
 {
     const choices_t *from = files_of(setting);
-    const char *root = pick_root(setting);
-    int top = 0, folders_only = setting == SET_SHARED;
+    const char *away = pick_away(setting);
+    int folders_only = setting == SET_SHARED, at_top = same_text(pick_dir, pick_root(setting));
 
-    while (root[top] && pick_dir[top] == root[top])
-        top++;
     view_count = 0;
-    if (pick_dir[top])
+    if (!at_top)
         view_add(ITEM_UP, 0);
-    if (folders_only && from->count)
-        view_add(ITEM_HERE, 0);
+    for (int i = 0; folders_only && i < from->count; i++)
+        if (is_folder(from->path[i], pick_dir))
+            view_add(ITEM_HERE, 0);
     int first = view_count;
     for (int i = 0; i < from->count; i++) {
         int n = inside(from->path[i], pick_dir), slash = 0;
@@ -355,12 +370,20 @@ static void view_build(int setting)
         if (!seen)
             view_add(ITEM_FOLDER, i);
     }
+    for (int i = 0; at_top && i < from->count; i++)
+        if (inside(from->path[i], away) || is_folder(from->path[i], away)) {
+            view_add(ITEM_AWAY, 0);
+            break;
+        }
+    for (int i = 0; folders_only && at_top && i < from->count; i++)
+        if (same_text(from->path[i], "/"))
+            view_add(ITEM_FILE, i);
     if (!folders_only)
         for (int i = 0; i < from->count; i++) {
             int n = inside(from->path[i], pick_dir), slash = 0;
-            /* a drive may also lie in baremetal/ itself: shown at the top */
-            if (!n && !pick_dir[top] && !is_disk(setting)) {
-                for (int k = 0; from->path[i][k]; k++)
+            /* a drive may also lie in baremetal/ itself or at the top of the stick: shown at the top */
+            if (!n && at_top && !is_disk(setting)) {
+                for (int k = 1; from->path[i][0] && from->path[i][k]; k++)
                     if (from->path[i][k] == '/')
                         slash = 1;
                 if (!slash)
@@ -383,11 +406,13 @@ static void item_name(int i, char *to, int room)
 {
     const choices_t *from = files_of(drop);
     int kind = view[i].kind, k = 0;
-    const char *p = kind == ITEM_UP ? ".. (up a folder)" : kind == ITEM_HERE ? "use this folder" :
-                    kind == ITEM_NONE ? "none" : from->path[view[i].at];
+    const char *p = kind == ITEM_UP ? ".. (up a folder)" : kind == ITEM_AWAY ? pick_away(drop) :
+                    kind == ITEM_HERE ? "use this folder" : kind == ITEM_NONE ? "none" : from->path[view[i].at];
 
     if (kind == ITEM_FOLDER || kind == ITEM_FILE)
         p += inside(p, pick_dir);
+    if (kind == ITEM_FILE && same_text(p, "/"))
+        p = "/ (the whole stick)";
     for (const uint8_t *q = (const uint8_t *)p; *q && !(kind == ITEM_FOLDER && *q == '/') && k < room - 2; q++)
         if ((*q & 0xc0) != 0x80)
             to[k++] = *q < 0x80 ? (char)*q : '?';
@@ -396,9 +421,23 @@ static void item_name(int i, char *to, int room)
     to[k] = 0;
 }
 
+static void pick_go(const char *dir)
+{
+    int n = 0;
+    for (; dir[n]; n++)
+        pick_dir[n] = dir[n];
+    pick_dir[n] = 0;
+    view_build(drop);
+    drop_at = drop_top = 0;
+}
+
 static void pick_up(void)
 {
     int n = 0;
+    if (same_text(pick_dir, pick_away(drop))) {
+        pick_go(pick_root(drop));
+        return;
+    }
     while (pick_dir[n])
         n++;
     for (n -= 1; n > 0 && pick_dir[n - 1] != '/'; n--)
@@ -475,7 +514,7 @@ static void open_list(int setting)
 
     if (picked(setting)) {              /* begin in the folder of what is chosen now */
         const char *value = path_of(setting), *root = pick_root(setting);
-        int n = inside(value, root) ? 0 : -1;
+        int n = inside(value, root) || inside(value, pick_away(setting)) ? 0 : -1;
         if (n == 0)
             for (int i = 0; value[i]; i++)
                 if (value[i] == '/')
@@ -542,6 +581,10 @@ static void choose(int i)
         }
         if (kind == ITEM_FOLDER) {
             pick_into(from->path[view[i].at]);
+            return;
+        }
+        if (kind == ITEM_AWAY) {
+            pick_go(pick_away(drop));
             return;
         }
         char *value = path_of(drop);
@@ -634,14 +677,14 @@ static int saved_count;                         /* the last used first */
 static int want_forget;                         /* 1 and on: the saved network to drop */
 static int manual;                              /* the address is set by hand */
 static char by_hand[4][16];                     /* IP address, netmask, gateway, DNS server: "" for none */
-static const char *const by_hand_keys[4] = { "ip=", "netmask=", "gateway=", "dns=" };
 static void dotted(char out[16], uint32_t address);
 static int address_of(const char *text, uint32_t *out);
 static void report_write(void);
 static int report_make(void);
 static int log_view, log_from;                  /* the popup shows the log, which begins here in the report */
 static void draw_details(volatile uint32_t *tv);
-static h6_access_t access_now;                  /* baremetal/api.txt, the password as a hash */
+static int access_bad;                          /* the file is there and could not be read */
+static h6_access_t access_now;                  /* the network settings (netfile_h6.h), the password as a hash */
 static char machine_note[H6_CONFIG_ERR_MAX];
 static const char *typed_why;                   /* why what is typed was not taken */
 static char host[HOST_MOST + 1] = "a1200";
@@ -668,14 +711,7 @@ __attribute__((weak)) void h6_network_renamed(void)
 
 static int host_ok(const char *name, int n)
 {
-    if (n < 1 || n > HOST_MOST || name[0] == '-' || name[n - 1] == '-')
-        return 0;
-    for (int i = 0; i < n; i++) {
-        char c = name[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'))
-            return 0;
-    }
-    return 1;
+    return n > 0 && h6_host_ok(name, (uint32_t)n);
 }
 
 /* a whole file of baremetal/, share_open() done: its size, or -1 if it is not there or is more than room */
@@ -689,7 +725,7 @@ static int read_small(const char *path, void *to, uint32_t room)
     return (int)file.size;
 }
 
-/* start_h6.c closes the API and FTP and opens them again, as api.txt now says */
+/* start_h6.c closes the API and FTP and opens them again, as the settings now say */
 __attribute__((weak)) void h6_access_changed(void)
 {
 }
@@ -711,16 +747,55 @@ static void new_salt(uint8_t salt[H6_SALT])
         salt[i] = out[i];
 }
 
-/* share_open() done */
-static void access_load(const uint8_t *salt)
+/* share_open() done: 0, or -1 when the file is there and cannot be read, and so is not to be written either */
+static int access_load(const uint8_t *salt)
 {
-    static uint8_t text[2048];
-    int size = read_small("baremetal/api.txt", text, sizeof text);
+    static char text[H6_NET_ROOM];
+    int size = h6_netfile_read(text);
 
     h6_access_parse(&access_now, text, size < 0 ? 0 : (uint32_t)size, salt);
+    access_bad = size < 0;
+    return access_bad ? -1 : 0;
+}
+
+/* before a change: as the file is now, a password in the clear in it hashed as it should be */
+static int access_fresh(void)
+{
+    uint8_t salt[H6_SALT];
+
+    if (!usb_h6_disk_sectors() || share_open(raw_read))
+        return -1;
+    new_salt(salt);
+    return access_load(salt);
 }
 
 static int machine_write(const char *path, const void *data, uint32_t size);
+
+/* a file of trapdoor/config/, which a stick made without trapdoor does not have yet */
+static int config_write(const char *path, const void *data, uint32_t size)
+{
+    share_entry_t folder;
+
+    if (usb_h6_disk_sectors() && !share_open(raw_read) && !share_lookup(0, "/trapdoor/config", &folder)) {
+        const h6_store_t *store = h6_store(stick_rw, usb_h6_disk_flush, 0);
+        store->make_dir("/trapdoor");
+        store->make_dir("/trapdoor/config");
+    }
+    return machine_write(path, data, size);
+}
+
+static int netfile_write(void)
+{
+    static char text[H6_ACCESS_FILE];
+
+    if (access_bad) {
+        const char *why = "network.txt on the stick cannot be read";
+        for (int i = 0; i == 0 || why[i - 1]; i++)
+            machine_note[i] = why[i];
+        return -1;
+    }
+    return config_write(H6_NET_FILE, text, h6_access_write(&access_now, text));
+}
 
 static int saved_index(const char *name)
 {
@@ -792,7 +867,7 @@ static int wifi_keep(const char *name, const char *pass)
         ;
     ticks(&now, &hz);
     h6_wifi_seal(chip_id, now ^ wifi_seed, n, p, file);
-    if (machine_write("baremetal/wifi.txt", file, sizeof file))
+    if (config_write(H6_AIR_FILE, file, sizeof file))
         return -1;
     for (i = 0; (ssid[i] = n[i]); i++)
         ;
@@ -829,51 +904,24 @@ static void machine_load(int tell)
     if (!usb_h6_disk_sectors() || share_open(raw_read))
         return;
     machine_loaded = 1;
-    int size = read_small("baremetal/network.txt", data, sizeof data);
-    link_choice = 0;
-    manual = 0;
-    for (int i = 0; i < 4; i++)
+    access_load(0);
+    if (access_now.host[0])
+        for (int i = 0; i <= HOST_MOST; i++)
+            name[i] = access_now.host[i];
+    link_choice = access_now.use;
+    manual = access_now.manual;
+    const uint32_t address[4] = { access_now.ip, access_now.mask, access_now.gateway, access_now.dns };
+    for (int i = 0; i < 4; i++) {
         by_hand[i][0] = 0;
-    for (int at = 0; at < size; ) {             /* lines "hostname=name", "use=wifi", "address=manual", "ip=..." */
-        int end = at;
-        while (end < size && data[end] != '\n' && data[end] != '\r')
-            end++;
-        int n = 0;
-        while (n < 9 && at + n < end && data[at + n] == (uint8_t)"hostname="[n])
-            n++;
-        if (n == 9 && host_ok((const char *)data + at + 9, end - at - 9)) {
-            for (n = 0; n < end - at - 9; n++)
-                name[n] = (char)data[at + 9 + n];
-            name[n] = 0;
-        }
-        if (end - at == 8 && data[at] == 'u' && data[at + 4] == 'w')
-            link_choice = 2;                    /* use=wifi */
-        if (end - at == 12 && data[at] == 'u' && data[at + 4] == 'e')
-            link_choice = 1;                    /* use=ethernet */
-        if (end - at == 14 && data[at] == 'a' && data[at + 8] == 'm')
-            manual = 1;                         /* address=manual */
-        for (int i = 0; i < 4; i++) {
-            int k = 0;
-            while (by_hand_keys[i][k] && at + k < end && data[at + k] == (uint8_t)by_hand_keys[i][k])
-                k++;
-            if (!by_hand_keys[i][k] && end - at - k < 16) {
-                int length = end - at - k;
-                uint32_t unused;
-                for (int j = 0; j < length; j++)
-                    by_hand[i][j] = (char)data[at + k + j];
-                by_hand[i][length] = 0;
-                if (!address_of(by_hand[i], &unused))
-                    by_hand[i][0] = 0;
-            }
-        }
-        at = end + 1;
+        if (address[i])
+            dotted(by_hand[i], address[i]);
     }
     h6_link_choose(link_choice);
-    size = read_small("baremetal/wifi.txt", data, sizeof data);
+    share_entry_t air;
+    int size = read_small(share_lookup(0, H6_AIR_FILE, &air) ? H6_AIR_FILE : "baremetal/wifi.txt", data, sizeof data);
     if (size >= 0 && have_chip_id)
         h6_wifi_open(chip_id, data, (uint32_t)size, ssid, passphrase);
     saved_load();
-    access_load(0);
     if (!same_text(name, host)) {
         for (int i = 0; i <= HOST_MOST; i++)
             host[i] = name[i];
@@ -913,9 +961,7 @@ static int machine_write(const char *path, const void *data, uint32_t size)
 
 static int access_write(void)
 {
-    static char text[H6_ACCESS_FILE];
-
-    if (machine_write("baremetal/api.txt", text, h6_access_write(&access_now, text))) {
+    if (netfile_write()) {
         /* the screen is to show what is on the stick, not what was wanted; the reason stays on the bottom line */
         if (!share_open(raw_read))
             access_load(0);
@@ -925,20 +971,31 @@ static int access_write(void)
     return 0;
 }
 
-/* at power on, before the API and FTP read it: a password found in the clear is written back as its hash */
+/*
+ * At power on, before the API and FTP read them: a password found in the clear is written back as its hash, and settings
+ * that are still in our own old files are put where trapdoor finds them too
+ */
 void h6_menu_access_convert(void)
 {
-    uint8_t salt[H6_SALT];
+    static uint8_t air[H6_WIFI_FILE];
+    share_entry_t file;
 
-    if (!usb_h6_disk_sectors() || share_open(raw_read))
+    if (access_fresh())
         return;
-    new_salt(salt);
-    access_load(salt);
-    if (access_now.plain && access_now.password.rounds) {
-        static char text[H6_ACCESS_FILE];
-        machine_write("baremetal/api.txt", text, h6_access_write(&access_now, text));
-        machine_note[0] = 0;
-    }
+    int there = share_lookup(0, H6_NET_FILE, &file);
+    int ours = share_lookup(0, "baremetal/api.txt", &file) == 1;
+    int old = !there && (ours || share_lookup(0, "baremetal/network.txt", &file) == 1 ||
+                         share_lookup(0, "baremetal/time.txt", &file) == 1);
+    int plain = access_now.plain && access_now.password.rounds;
+    if (old || plain)
+        if (!netfile_write() && old && plain && ours) {     /* nor is it to stay in the old one */
+            static char text[H6_ACCESS_FILE];
+            machine_write("baremetal/api.txt", text, h6_access_write(&access_now, text));
+        }
+    if (!share_open(raw_read) && !share_lookup(0, H6_AIR_FILE, &file) &&
+        read_small("baremetal/wifi.txt", air, sizeof air) == (int)sizeof air)
+        config_write(H6_AIR_FILE, air, sizeof air);
+    machine_note[0] = 0;
 }
 
 static void ask_machine(int what)
@@ -975,35 +1032,27 @@ static int address_of(const char *text, uint32_t *out)
     return !*text;
 }
 
-/* baremetal/network.txt: the name, the adapter if one has been picked, and an address set by hand */
+/* the name, the adapter if one has been picked, and an address set by hand; the numbers are kept while automatic */
 static int network_write(const char *name)
 {
-    static char lines[200];
-    int length = 0;
-
-    for (const char *p = "hostname="; *p; p++)
-        lines[length++] = *p;
-    for (const char *p = name; *p; p++)
-        lines[length++] = *p;
-    lines[length++] = '\n';
-    if (link_choice) {
-        for (const char *p = link_choice == 2 ? "use=wifi\n" : "use=ethernet\n"; *p; p++)
-            lines[length++] = *p;
-    }
-    if (manual) {
-        for (const char *p = "address=manual\n"; *p; p++)
-            lines[length++] = *p;
-    }
-    for (int i = 0; i < 4; i++) {               /* kept while automatic, for another time */
-        if (!by_hand[i][0])
-            continue;
-        for (const char *p = by_hand_keys[i]; *p; p++)
-            lines[length++] = *p;
-        for (const char *p = by_hand[i]; *p; p++)
-            lines[length++] = *p;
-        lines[length++] = '\n';
-    }
-    return machine_write("baremetal/network.txt", lines, (uint32_t)length);
+    if (access_fresh())
+        return netfile_write();
+    for (int i = 0; i <= HOST_MOST; i++)
+        access_now.host[i] = 0;
+    if (!same_text(name, "a1200"))
+        for (int i = 0; name[i] && i < HOST_MOST; i++)
+            access_now.host[i] = name[i];
+    access_now.use = (uint8_t)link_choice;
+    access_now.manual = (uint8_t)manual;
+    uint32_t address[4];
+    for (int i = 0; i < 4; i++)
+        if (!address_of(by_hand[i], &address[i]))
+            address[i] = 0;
+    access_now.ip = address[0];
+    access_now.mask = address[1];
+    access_now.gateway = address[2];
+    access_now.dns = address[3];
+    return netfile_write();
 }
 
 /* what has been typed: checked, saved, and only then shown as the machine's */
@@ -1047,8 +1096,8 @@ static void machine_accept(void)
             return;
         }
         naming = 0;
+        access_fresh();
         new_salt(salt);
-        access_load(0);
         /* the first password turns the web page and API on, if neither switch has been touched */
         if (!access_now.password.rounds && !access_now.api && !access_now.ftp)
             access_now.api = 1;
@@ -1097,9 +1146,9 @@ static char character(uint8_t k, int shift)
 /* the zone is in force at once; this keeps it */
 static int zone_save(void)
 {
-    char line[H6_CLOCK_FILE];
-
-    return machine_write("baremetal/time.txt", line, (uint32_t)h6_clock_file(line));
+    if (!access_fresh())
+        access_now.zone = (int16_t)h6_clock_zone();
+    return netfile_write();
 }
 
 int h6_menu_address(uint32_t address[4])
@@ -1108,6 +1157,11 @@ int h6_menu_address(uint32_t address[4])
         if (!address_of(by_hand[i], &address[i]))
             address[i] = 0;
     return manual && address[0] && address[1];
+}
+
+const char *h6_menu_time_server(void)
+{
+    return access_now.ntp[0] ? access_now.ntp : "pool.ntp.org";
 }
 
 int h6_menu_link(void)
@@ -1433,9 +1487,8 @@ static void choose_machine(int which)
 /* switch the API or FTP over; without a password first there is nothing to switch */
 static void access_switch(int which)
 {
-    if (!usb_h6_disk_sectors() || share_open(raw_read))
+    if (access_fresh() && !access_bad)
         return;
-    access_load(0);
     if (which == AT_API)
         access_now.api = !access_now.api;
     else
@@ -2975,26 +3028,53 @@ static int ends(const char *name, const char *suffix)
     return 1;
 }
 
-/* the files of a folder below baremetal/ ("" or ending in '/') that a setting could name */
-static void offer(choices_t *to, const char *below, int want_roms)
+/* one of the stock system's own drives at the top of the stick, thea1200_system and thea1200_work? */
+static int stock_drive(const char *name)
 {
-    char path[64] = "baremetal/";
-    share_entry_t folder, entry;
-    share_dir_t at;
-    int n = 10;
+    static const char start[] = "thea1200_";
 
-    for (const char *p = below; *p && n < 62; p++)
+    for (int i = 0; start[i]; i++)
+        if (lower((uint8_t)name[i]) != start[i])
+            return 0;
+    return 1;
+}
+
+/* a folder as a setting names it, for share_lookup(): plain ASCII, short */
+static const char *stick_path(const char *folder)
+{
+    static char path[64];
+    int n = 0;
+
+    for (const char *p = folder[0] == '/' ? "" : "baremetal/"; *p; p++)
+        path[n++] = *p;
+    for (const char *p = folder; *p && n < 62; p++)
         path[n++] = *p;
     path[n] = 0;
-    if (share_lookup(0, path, &folder) != 1 || !folder.directory || share_dir_open(&folder, &at))
+    return path;
+}
+
+/*
+ * The files of a folder below baremetal/ ("" or ending in '/'), or from the top of the stick ('/' first), that a setting
+ * could name. want_roms: 0 drives, 1 Kickstarts, -1 the stock system's drives
+ */
+static void offer(choices_t *to, const char *below, int want_roms)
+{
+    share_entry_t folder, entry;
+    share_dir_t at;
+
+    if (share_lookup(0, stick_path(below), &folder) != 1 || !folder.directory || share_dir_open(&folder, &at))
         return;
     while (to->count < CHOICES && share_dir_next(&at, &entry) == 1) {
         if (entry.directory || entry.hidden || entry.name[0] == '.')
             continue;
-        if (want_roms ? entry.size != 0x40000 && entry.size != 0x80000
+        if (want_roms < 0 && !stock_drive(entry.name))
+            continue;
+        if (want_roms > 0 ? entry.size != 0x40000 && entry.size != 0x80000 && entry.size != 0x100000
                       : !ends(entry.name, ".vhd") && !ends(entry.name, ".hdf"))
             continue;
         utf8_path(to->path[to->count++], below, entry.name);
+        if (want_roms > 0 && entry.size != 0x100000 && exts.count < CHOICES)
+            utf8_path(exts.path[exts.count++], below, entry.name);  /* which of the two it is, its name must tell */
     }
 }
 
@@ -3063,8 +3143,8 @@ static void offer_folders(choices_t *to, const share_entry_t *folder, const char
     }
 }
 
-/* the folders directly in harddrives/ that are not there to hold images: each can be a drive */
-static void offer_drives(choices_t *to, const share_entry_t *folder)
+/* the folders directly in harddrives/ (or its like: prefix) that are not there to hold images: each can be a drive */
+static void offer_drives(choices_t *to, const share_entry_t *folder, const char *prefix)
 {
     share_entry_t entry, inside;
     share_dir_t at, in;
@@ -3078,30 +3158,50 @@ static void offer_drives(choices_t *to, const share_entry_t *folder)
         while (!images && share_dir_next(&in, &inside) == 1)
             images = !inside.directory && (ends(inside.name, ".vhd") || ends(inside.name, ".hdf"));
         if (!images)
-            utf8_path(to->path[to->count++], "harddrives/", entry.name);
+            utf8_path(to->path[to->count++], prefix, entry.name);
     }
+}
+
+/* the drives, disks or folders for them in a folder, if it is there */
+static void offer_all(choices_t *to, const char *prefix)
+{
+    share_entry_t folder;
+
+    if (to->count >= CHOICES || share_lookup(0, stick_path(prefix), &folder) != 1 || !folder.directory)
+        return;
+    if (to == &folders) {
+        int n = 0;
+        utf8_path(to->path[to->count], prefix, "");
+        while (to->path[to->count][n])
+            n++;
+        to->path[to->count++][n - 1] = 0;           /* without its '/' */
+        offer_folders(to, &folder, prefix, 2);
+        return;
+    }
+    offer_tree(to, &folder, prefix, to == &floppies, 3);
+    if (to == &drives)
+        offer_drives(to, &folder, prefix);
 }
 
 static void scan_choices(void)
 {
-    share_entry_t folder;
-
-    roms.count = drives.count = floppies.count = folders.count = 0;
+    roms.count = exts.count = drives.count = floppies.count = folders.count = 0;
     if (!usb_h6_disk_sectors() || share_open(raw_read))
         return;
     offer(&roms, "roms/", 1);
     offer(&roms, "", 1);
-    if (share_lookup(0, "baremetal/harddrives", &folder) == 1 && folder.directory) {
-        offer_tree(&drives, &folder, "harddrives/", 0, 3);
-        offer_drives(&drives, &folder);
-    }
+    offer(&roms, AMIGA "roms/", 1);
+    offer(&roms, "/THEA1200/Kickstarts/", 1);
+    offer_all(&drives, "harddrives/");
     offer(&drives, "", 0);
-    if (share_lookup(0, "baremetal/floppies", &folder) == 1 && folder.directory)
-        offer_tree(&floppies, &folder, "floppies/", 1, 3);
-    if (share_lookup(0, "baremetal/shared", &folder) == 1 && folder.directory)
-        utf8_path(folders.path[folders.count++], "", "shared");
-    if (folders.count)
-        offer_folders(&folders, &folder, "shared/", 2);
+    offer_all(&drives, AMIGA "harddrives/");
+    offer(&drives, "/", -1);
+    offer_all(&floppies, "floppies/");
+    offer_all(&floppies, AMIGA "floppies/");
+    offer_all(&folders, "shared/");
+    offer_all(&folders, AMIGA "shared/");
+    if (folders.count < CHOICES)
+        utf8_path(folders.path[folders.count++], "", "/");
 }
 
 static void name_edit(const char *name)
@@ -3460,8 +3560,15 @@ static void named(int what)
     if (what == NAME_NEW) {
         h6_config_defaults(&edit);
         scan_choices();
-        if (roms.count)
+        /* the first that it can start from, or else the first */
+        for (int i = 0; i < roms.count; i++) {
+            char err[H6_CONFIG_ERR_MAX];
             cycle(edit.kickstart, &roms, 1, 0);
+            if (!h6_config_validate(&edit, 1, err, sizeof err))
+                break;
+            if (i == roms.count - 1)
+                cycle(edit.kickstart, &roms, 1, 0);
+        }
     } else {
         edit = saved;
     }
@@ -3656,7 +3763,7 @@ static const char *value_of(int setting)
 /* the labels of the settings */
 static const char *const labels[SETTINGS] = {
     "Kickstart", "Device 0", "Device 1", "Shared folder", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
-    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "Boot from Shared", "CPU speed", "Network"
+    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "Boot from Shared", "CPU speed", "Network", "Extended ROM"
 };
 
 /* a box that shows what will be settable one day */
@@ -3686,6 +3793,12 @@ static void told_row(volatile uint32_t *tv, int x, int y, int w, const char *lab
         text(tv, x, y + 5, 170, label, 0, INK, PANEL);
 }
 
+/* from one row of the Settings window to the next: closer together when there are many */
+static int row_step(void)
+{
+    return rows_of(detail) > 8 ? 36 : 40;
+}
+
 /* the Settings window, over the list */
 static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
 {
@@ -3696,7 +3809,7 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
         for (int i = 0; i < rows_of(detail); i++)
             if (detail_rows[detail][i] == drop)
                 row = i;
-        int x = right + 176, at = top + 48 + row * 40 + 30, w = right_w - 192;
+        int x = right + 176, at = top + 48 + row * row_step() + 30, w = right_w - 192;
 
         if (at + rows * ROW_H + 8 > TV_H - 8)
             at -= rows * ROW_H + 8 + 30;            /* no room below: open upwards */
@@ -3790,7 +3903,7 @@ static void draw_settings(volatile uint32_t *tv)
     }
     box(tv, right, y + 30, right_w, 342, FIELD, 1);
     y += 48;
-    for (int i = 0; i < rows; i++, y += 40) {
+    for (int i = 0; i < rows; i++, y += row_step()) {
         int setting = detail_rows[detail][i];
         uint32_t face = cursor == i + 1 ? ACCENT : PANEL;
         if (is_slider(setting)) {
@@ -4822,7 +4935,7 @@ static void draw(volatile uint32_t *tv)
         text(tv, x + 200, BOX_Y + 165, 115, zone, 0, INK, zone_face);
         text(tv, x, BOX_Y + 205, 130, "Date and time", 0, INK, PANEL);
         text(tv, x + 140, BOX_Y + 205, 240, date, 0, INK, PANEL);
-        off_row(tv, x, BOX_Y + 236, 560, "Time server (NTP)", "pool.ntp.org");
+        off_row(tv, x, BOX_Y + 236, 560, "Time server (NTP)", access_now.ntp[0] == '-' ? "off" : h6_menu_time_server());
         if (!usb_h6_disk_sectors())
             text(tv, x, BOX_Y + 281, 456, "Plug in a USB drive to change the zone.", 0, FAINT, PANEL);
         else {

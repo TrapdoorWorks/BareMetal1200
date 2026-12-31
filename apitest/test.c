@@ -466,7 +466,9 @@ static struct {
 static void start(const char *text)
 {
     api_settings_t s;
-    CHECK(api_settings_parse(&s, text, (uint32_t)strlen(text)) == 1);
+    char on[256];
+    snprintf(on, sizeof on, "api=on\n%s", text);
+    CHECK(api_settings_parse(&s, on, (uint32_t)strlen(on)) == 1);
     memset(api, 0xa5, sizeof *api);
     api_init(api, &machine, &fake, &s, image, API_IMAGE_MAX);
     now = 1000;
@@ -575,12 +577,13 @@ static void test_settings(void)
     api_settings_t s;
     const char *t;
 #define PARSE(x) (t = x, api_settings_parse(&s, t, (uint32_t)strlen(t)))
-    CHECK(PARSE("password=12345678\n") == 1 && s.port == 80 && !s.developer && !s.memory_write);
-    CHECK(PARSE("\xef\xbb\xbf# c\r\n password = at least eight \r\nport=8080\r\nmemory-write=on") == 1);
+    CHECK(PARSE("api=on\npassword=12345678\n") == 1 && s.port == 80 && !s.developer && !s.memory_write);
+    CHECK(PARSE("\xef\xbb\xbf# c\r\napi=on\n password = at least eight \r\nport=8080\r\nmemory-write=on") == 1);
     CHECK(h6_password_right(&s.password, "at least eight") && s.port == 8080 && s.memory_write && !s.developer);
-    CHECK(PARSE("developer=on\npassword=abcdefgh") == 1 && s.developer && s.memory_write);
+    CHECK(PARSE("api=on\ndeveloper=on\npassword=abcdefgh") == 1 && s.developer && s.memory_write);
     CHECK(PARSE("password=1234567\n") == 0 && !s.password.rounds);
     CHECK(PARSE("api=on\n") == 1 && !s.password.rounds);
+    CHECK(PARSE("password=12345678\n") == 0 && s.password.rounds);      /* only when it is said */
     CHECK(PARSE("api=off\npassword=12345678\n") == 0);
     /* a deploy key works with or without a password, and is kept when the file is written again */
     {
@@ -596,10 +599,10 @@ static void test_settings(void)
     }
     CHECK(PARSE("") == 0);
     CHECK(PARSE("#password=abcdefghij") == 0);
-    CHECK(PARSE("password=abcdefgh\nport=0\n") == 1 && s.port == 80);
-    CHECK(PARSE("password=abcdefgh\nport=65536\n") == 1 && s.port == 80);
-    CHECK(PARSE("password=abcdefgh\nport=99999999999999\n") == 1 && s.port == 80);
-    CHECK(PARSE("password=0123456789012345678901234567890123456789012345678901234567890123") == 1);
+    CHECK(PARSE("api=on\npassword=abcdefgh\nport=0\n") == 1 && s.port == 80);
+    CHECK(PARSE("api=on\npassword=abcdefgh\nport=65536\n") == 1 && s.port == 80);
+    CHECK(PARSE("api=on\npassword=abcdefgh\nport=99999999999999\n") == 1 && s.port == 80);
+    CHECK(PARSE("api=on\npassword=0123456789012345678901234567890123456789012345678901234567890123") == 1);
     CHECK(PARSE("password=01234567890123456789012345678901234567890123456789012345678901234") == 0);
 }
 

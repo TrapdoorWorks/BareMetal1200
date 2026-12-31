@@ -2,7 +2,8 @@
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * The A1200's clock chip (rtc_h6.c) with a time behind it. The H6 board has no battery, so the time comes from the
- * network (NTP, net/) and the time zone from baremetal/time.txt, one line such as utc=-05:00. There is no summer time:
+ * network (NTP, net/) and the time zone from the network settings (netfile_h6.h).
+ * There is no summer time:
  * the zone is changed by hand. The chips' lock is held around all of this.
  */
 
@@ -40,21 +41,6 @@ void h6_clock_zone_set(int minutes)
     zone = minutes;
 }
 
-static int digit(char c)
-{
-    return c >= '0' && c <= '9' ? c - '0' : -1;
-}
-
-void h6_clock_load(const char *t, uint32_t size)
-{
-    /* utc=+HH:MM */
-    if (size < 10 || t[0] != 'u' || t[1] != 't' || t[2] != 'c' || t[3] != '=' || (t[4] != '+' && t[4] != '-') ||
-        t[7] != ':' || digit(t[5]) < 0 || digit(t[6]) < 0 || digit(t[8]) < 0 || digit(t[9]) < 0)
-        return;
-    int minutes = (digit(t[5]) * 10 + digit(t[6])) * 60 + digit(t[8]) * 10 + digit(t[9]);
-    h6_clock_zone_set(t[4] == '-' ? -minutes : minutes);
-}
-
 /* "+05:30" at out: 6 characters */
 static void offset_text(char *out)
 {
@@ -66,14 +52,6 @@ static void offset_text(char *out)
     out[3] = ':';
     out[4] = (char)('0' + m % 60 / 10);
     out[5] = (char)('0' + m % 10);
-}
-
-int h6_clock_file(char out[H6_CLOCK_FILE])
-{
-    out[0] = 'u', out[1] = 't', out[2] = 'c', out[3] = '=';
-    offset_text(out + 4);
-    out[10] = '\n';
-    return 11;
 }
 
 void h6_clock_zone_text(char out[12])

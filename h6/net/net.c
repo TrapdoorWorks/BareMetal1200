@@ -328,6 +328,14 @@ static void set_dns(int index, uint32_t ip)
     dns_setserver((u8_t)index, &address);
 }
 
+/* the address set by hand, and its name servers */
+static void own_address(void)
+{
+    set_address(cfg.ip, cfg.mask, cfg.gateway);
+    for (int i = 0; i < DNS_MAX_SERVERS; i++)
+        set_dns(i, cfg.dns[i]);
+}
+
 static void configure(const net_config_t *config)
 {
     ntp_stop();
@@ -355,10 +363,21 @@ static void configure(const net_config_t *config)
     if (cfg.dhcp) {
         dhcp_start(&eth);
     } else {
-        set_address(cfg.ip, cfg.mask, cfg.gateway);
-        for (int i = 0; i < DNS_MAX_SERVERS; i++)
-            set_dns(i, cfg.dns[i]);
+        own_address();
     }
+}
+
+void ns_ntp(const char *server)
+{
+    uint32_t i = 0;
+
+    net_port_lock();
+    ntp_stop();
+    for (; server[i] && i < sizeof cfg.ntp - 1; i++)
+        cfg.ntp[i] = server[i];
+    cfg.ntp[i] = 0;
+    sntp_servermode_dhcp(!cfg.ntp[0]);
+    net_port_unlock();
 }
 
 void ns_configure(const net_config_t *config)
@@ -476,6 +495,8 @@ void ns_poll(uint32_t now)
         /* a lease from before the link went away may be for a different network now: never just renew it */
         if (cfg.lan && cfg.dhcp)
             dhcp_start(&eth);
+        else if (cfg.lan)
+            own_address();                  /* the link's going took it away */
     } else if (!link && netif_is_link_up(&eth)) {
         if (netif_dhcp_data(&eth))
             dhcp_release_and_stop(&eth);

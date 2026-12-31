@@ -595,6 +595,122 @@ void share_set_home(const char *folder)
     home = folder;
 }
 
+/* path less the folder at its start (no '/' at either end): what follows, or 0 if path is not in it */
+static const char *below(const char *path, const char *folder)
+{
+    while (*path == '/')
+        path++;
+    while (*folder && fold((uint8_t)*path) == fold((uint8_t)*folder)) {
+        path++, folder++;
+        while (path[-1] == '/' && *path == '/')
+            path++;
+    }
+    return !*folder && (!*path || *path == '/') ? path : 0;
+}
+
+int share_canonical(const char *path, char *out, uint32_t room)
+{
+    static const char own[] = "baremetal";
+    const char *rest = *path == '/' ? below(path, home[0] ? home : own) : below(path, own);
+    uint32_t n = 0;
+
+    if (!rest && *path != '/')
+        rest = home[0] ? below(path, home) : 0;
+    if (room < sizeof own)
+        return 0;
+    if (rest) {
+        copy((uint8_t *)out, (const uint8_t *)own, sizeof own - 1);
+        n = sizeof own - 1;
+    } else
+        rest = path;
+    for (;;) {
+        while (*rest == '/')
+            rest++;
+        if (!*rest)
+            break;
+        if (n + 1 >= room)
+            return 0;
+        out[n++] = '/';
+        while (*rest && *rest != '/') {
+            if (n + 1 >= room)
+                return 0;
+            out[n++] = *rest++;
+        }
+    }
+    if (!n)
+        out[n++] = '/';
+    out[n] = 0;
+    return 1;
+}
+
+int share_full(const char *path, char *out, uint32_t room)
+{
+    char full[2 * SHARE_NAME_MAX];
+    uint32_t n = 0;
+
+    if (*path != '/') {
+        copy((uint8_t *)full, (const uint8_t *)"baremetal/", 10);
+        n = 10;
+    }
+    for (const uint8_t *p = (const uint8_t *)path; *p;) {
+        uint32_t c = *p++;
+        if (c >= 0x80) {
+            if ((c != 0xc2 && c != 0xc3) || (*p & 0xc0) != 0x80)
+                return 0;
+            c = (c & 3) << 6 | (*p++ & 0x3f);
+        }
+        if (n + 1 >= sizeof full)
+            return 0;
+        full[n++] = (char)c;
+    }
+    full[n] = 0;
+    return share_canonical(full, out, room);
+}
+
+int share_short(const char *full, char *out, uint32_t room)
+{
+    uint32_t n = 0;
+
+    if (*full != '/') {
+        full = below(full, "baremetal");
+        if (!full)
+            return 0;
+        full += *full == '/';
+    }
+    for (const uint8_t *p = (const uint8_t *)full; *p; p++) {
+        if (n + 2 >= room && (*p >= 0x80 || n + 1 >= room))
+            return 0;
+        if (*p < 0x80) {
+            out[n++] = (char)*p;
+        } else {
+            out[n++] = (char)(0xc0 | *p >> 6);
+            out[n++] = (char)(0x80 | (*p & 0x3f));
+        }
+    }
+    if (n >= room)
+        return 0;
+    out[n] = 0;
+    return 1;
+}
+
+int share_protected(const char *full)
+{
+    static const char *const kept[] = { "THEA1200", "trapdoor/boot", 0 };
+
+    while (*full == '/' && full[1] == '/')
+        full++;
+    if (*full != '/') {
+        const char *in = below(full, "baremetal");      /* the app's folder is not to be moved, what is in it may */
+        return in && !*in;
+    }
+    for (int i = 0; i < 3; i++) {
+        const char *path = kept[i] ? kept[i] : home[0] ? home : "baremetal";
+        if (!full[1] || below(path, full + 1) || (kept[i] && below(full, path)))
+            return 1;
+    }
+    return 0;
+}
+
 int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out)
 {
     static const char own[] = "baremetal";

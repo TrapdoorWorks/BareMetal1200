@@ -4,7 +4,9 @@
  * Named Amiga configurations, as Amiberry has them: text files of key=value lines in baremetal/configs on the USB stick.
  *
  *     # a line that starts with # is a comment
- *     kickstart=roms/kick31.rom        required; every path is below baremetal/
+ *     kickstart=roms/kick31.rom        required; every path is below baremetal/, or from the stick's top with a / in
+ *                                      front: /THEA1200/Kickstarts/kick31.rom
+ *     extrom=roms/extended.rom         an extended ROM, seen at 0xE00000 and 0xF00000: absent or empty is none
  *     harddrive=harddrives/system.vhd      the drives are optional: absent or empty is none
  *     df0=floppies/game.adf
  *     df1=
@@ -250,15 +252,15 @@ static int key_is(const line_t *line, const char *key)
 
 /* ---- a configuration ---- */
 
-enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, KEYS };
+enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, KEYS };
 
 static const char *const keys[KEYS] = {
-    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network"
+    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom"
 };
 
 void h6_config_defaults(h6_config_t *c)
 {
-    c->kickstart[0] = c->harddrive[0] = c->harddrive1[0] = c->df0[0] = c->df1[0] = c->df2[0] = c->df3[0] = c->shared[0] = 0;
+    c->kickstart[0] = c->extrom[0] = c->harddrive[0] = c->harddrive1[0] = c->df0[0] = c->df1[0] = c->df2[0] = c->df3[0] = c->shared[0] = 0;
     c->floppydrives = 2;
     c->sharedboot = -128;
     c->ntsc = 0;
@@ -272,13 +274,12 @@ void h6_config_defaults(h6_config_t *c)
     c->network = 1;
 }
 
-/* a path we may follow: below baremetal/, and one that can be turned into the stick's names */
+/* a path we may follow: below baremetal/ or, with a / in front, from the top of the stick; and one that can be turned
+ * into the stick's names */
 static const char *path_fault(const char *path)
 {
     char name[H6_CONFIG_PATH_MAX + 1];
 
-    if (path[0] == '/')
-        return "must not start with /: paths start at Bare Metal's folder";
     for (uint32_t i = 0; path[i]; i++) {
         if (path[i] == ':')
             return "must not contain ':': paths start at Bare Metal's folder";
@@ -312,6 +313,7 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
 
     switch (key) {
     case KICKSTART:
+    case EXTROM:
     case HARDDRIVE:
     case HARDDRIVE1:
     case DF0:
@@ -319,12 +321,19 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
     case DF2:
     case DF3:
     case SHARED: {
-        char *to = key == KICKSTART ? c->kickstart : key == HARDDRIVE ? c->harddrive : key == HARDDRIVE1 ? c->harddrive1 : key == DF0 ? c->df0 :
+        char *to = key == KICKSTART ? c->kickstart : key == EXTROM ? c->extrom : key == HARDDRIVE ? c->harddrive : key == HARDDRIVE1 ? c->harddrive1 : key == DF0 ? c->df0 :
                    key == DF1 ? c->df1 : key == DF2 ? c->df2 : key == DF3 ? c->df3 : c->shared;
         const char *fault = path_fault(value);
         if (fault)
             return fail_line(err, errlen, line, keys[key], " ", fault);
         put(to, value, length(value));
+        if (value[0] == '/') {                  /* one name for each file: what is in our folder is named from there */
+            char full[H6_CONFIG_PATH_MAX + 1];
+            if (!share_full(value, full, sizeof full) || !share_short(full, to, H6_CONFIG_PATH_MAX + 1))
+                return fail_line(err, errlen, line, keys[key], " is too long", "");
+            if (!to[0])
+                return fail_line(err, errlen, line, keys[key], " cannot be Bare Metal's own folder", "");
+        }
         return 0;
     }
     case FLOPPYDRIVES:
@@ -448,10 +457,7 @@ int h6_config_file(const char *path, share_entry_t *out)
 {
     char name[sizeof ROOT + H6_CONFIG_PATH_MAX];
 
-    if (length(path) > H6_CONFIG_PATH_MAX)
-        return 0;
-    put(name, ROOT, sizeof ROOT - 1);
-    if (!latin1(name + sizeof ROOT - 1, path))
+    if (length(path) > H6_CONFIG_PATH_MAX || !share_full(path, name, sizeof name))
         return 0;
     return share_lookup(0, name, out);
 }
@@ -471,7 +477,8 @@ static int want_file(const char *key, const char *path, share_entry_t *file, cha
         shown[0] = 0;
     say(&m, key);
     say(&m, ": ");
-    say(&m, ROOT);
+    if (path[0] != '/')
+        say(&m, ROOT);
     say(&m, shown);
     say(&m, " ");
     say(&m, fault);
@@ -486,20 +493,63 @@ static int same(const uint8_t *p, const char *text)
     return 1;
 }
 
+/* 0x1111 (256 KB) or 0x1114 (512 KB), and a jump */
+static int looks_like_rom(const uint8_t *head)
+{
+    return head[0] == 0x11 && (head[1] == 0x11 || head[1] == 0x14) && head[2] == 0x4e && head[3] == 0xf9;
+}
+
+int h6_config_kick(const uint8_t *head)
+{
+    /* AROS's extended ROM has the same start, but its jump goes to the jump itself */
+    return looks_like_rom(head) && !(!head[4] && head[5] == 0xf8 && !head[6] && head[7] == 2);
+}
+
+int32_t h6_config_kick_at(const share_entry_t *file)
+{
+    uint8_t head[8];
+
+    if (file->size != 0x40000 && file->size != 0x80000 && file->size != 0x100000)
+        return -1;
+    /* the usual order is that of their addresses: the Kickstart last */
+    for (int32_t at = file->size == 0x100000 ? 0x80000 : 0; at >= 0; at -= 0x80000)
+        if (share_read(file, (uint64_t)at, head, sizeof head) == (int32_t)sizeof head && h6_config_kick(head))
+            return at;
+    return -1;
+}
+
 static int check_kickstart(const char *path, char *err, uint32_t errlen)
 {
     share_entry_t file;
-    uint8_t head[6];
+    uint8_t head[8];
 
     if (want_file("kickstart", path, &file, err, errlen))
         return -1;
-    if (file.size != 0x40000 && file.size != 0x80000)
-        return fail(err, errlen, "kickstart: the ROM must be 256 KB or 512 KB", "", "");
+    if (file.size != 0x40000 && file.size != 0x80000 && file.size != 0x100000)
+        return fail(err, errlen, "kickstart: the ROM must be 256 KB, 512 KB or 1 MB", "", "");
     if (share_read(&file, 0, head, sizeof head) != (int32_t)sizeof head)
         return fail(err, errlen, "kickstart: the ROM cannot be read from the stick", "", "");
-    /* what h6_rom_install() asks for: 0x1111 or 0x1114, and a jump */
-    if (head[0] != 0x11 || (head[1] != 0x11 && head[1] != 0x14) || head[2] != 0x4e || head[3] != 0xf9)
-        return fail(err, errlen, "kickstart: not a plain Kickstart ROM (encrypted or byte swapped?)", "", "");
+    if (h6_config_kick_at(&file) < 0)
+        return looks_like_rom(head) && file.size != 0x100000 ?
+               fail(err, errlen, "kickstart: that is an extended ROM, not a Kickstart", "", "") :
+               fail(err, errlen, "kickstart: not a plain Kickstart ROM (encrypted or byte swapped?)", "", "");
+    return 0;
+}
+
+static int check_extrom(const h6_config_t *c, char *err, uint32_t errlen)
+{
+    share_entry_t file, kick;
+
+    if (want_file("extrom", c->extrom, &file, err, errlen))
+        return -1;
+    if (file.size != 0x40000 && file.size != 0x80000)
+        return fail(err, errlen, "extrom: the ROM must be 256 KB or 512 KB", "", "");
+    if (c->kickstart[0] && h6_config_file(c->kickstart, &kick) == 1) {
+        if (kick.size == 0x100000)
+            return fail(err, errlen, "extrom: the 1 MB Kickstart file has one already", "", "");
+        if (kick.cluster == file.cluster)
+            return fail(err, errlen, "extrom: the same file as kickstart", "", "");
+    }
     return 0;
 }
 
@@ -593,6 +643,8 @@ int h6_config_validate(const h6_config_t *c, int to_run, char *err, uint32_t err
             return -1;
     } else if (to_run)
         return fail(err, errlen, "no kickstart= line: a Kickstart ROM is required", "", "");
+    if (c->extrom[0] && check_extrom(c, err, errlen))
+        return -1;
     if (c->harddrive[0] && check_drive("harddrive", c->harddrive, err, errlen))
         return -1;
     if (c->harddrive1[0] && check_drive("harddrive1", c->harddrive1, err, errlen))

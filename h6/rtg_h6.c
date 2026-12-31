@@ -155,7 +155,14 @@ uint64_t h6_rtg_read(uint64_t far, int size)
 
 /* ---- blits ----------------------------------------------------------------------------------------------------- */
 
-/* memory a blit may touch: the card's, the Amiga's own, and for reading its ROM, where the fonts are */
+static int extrom;
+
+void h6_rtg_extrom(int there)
+{
+    extrom = there;
+}
+
+/* memory a blit may touch: the card's, the Amiga's own, and for reading its ROMs, where the fonts are */
 static uint8_t *memory(uint32_t address, uint64_t length, int write)
 {
     if (address >= H6_VRAM_ADDR && address - H6_VRAM_ADDR < H6_VRAM_SIZE)
@@ -164,6 +171,9 @@ static uint8_t *memory(uint32_t address, uint64_t length, int write)
     if (address >= 0x400 && address < 0xa00000 && length <= 0xa00000 - address)
         return (uint8_t *)(uintptr_t)address;
     if (!write && address >= 0xf80000 && address < 0x1000000 && length <= 0x1000000 - address)
+        return (uint8_t *)(uintptr_t)address;
+    if (!write && extrom && ((address & ~0x7ffffu) == 0xe00000 || (address & ~0x7ffffu) == 0xf00000) &&
+        length <= 0x80000 - (address & 0x7ffff))
         return (uint8_t *)(uintptr_t)address;
     return 0;
 }

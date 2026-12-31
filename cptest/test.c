@@ -231,7 +231,9 @@ int main(int argc, char **argv)
     CHECK(info("HARDDRIVES/work.VHD").state == H6_CP_ACTIVE);
     CHECK(take(WORK, 8, err) && strstr(err, "already"));
     CHECK(h6_cp_protected(WORK) && h6_cp_protected(SIDE) && h6_cp_protected("Harddrives/WORK.avhd"));
-    CHECK(h6_cp_protected("harddrives") && h6_cp_protected("/harddrives/") && h6_cp_protected(""));
+    CHECK(h6_cp_protected("harddrives") && h6_cp_protected("harddrives/") && h6_cp_protected(""));
+    CHECK(h6_cp_protected("/BareMetal/harddrives/Work.vhd") && h6_cp_protected("/baremetal/harddrives"));
+    CHECK(!h6_cp_protected("/harddrives") && info("/baremetal/" WORK).state == H6_CP_ACTIVE);
     CHECK(!h6_cp_protected("harddrives/Other.vhd") && !h6_cp_protected("harddrives/none.vhd"));
     parent_now(got);
     CHECK(!memcmp(got, original, sizeof got));

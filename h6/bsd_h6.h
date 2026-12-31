@@ -31,5 +31,7 @@ int h6_bsd_irq(void);
  * (0, 0 without one). Buffers anywhere else are refused; the ROM may be read from.
  */
 void h6_bsd_memory(uintptr_t zero, uint32_t top, uint32_t vram, uint32_t vram_size);
+/* is there an extended ROM, at 0xE00000 and 0xF00000? */
+void h6_bsd_extrom(int there);
 
 #endif

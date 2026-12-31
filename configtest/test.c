@@ -19,9 +19,9 @@ static char err[H6_CONFIG_ERR_MAX];
 
 /* ---- a FAT32 stick in memory: one sector a cluster, every chain in one piece ---- */
 
-#define SECTORS     40000
+#define SECTORS     50000
 #define RESERVED    32
-#define FATSIZE     320
+#define FATSIZE     400
 #define HEAP        (RESERVED + FATSIZE)
 
 static uint8_t disk[SECTORS * 512];
@@ -222,6 +222,10 @@ static void compare(const char *text, size_t size, const h6_config_t *c)
             if (k)                                              /* blanks at the end are ours to drop */
                 for (size_t n = strlen(value); n && strchr(" \t\r", value[n - 1]); n--)
                     value[n - 1] = 0;
+            if (value[0] == '/') {                              /* from the top of the stick: ours has one name for each */
+                char full[2 * H6_CONFIG_FILE_MAX];
+                CHECK(share_full(value, full, sizeof full) && share_short(full, value, sizeof value));
+            }
             CHECK(!strcmp(value, ours[k]));
         }
     }
@@ -290,7 +294,7 @@ static void parser(void)
     refused("hardrive=a\n", "unknown key 'hardrive'");
     refused("Kickstart=a\n", "unknown key");
     refused("an_extremely_long_key_name_that_goes_on=1\n", "unknown key 'an_extremely_long_key_n'");
-    refused("kickstart=/k\n", "start with /");
+    CHECK(!parse("kickstart=/k\n", &c) && !strcmp(c.kickstart, "/k"));
     refused("kickstart=C:/k\n", "':'");
     refused("kickstart=../k\n", "..");
     refused("df0=a/./b\n", "..");
@@ -371,10 +375,23 @@ static void build(void)
     folder_t cfg = mkdir_(&bm, "configs");
     folder_t roms = mkdir_(&bm, "roms");
     folder_t d = mkdir_(&bm, "drives");
+    folder_t stock = mkdir_(&root, "THEA1200");
+    folder_t stock_roms = mkdir_(&stock, "Kickstarts");
     uint8_t *p;
+
+    rom(&stock_roms, "a1200.rom", 0x80000, 0x14);
 
     rom(&roms, "Kick 3.1.rom", 0x80000, 0x14);
     rom(&roms, "kick13.rom", 0x40000, 0x11);
+    p = file(&roms, "usual.rom", 0x100000);
+    memcpy(p + 0x80000, "\x11\x14\x4e\xf9\0\xf8\0\xd2", 8);
+    p = file(&roms, "turned.rom", 0x100000);             /* AROS's two, the wrong way round */
+    memcpy(p, "\x11\x14\x4e\xf9\0\xf8\0\xd8", 8);
+    memcpy(p + 0x80000, "\x11\x14\x4e\xf9\0\xf8\0\2", 8);
+    file(&roms, "neither.rom", 0x100000);
+    p = file(&roms, "ext.rom", 0x80000);
+    memcpy(p, "\x11\x14\x4e\xf9\0\xf8\0\2", 8);
+    file(&roms, "small-ext.rom", 0x40000);
     rom(&roms, "k\xe9.rom", 0x40000, 0x11);
     file(&roms, "crypt.rom", 0x80000);
     file(&roms, "short.rom", 0x20000);
@@ -452,6 +469,22 @@ static void stick(void)
     build();
     CHECK(!share_open(raw));
 
+    /* from the top of the stick, and what is in our folder has one name */
+    valid("kickstart=/thea1200/kickstarts/A1200.ROM\nshared=/\n");
+    CHECK(!parse("kickstart=/BareMetal//roms/kick13.rom\nshared=/THEA1200\n", &c));
+    CHECK(!strcmp(c.kickstart, "roms/kick13.rom") && !strcmp(c.shared, "/THEA1200"));
+    refused("shared=/baremetal/\n", "own folder");
+    refused("kickstart=/THEA1200/../x\n", ". or ..");
+    invalid("kickstart=/roms/kick13.rom\n", "kickstart: /roms/kick13.rom is not on");
+    invalid("kickstart=/\n", "is a folder");
+    invalid(KICK "harddrive=drives/plain.hdf\nharddrive1=/baremetal/drives/plain.hdf\n", "same file");
+    /* started from an app's folder, "/baremetal" is only a folder of that name */
+    share_set_home("THEA1200");
+    valid("kickstart=Kickstarts/a1200.rom\ndf0=/baremetal/a.adf\n");
+    CHECK(!parse("kickstart=/thea1200/Kickstarts/a1200.rom\ndf0=/baremetal/a.adf\n", &c));
+    CHECK(!strcmp(c.kickstart, "Kickstarts/a1200.rom") && !strcmp(c.df0, "/baremetal/a.adf"));
+    share_set_home("");
+
     CHECK(h6_config_list(names, 8, err, sizeof err) == 5);
     CHECK(!strcmp(names[0], "a500") && !strcmp(names[1], "broken") && !strcmp(names[2], "Kickstart screen"));
     CHECK(!strcmp(names[3], "workbench") && !strcmp(names[4], "Zo\xeb"));
@@ -488,7 +521,29 @@ static void stick(void)
     }
     invalid("kickstart=roms/none.rom\n", "kickstart: baremetal/roms/none.rom is not on the stick");
     invalid("kickstart=roms\n", "is a folder");
-    invalid("kickstart=roms/short.rom\n", "256 KB or 512 KB");
+    invalid("kickstart=roms/short.rom\n", "256 KB, 512 KB or 1 MB");
+    invalid("kickstart=roms/neither.rom\n", "not a plain Kickstart");
+    invalid("kickstart=roms/ext.rom\n", "that is an extended ROM");
+    valid("kickstart=roms/usual.rom\n");
+    valid("kickstart=roms/turned.rom\n");
+    valid(KICK "extrom=roms/ext.rom\n");
+    valid(KICK "extrom=roms/small-ext.rom\n");
+    valid(KICK "extrom=\n");
+    invalid(KICK "extrom=roms/none.rom\n", "extrom: baremetal/roms/none.rom is not on the stick");
+    invalid(KICK "extrom=roms/short.rom\n", "extrom: the ROM must be 256 KB or 512 KB");
+    invalid(KICK "extrom=roms/usual.rom\n", "extrom: the ROM must be 256 KB or 512 KB");
+    invalid(KICK "extrom=roms/Kick 3.1.rom\n", "the same file");
+    invalid("kickstart=roms/usual.rom\nextrom=roms/ext.rom\n", "has one already");
+    {
+        share_entry_t f;
+
+        CHECK(h6_config_file("roms/usual.rom", &f) == 1 && h6_config_kick_at(&f) == 0x80000);
+        CHECK(h6_config_file("roms/turned.rom", &f) == 1 && h6_config_kick_at(&f) == 0);
+        CHECK(h6_config_file("roms/kick13.rom", &f) == 1 && h6_config_kick_at(&f) == 0);
+        CHECK(h6_config_file("roms/neither.rom", &f) == 1 && h6_config_kick_at(&f) == -1);
+        CHECK(h6_config_file("roms/ext.rom", &f) == 1 && h6_config_kick_at(&f) == -1);
+        CHECK(h6_config_file("roms/short.rom", &f) == 1 && h6_config_kick_at(&f) == -1);
+    }
     invalid("kickstart=roms/crypt.rom\n", "not a plain Kickstart");
     invalid("kickstart=roms/k\xc3\xa8.rom\n", "k\xe8.rom is not on the stick");   /* shown as Latin-1 */
     invalid(KICK "df0=bad.adf\n", "df0: not an .adf");

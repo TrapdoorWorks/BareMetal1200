@@ -55,7 +55,7 @@ int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out
 {
     (void)from;
     memset(out, 0, sizeof *out);
-    if (!strcmp(path, "baremetal")) {
+    if (!strcmp(path, "baremetal") || !strcmp(path, "/trapdoor/config")) {
         out->directory = 1;
         return 1;
     }
@@ -141,7 +141,6 @@ void h6_store_hold(int h) { (void)h; }
 void h6_dosdir_changed(void) {}
 void h6_clock_zone_set(int m) { (void)m; }
 int h6_clock_zone(void) { return 0; }
-int h6_clock_file(char out[H6_CLOCK_FILE]) { out[0] = '0'; return 1; }
 uint32_t h6_clock_seconds(void) { return 0; }
 void h6_clock_zone_text(char out[12]) { strcpy(out, "UTC+00:00"); }
 void h6_clock_text(char out[20]) { strcpy(out, "not set"); }
@@ -234,7 +233,7 @@ void h6_wifi_scan_now(void) { scans++; }
 int h6_wifi_scanned(void) { return 5; }
 const h6_wifi_network_t *h6_wifi_found(int i) { return &nearby[i]; }
 static int odd_wifi;                    /* an adapter with no driver, and no other */
-void ecm_h6_stats(struct ecm_h6_stats *s) { memset(s, 0, sizeof *s); }
+void ecm_h6_stats(struct ecm_h6_stats *s) { memset(s, 0, sizeof *s); s->present = s->link = 1; }
 int usb_h6_wifi_present(void) { return !odd_wifi; }
 int h6_wifi_joined(void) { return 1; }
 static int joins, leaves, picked;
@@ -354,14 +353,16 @@ static const uint8_t id[16] = { 0x82, 0xc0, 0x00, 0x04, 0x11, 0x22, 0x33, 0x44, 
 
 static int saved_wifi(const uint8_t chip[16], char *ssid, char *pass)
 {
-    struct file *f = find("baremetal/wifi.txt", 0);
+    struct file *f = find("/trapdoor/config/wifi.bin", 0);
     return f ? h6_wifi_open(chip, f->data, f->size, ssid, pass) : -1;
 }
 
 static int name_file_is(const char *want)
 {
-    struct file *f = find("baremetal/network.txt", 0);
-    return f && f->size == strlen(want) && !memcmp(f->data, want, f->size);
+    struct file *f = find("/trapdoor/config/network.txt", 0);
+    if (f)
+        f->data[f->size] = 0;
+    return f && strstr((char *)f->data, want);
 }
 
 int main(int argc, char **argv)
@@ -461,7 +462,7 @@ int main(int argc, char **argv)
         key(0x29, 0);                               /* Escape shuts the list */
     }
     find("baremetal/wifinets.txt", 0)->there = 0;
-    find("baremetal/wifi.txt", 0)->there = 0;     /* none for what follows */
+    find("/trapdoor/config/wifi.bin", 0)->there = 0;     /* none for what follows */
     network_page();
     for (int i = 0; i < 1; i++)
         key(UP, 0);                               /* the Ethernet mark */
@@ -471,8 +472,8 @@ int main(int argc, char **argv)
     CHECK(joins == 1);
     key(DOWN, 0), key(RETURN, 0);
     CHECK(picked == 2);
-    CHECK(find("baremetal/network.txt", 0) && strstr((char *)find("baremetal/network.txt", 0)->data, "use=wifi\n"));
-    find("baremetal/network.txt", 0)->there = 0;    /* none for what follows */
+    CHECK(find("/trapdoor/config/network.txt", 0) && strstr((char *)find("/trapdoor/config/network.txt", 0)->data, "use=wifi\n"));
+    find("/trapdoor/config/network.txt", 0)->there = 0;    /* none for what follows */
     /* an address set by hand: checked, and kept in network.txt */
     network_page();
     click(990, 188);                              /* Manual */
@@ -484,7 +485,7 @@ int main(int argc, char **argv)
     type_text("192.168.1.50");
     key(RETURN, 0);
     {
-        struct file *f = find("baremetal/network.txt", 0);
+        struct file *f = find("/trapdoor/config/network.txt", 0);
         CHECK(f != 0);
         if (f) {
             f->data[f->size] = 0;
@@ -493,7 +494,7 @@ int main(int argc, char **argv)
     }
     picture("manual");
     click(830, 188);                              /* Automatic */
-    find("baremetal/network.txt", 0)->there = 0;
+    find("/trapdoor/config/network.txt", 0)->there = 0;
     renamed = 0;
     network_page();
     machine_page();
@@ -504,7 +505,7 @@ int main(int argc, char **argv)
     key(DOWN, 0), key(DOWN, 0);                 /* Web/API */
     key(RETURN, 0);                             /* on without a password */
     {
-        struct file *a = find("baremetal/api.txt", 0);
+        struct file *a = find("/trapdoor/config/network.txt", 0);
         h6_access_t got;
         CHECK(a != 0);
         h6_access_parse(&got, a->data, a->size, 0);
@@ -522,7 +523,7 @@ int main(int argc, char **argv)
     picture("password-typing");
     key(RETURN, 0);
     {
-        struct file *a = find("baremetal/api.txt", 0);
+        struct file *a = find("/trapdoor/config/network.txt", 0);
         static char text[H6_ACCESS_FILE + 1];
         h6_access_t got;
         CHECK(a && a->size < H6_ACCESS_FILE && access_changes == 3);
@@ -541,11 +542,11 @@ int main(int argc, char **argv)
         picture("access");
 
         /* a password written in the file from a PC is hashed at the next start */
-        static const char clear[] = "ftp=on\r\npassword=typed on a pc\r\n";
+        static const char clear[] = "ftp=on\r\napi=on\r\npassword=typed on a pc\r\n";
         memcpy(a->data, clear, sizeof clear - 1);
         a->size = sizeof clear - 1;
         h6_menu_access_convert();
-        a = find("baremetal/api.txt", 0);
+        a = find("/trapdoor/config/network.txt", 0);
         memcpy(text, a->data, a->size);
         text[a->size] = 0;
         CHECK(!strstr(text, "typed on a pc") && strstr(text, "password-hash="));
@@ -562,7 +563,7 @@ int main(int argc, char **argv)
     type_text("-amiga_ 1200.");           /* what a name cannot have is not taken */
     picture("name-typing");
     key(RETURN, 0);                       /* refused: starts with a hyphen */
-    CHECK(!find("baremetal/network.txt", 0) && renamed == 0);
+    CHECK(!name_file_is("hostname=") && renamed == 0);
     picture("name-refused");
     key(DEL, 0);
     type_text("Workshop-1200");
@@ -587,7 +588,7 @@ int main(int argc, char **argv)
     key(RETURN, 0);
     key(DEL, 0);
     key(RETURN, 0);
-    CHECK(!strcmp(h6_menu_hostname(), "a1200") && name_file_is("hostname=a1200\n"));
+    CHECK(!strcmp(h6_menu_hostname(), "a1200") && !name_file_is("hostname="));
     /* a save that fails leaves the name */
     write_fails = 1;
     key(RETURN, 0);
@@ -620,7 +621,7 @@ int main(int argc, char **argv)
     picture("network-filled");
 
     /* a new start, as far as the screen goes: all is read back off the stick */
-    struct file *w = find("baremetal/wifi.txt", 0);
+    struct file *w = find("/trapdoor/config/wifi.bin", 0);
     uint8_t first[H6_WIFI_FILE];
     CHECK(w && w->size == H6_WIFI_FILE);
     memcpy(first, w->data, sizeof first);
@@ -669,8 +670,48 @@ int main(int argc, char **argv)
     CHECK(!memcmp(first, w->data, sizeof first));
     picture("no-chip-id");
 
+    /* the old files of our own: taken over at power on, a password in the clear gone from both */
+    h6_menu_secret(id, 9);
+    for (int i = 0; i < 8; i++)
+        files[i].there = 0;
+    {
+        struct file *a = find("baremetal/api.txt", 1), *b = find("baremetal/network.txt", 1), *c = find("baremetal/time.txt", 1),
+                    *d = find("baremetal/wifi.txt", 1);
+        h6_access_t got;
+        a->size = (uint32_t)sprintf((char *)a->data, "\xef\xbb\xbfpassword=an old one\r\ndeveloper=on");
+        b->size = (uint32_t)sprintf((char *)b->data, "hostname=old-name\nuse=wifi\naddress=manual\nip=192.168.1.7\n");
+        c->size = (uint32_t)sprintf((char *)c->data, "utc=-05:00\n");
+        h6_wifi_seal(id, 5, "Old net", "old password", d->data);
+        d->size = H6_WIFI_FILE;
+        h6_menu_access_convert();
+        struct file *n = find("/trapdoor/config/network.txt", 0);
+        CHECK(n != 0);
+        h6_access_parse(&got, n->data, n->size, 0);
+        CHECK(got.api && !got.ftp && got.developer && !got.plain && h6_password_right(&got.password, "an old one"));
+        CHECK(!strcmp(got.host, "old-name") && got.use == 2 && got.manual && got.ip == 0xc0a80107 && got.zone == -300);
+        a->data[a->size] = 0;
+        CHECK(!strstr((char *)a->data, "an old one"));
+        CHECK(!saved_wifi(id, ssid, pass) && !strcmp(ssid, "Old net") && !strcmp(pass, "old password"));
+        /* and trapdoor's own lines stay when a setting is changed here */
+        n->size = (uint32_t)sprintf((char *)n->data, "ftp=on\nntp=time.test\ndns=10.0.0.1\nutc=+05:30\n");
+        b->size = (uint32_t)sprintf((char *)b->data, "hostname=not-this\n");
+        network_page();
+        CHECK(!strcmp(h6_menu_hostname(), "a1200") && !strcmp(h6_menu_time_server(), "time.test"));
+        char err[96];
+        CHECK(!h6_settings_set("hostname", "new-name", err, sizeof err));
+        h6_access_parse(&got, n->data, n->size, 0);
+        CHECK(got.ftp && !got.api && !strcmp(got.ntp, "time.test") && got.dns == 0x0a000001 && got.zone == 330 &&
+              !strcmp(got.host, "new-name"));
+        /* one that cannot be read is not written over */
+        n->size = 3000;
+        CHECK(h6_settings_set("ftp", "off", err, sizeof err) && n->size == 3000);
+    }
+    for (int i = 0; i < 8; i++)
+        files[i].there = 0;
+    h6_menu_secret(none, 1);
+
     /* a network.txt from a PC, with CR LF; a bad one */
-    struct file *n = find("baremetal/network.txt", 1);
+    struct file *n = find("/trapdoor/config/network.txt", 1);
     n->size = (uint32_t)sprintf((char *)n->data, "hostname=from-pc\r\n");
     network_page();
     CHECK(!strcmp(h6_menu_hostname(), "from-pc"));

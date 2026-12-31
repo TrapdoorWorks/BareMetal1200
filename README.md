@@ -44,7 +44,9 @@ Kickstart in `trapdoor/apps/baremetal1200/roms`, and pick **Bare Metal A1200** f
 in `manual/` and comes with each release as a PDF.
 
 trapdoor names the app's folder to the program (`/chosen/trapdoor,app-folder` in the device tree), and everything this
-document calls `baremetal/` is then that folder.
+document calls `baremetal/` is then that folder. A configuration's path that starts with `/` is from the top of the
+stick: the settings' lists also offer what is in `/Amiga/{roms,harddrives,floppies,shared}`, `/THEA1200/Kickstarts` and
+the stock system's `/thea1200_system` and `/thea1200_work` drives.
 
 ## Building
 

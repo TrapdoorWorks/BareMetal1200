@@ -126,28 +126,10 @@ int h6_cp_side_path(const char *path, char *out, uint32_t room)
     return ends(path, ".vhd") && ending(path, 4, ".avhd", out, room);
 }
 
-/* "baremetal/" and path, in Latin-1 as the stick's names are matched: 1, or 0 if it cannot be */
+/* path from the top of the stick (share_h6.h), in Latin-1 as the stick's names are matched: 1, or 0 if it cannot be */
 static int full_path(const char *path, char out[FULL_MAX])
 {
-    const uint8_t *p = (const uint8_t *)path;
-    uint32_t n = sizeof "baremetal/" - 1;
-
-    copy(out, "baremetal/", n);
-    while (*p == '/')
-        p++;
-    while (*p) {
-        uint32_t c = *p++;
-        if (c >= 0x80) {
-            if ((c != 0xc2 && c != 0xc3) || (*p & 0xc0) != 0x80)
-                return 0;
-            c = (c & 3) << 6 | (*p++ & 0x3f);
-        }
-        if (n + 1 >= FULL_MAX)
-            return 0;
-        out[n++] = (char)c;
-    }
-    out[n] = 0;
-    return 1;
+    return share_full(path, out, FULL_MAX);
 }
 
 /* ---- what is on the stick ---- */

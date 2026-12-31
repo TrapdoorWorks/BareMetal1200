@@ -197,7 +197,7 @@ static int uboot_get(const void *text, size_t size, const char *want, char *out,
 
 static int identical(const h6_config_t *a, const h6_config_t *b)
 {
-    return !strcmp(a->kickstart, b->kickstart) && !strcmp(a->harddrive, b->harddrive) && !strcmp(a->df0, b->df0) &&
+    return !strcmp(a->kickstart, b->kickstart) && !strcmp(a->extrom, b->extrom) && !strcmp(a->harddrive, b->harddrive) && !strcmp(a->df0, b->df0) &&
            !strcmp(a->df1, b->df1) && !strcmp(a->df2, b->df2) && !strcmp(a->harddrive1, b->harddrive1) && !strcmp(a->df3, b->df3) && a->floppydrives == b->floppydrives && a->ntsc == b->ntsc && !strcmp(a->shared, b->shared) && a->graphicscard == b->graphicscard &&
            a->fastmem == b->fastmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1 &&
            a->cpuspeed == b->cpuspeed && a->network == b->network;
@@ -206,12 +206,12 @@ static int identical(const h6_config_t *a, const h6_config_t *b)
 /* every key as U-Boot reads it */
 static void uboot_agrees(const char *text, size_t size, const h6_config_t *c)
 {
-    static const char *const keys[] = { "kickstart", "harddrive", "harddrive1", "df0", "df1", "shared" };
-    const char *paths[] = { c->kickstart, c->harddrive, c->harddrive1, c->df0, c->df1, c->shared };
+    static const char *const keys[] = { "kickstart", "harddrive", "harddrive1", "df0", "df1", "shared", "extrom" };
+    const char *paths[] = { c->kickstart, c->harddrive, c->harddrive1, c->df0, c->df1, c->shared, c->extrom };
     static const char *const ports[] = { "none", "mouse", "joystick" };
     char value[H6_CONFIG_FILE_MAX + 1], want[16];
 
-    for (int k = 0; k < 6; k++) {
+    for (int k = 0; k < 7; k++) {
         int set = uboot_get(text, size, keys[k], value, sizeof value);
         CHECK(set == (paths[k][0] != 0));
         if (set)
@@ -253,17 +253,17 @@ static int round_trip(const h6_config_t *c)
 static int plain_comes_back(const h6_config_t *c)
 {
     static const char *const ports[] = { "none", "mouse", "joystick" };
-    char text[2048];
+    char text[4096];
     h6_config_t back;
 
     if (c->ntsc > 1 || c->floppydrives < 1 || c->floppydrives > 4 || c->graphicscard > 1 || c->network > 1 || c->port0 > 2 || c->port1 > 2 || c->cpuspeed > 2)
         return 0;
     int n = snprintf(text, sizeof text,
                      "kickstart=%s\nharddrive=%s\nharddrive1=%s\ndf0=%s\ndf1=%s\ndf2=%s\ndf3=%s\nfloppydrives=%u\nvideo=%s\nshared=%s\ngraphicscard=%s\nfastmem=%u\nstereo=%u\n"
-                     "port0=%s\nport1=%s\ncpuspeed=%s\nnetwork=%s\n", c->kickstart, c->harddrive, c->harddrive1, c->df0, c->df1, c->df2,
+                     "port0=%s\nport1=%s\ncpuspeed=%s\nnetwork=%s\nextrom=%s\n", c->kickstart, c->harddrive, c->harddrive1, c->df0, c->df1, c->df2,
                      c->df3, c->floppydrives, c->ntsc ? "ntsc" : "pal", c->shared,
                      c->graphicscard ? "on" : "off", c->fastmem, c->stereo, ports[c->port0], ports[c->port1],
-                     c->cpuspeed == 2 ? "a500" : c->cpuspeed == 1 ? "a1200" : "full", c->network ? "on" : "off");
+                     c->cpuspeed == 2 ? "a500" : c->cpuspeed == 1 ? "a1200" : "full", c->network ? "on" : "off", c->extrom);
     return !h6_config_parse(&back, text, (uint32_t)n, err, sizeof err) && identical(c, &back);
 }
 
@@ -271,18 +271,18 @@ static void configurations(void)
 {
     static const char *const good[] = {
         "", "k", "roms/Kick 3.1.rom", "a=b#c", "#a", "=", "a\tb", "a  b", "\xc3\xa9/\xc3\xbf.adf", "..a/b../...",
-        "a//b", "a/", "$x;\"'", "a\rb"
+        "a//b", "a/", "/a", "/", "/Amiga/roms/Kick 3.1.rom", "$x;\"'", "a\rb"
     };
     static const char *const bad[] = {
-        " a", "a ", "\ta", "a\t", "a\r", "a\nb", "a\nstereo=0", "a\\b", "/a", "C:a", "..", "a/./b", "\xe9",
+        " a", "a ", "\ta", "a\t", "a\r", "a\nb", "a\nstereo=0", "a\\b", "/./a", "C:a", "..", "a/./b", "\xe9",
         "\xe2\x82\xac", "a\x7f", "a\x01", "\n"
     };
     h6_config_t c;
 
     h6_config_defaults(&c);
     CHECK(round_trip(&c));
-    for (int field = 0; field < 5; field++) {
-        char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.shared };
+    for (int field = 0; field < 6; field++) {
+        char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.shared, c.extrom };
         for (size_t i = 0; i < sizeof good / sizeof *good; i++) {
             h6_config_defaults(&c);
             strcpy(fields[field], good[i]);
@@ -300,8 +300,8 @@ static void configurations(void)
 
     /* the longest there can be */
     h6_config_defaults(&c);
-    char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.shared };
-    for (int field = 0; field < 5; field++) {
+    char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.shared, c.extrom };
+    for (int field = 0; field < 6; field++) {
         memset(fields[field], 'a', H6_CONFIG_PATH_MAX);
         fields[field][H6_CONFIG_PATH_MAX] = 0;
     }
@@ -373,7 +373,7 @@ static void fuzz_configurations(long rounds)
 
     for (long i = 0; i < rounds && failures < 20; i++) {
         h6_config_defaults(&c);
-        char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.shared };
+        char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.shared, c.extrom };
         awkward(fields[rand() % 5], H6_CONFIG_PATH_MAX);
         if (rand() & 1)
             awkward(fields[rand() % 5], H6_CONFIG_PATH_MAX);

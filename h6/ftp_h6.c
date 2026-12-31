@@ -1,14 +1,16 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * The FTP server (ftp/ftp.c) on this machine: its sockets are net.h's, and its files the stick's baremetal/ folder,
- * read through share_h6.c and written through write_h6.c (files) and store_h6.c (folders). /logs is not on the stick:
- * serial.log is what has gone to the serial port, timing.txt the timing report, both read-only.
+ * The FTP server (ftp/ftp.c) on this machine: its sockets are net.h's, and its files the whole USB stick, read through
+ * share_h6.c and written through write_h6.c (files) and store_h6.c (folders). In the app's folder (baremetal/ below:
+ * share_set_home), logs is not on the stick: serial.log is what has gone to the serial port, timing.txt the timing
+ * report, both read-only.
  *
  * The stick holds the owner's files, so:
  *   - an upload goes into free clusters and takes its name only when it is whole (write_h6.c)
  *   - nothing the machine or the Amiga is using is replaced, deleted or renamed, and that is asked again at the end of
  *     an upload, for a disk may have been put in a drive meanwhile
+ *   - what the machine starts from and the stock system's folder are not changed (share_protected)
  *   - while an upload goes on, the Amiga's folder drive takes no writes (h6_store_hold)
  *   - a new baremetal/bin/Emu68.img is taken only if it starts as a kernel image does
  */
@@ -60,8 +62,8 @@ static struct {
 static char text[H6_LOG_SIZE];          /* a log as it was when asked for */
 
 static struct {
-    int virtual_at;                     /* /logs: which comes next; the root: 0 "logs" not given yet */
-    int kind;                           /* 0 a folder of the stick, 1 the root, 2 /logs */
+    int virtual_at;                     /* /logs: which comes next; the app's folder: 0 "logs" not given yet */
+    int kind;                           /* 0 a folder of the stick, 1 the app's own, 2 its logs */
     share_dir_t at;
 } listing;
 
@@ -164,11 +166,28 @@ static int look(const char **why)
     return 0;
 }
 
-/* is it "/logs" or in it? then what follows it, "" for the folder itself */
+/* a path of the server's in the app's folder, however it was spelled: what follows the folder ("/logs"), or 0 */
+static const char *in_app(const char *path)
+{
+    static char full[FULL_MOST + 1];
+
+    return share_full(path, full, sizeof full) && full[0] != '/' ? full + ROOT_LENGTH : 0;
+}
+
+static int is_own(const char *path, const char *name)
+{
+    const char *p = in_app(path);
+    return p && same(p, name);
+}
+
+/* is it the app's logs folder or in it? then what follows it, "" for the folder itself */
 static const char *in_logs(const char *path)
 {
     static const char logs[] = "/logs";
 
+    path = in_app(path);
+    if (!path)
+        return 0;
     for (int i = 0; i < 5; i++)
         if (fold((uint8_t)path[i]) != (uint8_t)logs[i])
             return 0;
@@ -176,7 +195,7 @@ static const char *in_logs(const char *path)
 }
 
 typedef struct {
-    char full[FULL_MOST + 1];           /* from the stick's root, in the stick's names as far as they are there */
+    char full[FULL_MOST + 1];           /* share_canonical's, in the stick's names as far as they are there */
     share_entry_t entry;                /* of it if exists, else of its folder */
     int exists;
 } place_t;
@@ -187,20 +206,21 @@ typedef struct {
  */
 static int locate(const char *path, place_t *out, const char **why)
 {
-    char wanted[FULL_MOST + 1];
+    char wanted[FULL_MOST + 2], at[FULL_MOST + 1];      /* wanted: a '/' first */
     share_entry_t next;
 
     int r = look(why);
     if (r)
         return r;
-    if (latin1(path, wanted, sizeof wanted - ROOT_LENGTH - 1))
+    wanted[0] = '/';
+    if (latin1(path, wanted + 1, sizeof wanted - ROOT_LENGTH - 2))
         return refuse(why, 553, "That name cannot be used");
-    if (share_lookup(0, ROOT, &out->entry) != 1 || !out->entry.directory)
-        return refuse(why, 550, "No Bare Metal folder on the stick");
-    copy(out->full, ROOT, ROOT_LENGTH + 1);
+    share_root(&out->entry);
     out->exists = 1;
+    at[0] = '/';
+    at[1] = 0;
 
-    uint32_t n = ROOT_LENGTH;
+    uint32_t n = 0;
     for (char *p = wanted; *p;) {
         if (*p == '/') {
             p++;
@@ -213,15 +233,16 @@ static int locate(const char *path, place_t *out, const char **why)
         p[m] = 0;
         if (!out->exists || !out->entry.directory)
             return refuse(why, 550, "No such folder");
-        int found = share_lookup(&out->entry, p, &next);
+        /* with its '/': at the top, "baremetal" is the folder of that name and not the app's */
+        int found = share_lookup(&out->entry, p - 1, &next);
         if (found < 0)
             return refuse(why, 450, "The stick could not be read");
         const char *name = found ? next.name : p;
         uint32_t k = length_of(name);
         if (n + 1 + k > FULL_MOST)
             return refuse(why, 553, "The path is too long");
-        out->full[n++] = '/';
-        copy(out->full + n, name, k + 1);
+        at[n++] = '/';
+        copy(at + n, name, k + 1);
         n += k;
         if (found)
             copy(&out->entry, &next, sizeof next);
@@ -230,6 +251,8 @@ static int locate(const char *path, place_t *out, const char **why)
         p[m] = after;
         p += m;
     }
+    if (!share_canonical(at, out->full, sizeof out->full))
+        return refuse(why, 553, "The path is too long");
     return 0;
 }
 
@@ -252,16 +275,23 @@ static int image_start(const uint8_t *head, uint64_t size)
 /* may what is there be changed? */
 static int unused(const char *full, const char **why)
 {
-    char below[2 * FULL_MOST + 4];
+    char named[2 * FULL_MOST + 4];
 
+    if (share_protected(full))
+        return refuse(why, 550, "The machine needs that: change it on a PC");
     if (h6_ftp_screen_busy())
         return refuse(why, 450, "The settings screen is busy with a file");
     if (h6_dosdir_busy(full))
         return refuse(why, 450, "The Amiga has it open");
-    utf8(full + ROOT_LENGTH + 1, below, sizeof below);
-    if (h6_ftp_in_use(below))
+    if (!share_short(full, named, sizeof named) || h6_ftp_in_use(named))
         return refuse(why, 550, "The machine is using it (a drive or disk image)");
     return 0;
+}
+
+/* may something be made there? */
+static int free_place(const char *full, const char **why)
+{
+    return share_protected(full) ? refuse(why, 550, "The machine needs that: change it on a PC") : 0;
 }
 
 /* may anything be written now? */
@@ -472,7 +502,7 @@ static void log_info(uint64_t size, int directory, ftp_info_t *out)
  * Reading /speed.txt times the drive: SPEED_BYTES made here in memory are written to a new file, read back, compared
  * and the file deleted. The network and the Amiga wait meanwhile.
  */
-#define SPEED           "/speed.txt"
+#define SPEED           "/speed.txt"    /* in the app's folder */
 #define SPEED_FILE      "baremetal/speed.tmp"
 #define SPEED_BYTES     0x800000u
 #define SPEED_TEXT      120             /* the answer's length, padded: a client may ask before the test has run */
@@ -563,7 +593,7 @@ static int speed_test(const char **why)
 
 static int fs_stat(const char *path, ftp_info_t *info, const char **why)
 {
-    if (same(path, SPEED)) {
+    if (is_own(path, SPEED)) {
         log_info(SPEED_TEXT, 0, info);
         return 0;
     }
@@ -648,7 +678,7 @@ static int fs_read_open(const char *path, uint64_t *size, const char **why)
     place_t p;
 
     down.open = 0;
-    if (same(path, SPEED)) {
+    if (is_own(path, SPEED)) {
         int r = speed_test(why);
         if (r)
             return r;
@@ -711,7 +741,7 @@ static int fs_read_close(const char **why)
 /* ---- what the server asks: writing ---- */
 
 /* an upload to this name is received and thrown away: how fast the network is, without the stick */
-#define SINK            "/discard.test"
+#define SINK            "/discard.test" /* in the app's folder */
 static int sink;
 
 static void upload_over(void)
@@ -737,13 +767,15 @@ static int fs_write_open(const char *path, const char **why)
 {
     place_t p;
 
-    sink = same(path, SINK);
+    sink = is_own(path, SINK);
     if (sink)
         return 0;
     int r = may_write(path, why);
     if (!r)
         r = locate(path, &p, why);
     if (r)
+        return r;
+    if ((r = free_place(p.full, why)))
         return r;
     if (p.exists) {
         if (p.entry.directory)
@@ -813,7 +845,7 @@ static int fs_write_end(const char **why)
     return r;
 }
 
-/* something that is there, not the root, and not in use */
+/* something that is there, not the stick's top or the app's folder, and not in use */
 static int target(const char *path, place_t *p, const char **why)
 {
     int r = may_write(path, why);
@@ -821,7 +853,7 @@ static int target(const char *path, place_t *p, const char **why)
         r = locate(path, p, why);
     if (r)
         return r;
-    if (!p->exists || same(p->full, ROOT))
+    if (!p->exists)
         return refuse(why, 550, "There is no such file");
     return unused(p->full, why);
 }
@@ -851,6 +883,8 @@ static int fs_make_dir(const char *path, const char **why)
         return r;
     if (p.exists)
         return refuse(why, 550, "That name is taken");
+    if ((r = free_place(p.full, why)))
+        return r;
     if (h6_name_ok(last_part(p.full), reason, sizeof reason))
         return refuse(why, 553, reason);
     r = stored(store->make_dir(p.full), why);
@@ -883,7 +917,7 @@ static int fs_rename(const char *from, const char *to, const char **why)
     int r = target(from, &a, why);
     if (r)
         return r;
-    if ((r = may_write(to, why)) || (r = locate(to, &b, why)))
+    if ((r = may_write(to, why)) || (r = locate(to, &b, why)) || (r = free_place(b.full, why)))
         return r;
     if (b.exists && !same(a.full, b.full))
         return refuse(why, 550, "That name is taken");

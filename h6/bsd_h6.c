@@ -228,10 +228,20 @@ static uint8_t *guest(uint32_t address, uint32_t length)
     return 0;
 }
 
-/* and for reading, which may also be from the ROM */
+static int extrom;
+
+void h6_bsd_extrom(int there)
+{
+    extrom = there;
+}
+
+/* and for reading, which may also be from the ROM, or the extended one */
 static const uint8_t *guest_in(uint32_t address, uint32_t length)
 {
     if (length && address >= 0xf80000 && address < 0x1000000 && length <= 0x1000000 - address)
+        return (const uint8_t *)(memory_zero + address);
+    if (length && extrom && ((address & ~0x7ffffu) == 0xe00000 || (address & ~0x7ffffu) == 0xf00000) &&
+        length <= 0x80000 - (address & 0x7ffff))
         return (const uint8_t *)(memory_zero + address);
     return guest(address, length);
 }

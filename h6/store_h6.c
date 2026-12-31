@@ -1348,6 +1348,13 @@ static int mount(void)
     return 0;
 }
 
+static const char *home = "";
+
+void h6_store_set_home(const char *folder)
+{
+    home = folder;
+}
+
 /* from the folder looked at (the root) to the folder of `path`; the name is left in *name, *n. not: a folder to shun */
 static int walk_to(const char *path, const char **name, uint32_t *n, uint32_t shun)
 {
@@ -1356,6 +1363,26 @@ static int walk_to(const char *path, const char **name, uint32_t *n, uint32_t sh
     for (const char *p = path; *p; p++)
         if (*p == '/')
             last = p + 1;
+    static const char own[] = "baremetal/";
+    uint32_t k = 0;
+    while (own[k] && path[k] == own[k])
+        k++;
+    if (home[0] && !own[k]) {               /* share_set_home(): the app's folder, here too */
+        for (const char *h = home; *h;) {
+            uint32_t m = 0;
+            while (h[m] && h[m] != '/')
+                m++;
+            if (m) {
+                if (open_folder(h, m))
+                    return -1;
+                if (shun && dir.cluster == shun)
+                    return fail(H6_STORE_BUSY);
+            }
+            h += m + (h[m] == '/');
+        }
+        path += k;
+    } else if (home[0] && !path[k] && own[k] == '/')
+        return fail(H6_STORE_EXISTS);       /* the app's folder itself: not a new one at the top of the stick */
     for (const char *p = path; p < last;) {
         uint32_t m = 0;
         while (p[m] != '/')

@@ -3,9 +3,11 @@
 ## Named configurations
 
 Named configurations are in the app folder's `configs/`, one per file, named `NAME.cfg`. Each is a plain text file of
-`key=value` lines (comments start with `#`); all paths inside it are relative to the app folder.
+`key=value` lines (comments start with `#`); all paths inside it are relative to the app folder, or from the top
+of the stick if they start with `/` (see Storage).
 
-    kickstart=roms/kick31.rom        required; every path is below the app folder
+    kickstart=roms/kick31.rom        required; below the app folder, or /THEA1200/Kickstarts/...
+    extrom=roms/extended.rom         an extended ROM: absent or empty is none (see below)
     harddrive=harddrives/system.vhd      the drives are optional: absent or empty is none
     harddrive1=
     df0=floppies/game.adf
@@ -28,6 +30,16 @@ one the on-screen menu opens so that you can choose or make one.
 
 A Kickstart is only required to actually **start** a configuration, not to save or create one — you can build a
 configuration up (add a hard drive, change settings) before you have pointed it at a ROM.
+
+### Extended ROMs
+
+Some ROMs come in two parts, a Kickstart and an extended ROM of 512 KB (or 256 KB), such as those that people have built
+with more in them. Name the second part with `extrom=`, or **Extended ROM** on the System tab. The Amiga sees it at
+`0xE00000` and `0xF00000`.
+
+Both parts in one 1 MB file, in either order, need only `kickstart=`. An ordinary A1200 Kickstart needs no extended ROM.
+The extended ROMs of the CD32 and the CDTV are of no use here: they want hardware this machine does not have.
+AROS, the free Kickstart replacement, is also in two parts, but does not start here yet: it stops on a plain screen.
 
 ## The on-screen menu
 
@@ -70,7 +82,7 @@ Opening Settings... for a configuration shows four tabs:
 
 | Tab | Covers |
 |---|---|
-| System | Kickstart, PAL/NTSC, graphics card, fast memory, floppy drive count, port 0/port 1 assignment, CPU speed |
+| System | Kickstart, extended ROM, PAL/NTSC, graphics card, fast memory, floppy drive count, port 0/port 1 assignment, CPU speed |
 | Drives | hard drives (Device 0 and 1), the `Shared:` folder and its boot priority, floppies DF0-DF3 |
 | Sound | stereo separation, floppy and hard drive sound effect volumes |
 | Network | the `network` on/off toggle, with a live status line for whatever Ethernet adapter is attached (see Networking) |

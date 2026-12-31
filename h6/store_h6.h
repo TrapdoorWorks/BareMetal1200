@@ -73,6 +73,8 @@ typedef int (*h6_store_raw_t)(uint32_t lba, uint32_t count, void *data, int writ
 const h6_store_t *h6_store(h6_store_raw_t raw, int (*flush)(void), uint32_t (*clock)(void));
 /* someone else has written the stick (write_h6.c), or it was changed: forget what is remembered of it */
 void h6_store_changed(void);
+/* "baremetal/" at the start of a path means this folder: see share_set_home() */
+void h6_store_set_home(const char *folder);
 /* while held (a write_h6.c job is making a file), every change is refused with H6_STORE_BUSY */
 void h6_store_hold(int hold);
 

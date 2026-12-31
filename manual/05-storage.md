@@ -9,10 +9,20 @@ Everything is in the app folder, `trapdoor\apps\baremetal1200\` on the USB stick
     floppies/        floppy disk images (.adf)
     configs/         named configurations (NAME.cfg) and default.txt
     shared/          the folder the Amiga sees as Shared:
-    time.txt         the time zone (utc=±HH:MM)
 
-Make the folders you need. A configuration's paths (`kickstart=`, `harddrive=`, `df0=`, `shared=`, and so on) are all
-relative to the app folder.
+Make the folders you need. A configuration's paths (`kickstart=`, `harddrive=`, `df0=`, `shared=`, and so on) are
+relative to the app folder. A path that starts with `/` is from the top of the stick instead.
+
+## Files shared with Linux and the stock system
+
+These places at the top of the stick are offered in the settings' lists too:
+
+    Amiga/roms/, Amiga/harddrives/, Amiga/floppies/, Amiga/shared/     yours, for Linux and BareMetal1200 alike
+    THEA1200/Kickstarts/                                               the stock system's: only read
+    thea1200_system.vhd, thea1200_work.vhd (or .hdf)                   the stock system's drives
+
+The lists for drives, floppies and the shared folder begin in the app folder, with `/Amiga/...` as an entry. The Storage
+and Floppies tabs, the web page's file lists, and new disks and drives stay in the app folder.
 
 ## Hard drive
 
@@ -61,4 +71,5 @@ write its `.vhd`.
 
 A folder on the stick, named by a configuration's `shared=` key (by default `shared`), is exposed to the Amiga as the
 AmigaDOS volume `Shared:`. The Amiga can read and write it: it changes the real files on the stick, so keep copies of
-what matters. `sharedboot` sets its priority as a boot device; by default it cannot be booted from.
+what matters. With `shared=/` it is the whole stick, except that the app folder and `trapdoor/config` are not shown (they hold
+the network's passwords), and `THEA1200` and `trapdoor/boot` cannot be changed. `sharedboot` sets its priority as a boot device; by default it cannot be booted from.

@@ -4,6 +4,7 @@
 . "$(dirname "$0")/env.sh"
 cd $LB || exit 1
 IP=${IP:-a1200.local}
+APP=${APP-/trapdoor/apps/baremetal1200}     # where the app is; "" for builds whose FTP starts there
 K=$(tr -d '\r\n' < "$KEY")
 c() { printf 'user = "deploy:%s"\n' "$K" | curl -sS --connect-timeout 10 -m 550 -K - "$@"; }
 a() { printf 'header = "X-Password: %s"\n' "$K" | curl -sS -K - --connect-timeout 8 --max-time 30 "$@"; }
@@ -14,7 +15,7 @@ mkdir -p cycles
 cp Emu68.img Emu68.new.img
 
 put() {
-    c -T "$1" ftp://$IP/bin/Emu68.img && c -o back.img ftp://$IP/bin/Emu68.img && cmp "$1" back.img
+    c -T "$1" ftp://$IP$APP/bin/Emu68.img && c -o back.img ftp://$IP$APP/bin/Emu68.img && cmp "$1" back.img
     r=$?; rm -f back.img; return $r
 }
 
@@ -32,11 +33,11 @@ arm() {     # name image
         sleep 10
         line="$1 start $n:"
         for t in 1 2 3 4 5 6; do
-            v=$(c -T cyc.bin ftp://$IP/discard.test -o /dev/null -w "%{speed_upload}")
+            v=$(c -T cyc.bin ftp://$IP$APP/discard.test -o /dev/null -w "%{speed_upload}")
             line="$line $(( ${v%.*} / 1000 ))"
         done
         echo "$line KB/s"
-        c -o cycles/$1-$n.log ftp://$IP/logs/serial.log
+        c -o cycles/$1-$n.log ftp://$IP$APP/logs/serial.log
     done
 }
 

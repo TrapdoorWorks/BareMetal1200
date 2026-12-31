@@ -19,7 +19,7 @@ configuration's Network tab can turn it off for that configuration.
 ## From a PC
 
 On the Machine tab, set a password, then switch on **Web/API** or **FTP**. The machine answers as `http://a1200.local/`
-(the name can be changed there): configurations, floppies, reset and the log in a web page, and the app folder over FTP.
+(the name can be changed there): configurations, floppies, reset and the log in a web page, and the whole stick over FTP.
 The password crosses your network unencrypted: use this at home only. The details are in `NETWORK.md` in the source
 repository.
 

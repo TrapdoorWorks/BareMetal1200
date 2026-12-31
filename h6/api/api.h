@@ -81,7 +81,8 @@ enum { API_CP_TAKE, API_CP_REVERT, API_CP_MERGE };
 enum {
     API_LIST_CONFIGS,                   /* names without ".cfg", as h6_config_list() */
     API_LIST_FLOPPIES,                  /* file names of the .adf files directly in baremetal/floppies */
-    API_LIST_ROMS,                      /* paths below baremetal/, as a configuration has them: "roms/kick31.rom" */
+    API_LIST_ROMS,                      /* paths below baremetal/, as a configuration has them: "roms/kick31.rom",
+                                           or from the top of the stick, "/THEA1200/Kickstarts/kick31.rom" */
     API_LIST_HARDFILES,                 /* likewise "harddrives/system.vhd" */
     API_LIST_SHARED                     /* likewise folders: "shared", "shared/games" */
 };
@@ -180,7 +181,7 @@ typedef struct {
     int (*screen_row)(void *ctx, uint32_t y, uint8_t *to);
 } api_machine_t;
 
-/* baremetal/api.txt */
+/* the network settings (access_h6.h) */
 typedef struct {
     h6_password_t password;             /* as a salted hash: access_h6.h */
     uint16_t port;

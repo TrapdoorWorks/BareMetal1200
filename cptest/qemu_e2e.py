@@ -123,7 +123,7 @@ def scenario(label, files, vhd_path, config):
             try:
                 f = ftp()
                 b = io.BytesIO()
-                f.retrbinary('RETR /' + path, b.write)
+                f.retrbinary('RETR /baremetal/' + path, b.write)
                 f.quit()
                 time.sleep(.3)
                 return b.getvalue()
@@ -148,7 +148,7 @@ def scenario(label, files, vhd_path, config):
     def ftp_store(path, data):
         f = ftp()
         try:
-            r = f.storbinary('STOR /' + path, io.BytesIO(data))
+            r = f.storbinary('STOR /baremetal/' + path, io.BytesIO(data))
         except ftplib.Error as e:
             r = str(e)
         f.close()
@@ -231,14 +231,14 @@ def scenario(label, files, vhd_path, config):
         # ---- FTP may not touch either file ----
         folder = vhd_path.rsplit('/', 1)[0] if '/' in vhd_path else ''
         for path in (vhd_path, avhd):
-            r = ftp_cmd('DELE /' + path)
+            r = ftp_cmd('DELE /baremetal/' + path)
             check('DELE %s refused' % path, r.startswith('550'), r)
-            r = ftp_cmd('RNFR /' + path, 'RNTO /' + path + '.x')
+            r = ftp_cmd('RNFR /baremetal/' + path, 'RNTO /baremetal/' + path + '.x')
             check('rename %s refused' % path, r.startswith('550'), r)
             r = ftp_store(path, b'x' * 100)
             check('STOR over %s refused' % path, r.startswith('550'), r)
         if folder:
-            r = ftp_cmd('RNFR /' + folder, 'RNTO /moved')
+            r = ftp_cmd('RNFR /baremetal/' + folder, 'RNTO /moved')
             check('rename of their folder refused', r.startswith('550'), r)
 
         # ---- writes with a checkpoint ----

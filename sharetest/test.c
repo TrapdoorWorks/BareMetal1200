@@ -681,6 +681,52 @@ static void fuzz(int exfat, int layout, int rounds)
     }
 }
 
+/* the names of share_canonical(), share_full(), share_short() and share_protected() */
+static int is(const char *path, const char *full, const char *named)
+{
+    char out[300], back[300];
+    return share_canonical(path, out, sizeof out) && !strcmp(out, full) &&
+           share_short(out, back, sizeof back) && !strcmp(back, named);
+}
+
+static int config_is(const char *path, const char *full)
+{
+    char out[300];
+    return share_full(path, out, sizeof out) && !strcmp(out, full);
+}
+
+static void names(void)
+{
+    char out[300], small[14];
+
+    share_set_home("");
+    CHECK(is("baremetal/a", "baremetal/a", "a") && is("/BareMetal//a/", "baremetal/a", "a"));
+    CHECK(is("/", "/", "/") && is("", "/", "/") && is("//Amiga//b", "/Amiga/b", "/Amiga/b"));
+    CHECK(is("/baremetal", "baremetal", "") && is("/baremetal2/a", "/baremetal2/a", "/baremetal2/a"));
+    CHECK(share_protected("baremetal") && !share_protected("baremetal/bin") && !share_protected("/baremetals"));
+
+    share_set_home("trapdoor/apps/BareMetal1200");
+    CHECK(is("/Trapdoor/apps//baremetal1200/harddrives/x.vhd", "baremetal/harddrives/x.vhd", "harddrives/x.vhd"));
+    CHECK(is("trapdoor/apps/BAREMETAL1200", "baremetal", ""));
+    CHECK(is("/trapdoor/apps/baremetal12001/x", "/trapdoor/apps/baremetal12001/x", "/trapdoor/apps/baremetal12001/x"));
+    CHECK(is("/trapdoor/apps", "/trapdoor/apps", "/trapdoor/apps"));
+    CHECK(is("/baremetal/x", "/baremetal/x", "/baremetal/x") && is("baremetal/x", "baremetal/x", "x"));
+    CHECK(is("/caf\xe9", "/caf\xe9", "/caf\xc3\xa9"));
+    CHECK(config_is("roms/k\xc3\xa9.rom", "baremetal/roms/k\xe9.rom") && config_is("/Amiga/k.rom", "/Amiga/k.rom"));
+    CHECK(config_is("/TRAPDOOR/apps/baremetal1200/roms/k", "baremetal/roms/k") && config_is("/", "/"));
+    CHECK(config_is("baremetal/x", "baremetal/baremetal/x") && config_is("trapdoor/apps/BareMetal1200", "baremetal/trapdoor/apps/BareMetal1200"));
+    CHECK(!share_full("/\xe9", out, sizeof out) && !share_full("/\xe2\x82\xac", out, sizeof out));
+    CHECK(share_canonical("baremetal/abc", small, sizeof small) && !share_canonical("baremetal/abcd", small, sizeof small));
+    CHECK(share_short("/\xe9\xe9", small, 6) && !share_short("/\xe9\xe9", small, 5));
+
+    CHECK(share_protected("/") && share_protected("/thea1200") && share_protected("/THEA1200/Kickstarts/k.rom"));
+    CHECK(share_protected("/trapdoor") && share_protected("/trapdoor/BOOT") && share_protected("/trapdoor/boot/boot.txt"));
+    CHECK(share_protected("/trapdoor/apps") && share_protected("baremetal"));
+    CHECK(!share_protected("/trapdoor/prefs.txt") && !share_protected("/trapdoor/apps/linux") && !share_protected("/trapdoor/boots"));
+    CHECK(!share_protected("/thea1200_work.vhd") && !share_protected("/Amiga") && !share_protected("baremetal/configs"));
+    share_set_home("");
+}
+
 int main(int argc, char **argv)
 {
     int rounds = argc > 1 ? atoi(argv[1]) : 3000;
@@ -690,6 +736,7 @@ int main(int argc, char **argv)
     if (!image || !pristine)
         return 2;
 
+    names();
     for (int exfat = 0; exfat < 2; exfat++) {
         for (uint32_t per = 1; per <= 4; per *= 4)
             for (int layout = 0; layout < 3; layout++)

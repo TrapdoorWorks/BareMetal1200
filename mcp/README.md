@@ -3,7 +3,7 @@
 Lets Claude (or any MCP client) drive an A1200 running BareMetal1200 over your home network. It needs Node 18 or later
 and nothing else.
 
-On the A1200, put `baremetal/api.txt` on the stick (`password=` at least 8 characters; `developer=on` for the log,
+On the A1200, put `trapdoor/config/network.txt` on the stick (`api=on` and `password=` at least 8 characters; `developer=on` for the log,
 timing and memory calls), and plug in a network adapter.
 
 Add it to Claude Code, giving your own password:

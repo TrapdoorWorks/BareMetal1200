@@ -33,6 +33,8 @@ int net_present(void);
 #include "rtg_h6.h"
 #include "setup_h6.h"
 #include "share_h6.h"
+#include "access_h6.h"
+#include "netfile_h6.h"
 #include "dosdir_h6.h"
 #include "store_h6.h"
 #include "bsd_h6.h"
@@ -77,6 +79,7 @@ static void map_device(uintptr_t addr)
 static uintptr_t screen_addr, spare_addr;   /* spare_addr: two more pictures, to draw while one is shown */
 static uintptr_t chip_phys;
 static uintptr_t rom_phys;
+static uintptr_t ext_phys;                 /* the extended ROM, when there is one */
 static uintptr_t fast_phys;
 static uintptr_t drive_phys;
 static uintptr_t vram_phys;
@@ -86,6 +89,8 @@ static uintptr_t vram_phys;
 
 #define ROM_ADDR        0x00f80000UL
 #define ROM_SIZE        0x00080000UL
+#define EXT_ADDR        0x00e00000UL    /* an extended ROM is seen at both, as Emu68 has it: some are made for the one, */
+#define EXT_ADDR2       0x00f00000UL    /* some for the other */
 #define ADF_SIZE        901120          /* a double density disk */
 #define DRIVE_ROOM      0x04000000UL    /* 64 MB for the hard drive's image, which may grow as it is written */
 
@@ -113,8 +118,11 @@ uintptr_t h6_memory_size(uintptr_t base, uintptr_t size)
     /* and below that, a place for a ROM */
     rom_phys = chip_phys - 0x200000;
 
+    /* and below that, one for an extended ROM */
+    ext_phys = rom_phys - 0x200000;
+
     /* and below that, the Amiga's fast memory */
-    fast_phys = rom_phys - FAST_SIZE;
+    fast_phys = ext_phys - FAST_SIZE;
 
     /* and below that, the hard drive */
     drive_phys = fast_phys - DRIVE_ROOM;
@@ -395,7 +403,7 @@ static int drive_rw(int unit, uint32_t lba, uint32_t count, uint8_t *data, int w
     return result;
 }
 
-/* the files the hard drive units have, below baremetal/ */
+/* the files the hard drive units have, as the configuration names them */
 static char attached[H6_STICK_DRIVES][H6_CONFIG_PATH_MAX + 1];
 
 static void attached_as(int unit, const char *path)
@@ -406,49 +414,53 @@ static void attached_as(int unit, const char *path)
     attached[unit][i] = 0;
 }
 
-static uint8_t fold_utf8(uint8_t c, uint8_t before)
+static uint8_t fold_latin1(uint8_t c)
 {
-    if (c >= 'A' && c <= 'Z')
-        return c + 32;
-    return before == 0xc3 && c >= 0x80 && c <= 0x9e && c != 0x97 ? c + 32 : c;
+    return (c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7) ? c + 32 : c;
 }
 
-/* is "used" the file at path, or in the folder at path? */
-static int holds(const char *path, const char *used)
+/* is "used", as a configuration names it, the file at full (share_full), or in the folder there? */
+static int holds(const char *full, const char *used)
 {
-    const uint8_t *a = (const uint8_t *)path, *b = (const uint8_t *)used;
-    uint8_t pa = 0, pb = 0;
+    char used_full[H6_CONFIG_PATH_MAX + 16];
+    const char *a = full, *b = used_full;
 
-    while (*b == '/')
-        b++;
-    while (*a) {
-        if (fold_utf8(*a, pa) != fold_utf8(*b, pb))
-            return 0;
-        pa = *a++;
-        pb = *b++;
-        while (pb == '/' && *b == '/')
-            b++;
+    if (!used[0])
+        return 0;
+    if (!share_full(used, used_full, sizeof used_full))
+        return 1;                       /* cannot be told: leave it alone */
+    while (*a && fold_latin1((uint8_t)*a) == fold_latin1((uint8_t)*b))
+        a++, b++;
+    return !*a && (!*b || *b == '/');
+}
+
+/* dosdir_h6.c, and FTP: is it a disk in a floppy drive, or a folder with one? */
+int h6_dosdir_disk(const char *full)
+{
+    for (int d = 0; d < 4; d++) {
+        const char *disk = h6_menu_disk(d);
+        /* h6_floppy_boot()'s two lie in baremetal/ itself, though the menu says floppies/ */
+        if (holds(full, disk) || (holds("baremetal/floppies/df0.adf", disk) && holds(full, "df0.adf")) ||
+            (holds("baremetal/floppies/df1.adf", disk) && holds(full, "df1.adf")))
+            return 1;
     }
-    return !*b || *b == '/';
+    return 0;
 }
 
 /* ftp_h6.c: what FTP must not change */
 int h6_ftp_in_use(const char *path)
 {
-    static char side[H6_CONFIG_PATH_MAX + 2];
+    static char side[H6_CONFIG_PATH_MAX + 2], full[2 * H6_CONFIG_PATH_MAX];
 
+    if (!share_full(path, full, sizeof full))
+        return 1;
     for (int u = 0; u < H6_STICK_DRIVES; u++)
-        if (holds(path, attached[u]) ||
+        if (holds(full, attached[u]) ||
             /* nor may a checkpoint be put beside a drive that is attached without one */
-            (h6_cp_side_path(attached[u], side, sizeof side) && holds(path, side)))
+            (h6_cp_side_path(attached[u], side, sizeof side) && holds(full, side)))
             return 1;
-    for (int d = 0; d < 4; d++) {
-        const char *disk = h6_menu_disk(d);
-        /* h6_floppy_boot()'s two lie in baremetal/ itself, though the menu says floppies/ */
-        if (holds(path, disk) || (holds("floppies/df0.adf", disk) && holds(path, "df0.adf")) ||
-            (holds("floppies/df1.adf", disk) && holds(path, "df1.adf")))
-            return 1;
-    }
+    if (h6_dosdir_disk(full))
+        return 1;
     /* a drive with a checkpoint, attached or not, the checkpoint itself, and a folder with one */
     return usb_h6_disk_sectors() && h6_cp_protected(path);
 }
@@ -617,20 +629,19 @@ static void wifi_wake(void)
     wifi_join(found, count);
 }
 
-/* on only if baremetal/api.txt says so */
+/* on only if the network settings say so */
 static void ftp_start_h6(void)
 {
-    static char text[2048];
-    share_entry_t file;
+    static char text[H6_NET_ROOM];
+    int size;
 
-    if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) || h6_config_file("api.txt", &file) != 1 ||
-        file.size > sizeof text || share_read(&file, 0, text, (uint32_t)file.size) != (int32_t)file.size)
+    if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) || (size = h6_netfile_read(text)) < 0)
         return;
-    if (h6_ftp_start(usb_h6_disk, text, (uint32_t)file.size))
+    if (h6_ftp_start(usb_h6_disk, text, (uint32_t)size))
         kprintf("[H6] FTP on, port 21\n");
 }
 
-/* floppy_h6.c: api.txt was changed on the screen */
+/* floppy_h6.c: the settings were changed on the screen */
 static int access_due;              /* not at once: the change may have come over the API, which is still answering */
 
 void h6_access_changed(void)
@@ -856,13 +867,17 @@ static int net_eth_link_now(void)
 /* the network, when an adapter is plugged in: an address by DHCP, or the one set on the Network page */
 static void network_start(void)
 {
-    static net_config_t dhcp = { .lan = 1, .dhcp = 1, .ntp = "pool.ntp.org" };
+    static net_config_t dhcp = { .lan = 1, .dhcp = 1 };
     const char *name = h6_menu_hostname();
     uint32_t i = 0;
 
     for (; name[i] && i < sizeof dhcp.hostname - 1; i++)
         dhcp.hostname[i] = name[i];
     dhcp.hostname[i] = 0;
+    const char *server = h6_menu_time_server();
+    for (i = 0; server[i] && i < sizeof dhcp.ntp - 1; i++)
+        dhcp.ntp[i] = server[i];
+    dhcp.ntp[i] = 0;
     uint32_t by_hand[4] = { 0 };
     dhcp.dhcp = !h6_menu_address(by_hand);
     dhcp.ip = by_hand[0], dhcp.mask = by_hand[1], dhcp.gateway = by_hand[2], dhcp.dns[0] = by_hand[3];
@@ -1041,15 +1056,15 @@ void h6_network_renamed(void)
  */
 static void clock_start(void)
 {
-    static uint8_t text[H6_CLOCK_FILE];
-    share_entry_t file;
+    static char text[H6_NET_ROOM];
+    static h6_access_t settings;
+    int size;
 
-    if (usb_h6_disk_sectors() && !share_open(h6_setup_raw) && h6_config_file("time.txt", &file) == 1) {
-        uint32_t size = file.size < H6_CLOCK_FILE ? (uint32_t)file.size : H6_CLOCK_FILE;
-        if (share_read(&file, 0, text, size) == (int32_t)size)
-            h6_clock_load((const char *)text, size);
+    if (usb_h6_disk_sectors() && !share_open(h6_setup_raw) && (size = h6_netfile_read(text)) >= 0) {
+        h6_access_parse(&settings, text, (uint32_t)size, 0);
+        h6_clock_zone_set(settings.zone);
     }
-    if (!ecm_h6_present() && !h6_wifi_joining())
+    if ((!ecm_h6_present() && !h6_wifi_joining()) || settings.ntp[0] == '-')
         return;
     uint64_t hz, start = counter_now(&hz);
     while (!h6_clock_known()) {
@@ -1078,9 +1093,12 @@ static void home_folder(void)
         return;
     for (uint32_t i = 0; i < p->op_length; i++)
         folder[i] = ((const char *)p->op_value)[i];
+    for (uint32_t n = p->op_length; n-- && (!folder[n] || folder[n] == '/');)
+        folder[n] = 0;                      /* no '/' at its end: names are compared with it */
     share_set_home(folder);
     h6_write_set_home(folder);
     h6_stick_set_home(folder);
+    h6_store_set_home(folder);
     kprintf("[BOOT] the stick's files are in %s\n", folder);
 }
 
@@ -1165,19 +1183,38 @@ static int is_drive(const uint8_t *p, uint32_t size)
 
 static void drive_from_stick(void);
 
-/* a Kickstart is 0x1111 or 0x1114 and a jump */
-static int is_rom(const uint8_t *p, uint32_t size)
+/* a ROM into its place: a 256 KB one is seen twice */
+static void rom_fill(uintptr_t phys, const uint8_t *p, uint32_t size)
 {
-    return (size == ROM_SIZE || size == ROM_SIZE / 2) && p[0] == 0x11 && (p[1] == 0x11 || p[1] == 0x14) &&
-           p[2] == 0x4e && p[3] == 0xf9;
-}
-
-/* a 256 KB ROM is seen twice */
-static void rom_put(const uint8_t *p, uint32_t size)
-{
-    uint8_t *rom = (uint8_t *)(0xffffff9000000000UL + rom_phys);
+    uint8_t *rom = (uint8_t *)(0xffffff9000000000UL + phys);
     for (uint32_t i = 0; i < ROM_SIZE; i++)
         rom[i] = p[i % size];
+}
+
+static void rom_put(const uint8_t *p, uint32_t size)
+{
+    rom_fill(rom_phys, p, size);
+}
+
+/* the extended ROM; size 0: none, and nothing is there */
+static void ext_put(const uint8_t *p, uint32_t size)
+{
+    static int mapped;
+
+    if (size)
+        rom_fill(ext_phys, p, size);
+    if (!mapped == !size)
+        return;
+    mapped = size != 0;
+    h6_bsd_extrom(mapped);
+    h6_rtg_extrom(mapped);
+    for (int i = 0; i < 2; i++) {
+        uintptr_t addr = i ? EXT_ADDR2 : EXT_ADDR;
+        if (mapped)
+            mmu_map(ext_phys, addr, ROM_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
+        else
+            mmu_unmap(addr, ROM_SIZE);
+    }
 }
 
 /* the hard drives a configuration names; share_open() done */
@@ -1222,11 +1259,30 @@ static void setup_apply(void)
 
     if (share_open(h6_setup_raw))
         return;
-    if (h6_config_file(config->kickstart, &file) == 1 && file.size <= ROM_SIZE &&
-        share_read(&file, 0, image, (uint32_t)file.size) == (int32_t)file.size && is_rom(image, (uint32_t)file.size))
-        rom_put(image, (uint32_t)file.size);
+    int32_t kick = h6_config_file(config->kickstart, &file) == 1 ? h6_config_kick_at(&file) : -1;
+    int32_t size = kick >= 0 && file.size < ROM_SIZE ? (int32_t)file.size : (int32_t)ROM_SIZE;
+    if (kick >= 0 && share_read(&file, (uint64_t)kick, image, (uint32_t)size) == size)
+        rom_put(image, (uint32_t)size);
     else
         kprintf("[H6] the Kickstart could not be read\n");
+
+    /* the extended ROM: the other half of a 1 MB file, or a file of its own */
+    uint64_t at = 0;
+    int ext = kick >= 0 && file.size == 2 * ROM_SIZE;
+    if (ext)
+        at = kick ? 0 : ROM_SIZE;
+    else if (config->extrom[0]) {
+        ext = h6_config_file(config->extrom, &file) == 1 && (file.size == ROM_SIZE || file.size == ROM_SIZE / 2);
+        size = (int32_t)file.size;
+    }
+    if (ext && share_read(&file, at, image, (uint32_t)size) == size) {
+        ext_put(image, (uint32_t)size);
+        kprintf("[H6] %d KB extended ROM at 0xE00000\n", (int)(size >> 10));
+    } else {
+        ext_put(0, 0);
+        if (ext || config->extrom[0])
+            kprintf("[H6] the extended ROM could not be read\n");
+    }
 
     drives_apply();
 
@@ -1258,51 +1314,19 @@ static int store_raw(uint32_t lba, uint32_t count, void *data, int write)
     return usb_h6_disk(lba, count, data, write);
 }
 
-/* a configuration's path, below baremetal/ and in UTF-8, to h6_dosdir_keep(), which wants it as the stick has it */
+/* a configuration's path to h6_dosdir_keep(), which wants it as the stick has it */
 static void keep_file(const char *path)
 {
     static char full[H6_CONFIG_PATH_MAX + 16];
-    int n = 0;
 
-    if (!path[0])
-        return;
-    for (const char *p = "baremetal/"; *p; p++)
-        full[n++] = *p;
-    for (const uint8_t *p = (const uint8_t *)path; *p; p++) {
-        if (*p < 0x80)
-            full[n++] = (char)*p;
-        else {
-            full[n++] = (char)((p[0] & 3) << 6 | (p[1] & 0x3f));
-            p++;
-        }
-    }
-    full[n] = 0;
-    h6_dosdir_keep(full);
-}
-
-/* a configuration's path, below baremetal/ and in UTF-8, as the stick has it (Latin-1), from the stick's root */
-static void stick_path(char *full /* H6_CONFIG_PATH_MAX + 16 */, const char *path)
-{
-    int n = 0;
-
-    for (const char *p = "baremetal/"; *p; p++)
-        full[n++] = *p;
-    for (const uint8_t *p = (const uint8_t *)path; *p; p++) {
-        if (*p < 0x80)
-            full[n++] = (char)*p;
-        else {
-            full[n++] = (char)((p[0] & 3) << 6 | (p[1] & 0x3f));
-            p++;
-        }
-    }
-    full[n] = 0;
+    if (path[0] && share_full(path, full, sizeof full))
+        h6_dosdir_keep(full);
 }
 
 static void setup_devices(void)
 {
     const h6_config_t *config = h6_setup();
-    static char folder[sizeof "baremetal/" + H6_CONFIG_PATH_MAX];
-    uint32_t n = 0;
+    static char folder[H6_CONFIG_PATH_MAX + 16];
 
     h6_chip_video(config->ntsc);
     h6_audio_stereo(config->stereo);
@@ -1311,19 +1335,8 @@ static void setup_devices(void)
 
     /* the folder's name as the stick has it (Latin-1): the file is UTF-8 */
     folder[0] = 0;
-    if (h6_setup_active() && config->shared[0]) {
-        for (const char *p = "baremetal/"; *p; p++)
-            folder[n++] = *p;
-        for (const uint8_t *p = (const uint8_t *)config->shared; *p; p++) {
-            if (*p < 0x80)
-                folder[n++] = (char)*p;
-            else {
-                folder[n++] = (char)((p[0] & 3) << 6 | (p[1] & 0x3f));
-                p++;
-            }
-        }
-        folder[n] = 0;
-    }
+    if (h6_setup_active() && config->shared[0] && !share_full(config->shared, folder, sizeof folder))
+        folder[0] = 0;
     h6_dosdir_folder(folder);
     h6_dosdir_boot(folder[0] && config->sharedboot != -128, config->sharedboot);
     /* Device 0 and 1 where they are folders: DH0: and DH1: */
@@ -1333,8 +1346,8 @@ static void setup_devices(void)
         share_entry_t file;
         drive[0] = 0;
         if (h6_setup_active() && path[0] && !share_open(h6_setup_raw) && h6_config_file(path, &file) == 1 &&
-            file.directory)
-            stick_path(drive, path);
+            file.directory && !share_full(path, drive, sizeof drive))
+            drive[0] = 0;
         h6_dosdir_drive(unit, drive);
     }
     /* the images the Amiga has as drives are not to be changed through the folder */
@@ -1406,7 +1419,14 @@ int h6_rom_install(const void *image, uint32_t size)
     /* no real Kickstart: Emu68 only calls here at all when U-Boot passed some ramdisk, so the "no ROM yet"
        boot carries a short placeholder instead of none - too small to be a real one either way */
     int none = size <= 8;
+    const uint8_t *ext = 0;
 
+    /* 1 MB: an extended ROM and a Kickstart, in either order (h6_config_kick_at) */
+    if (size == 2 * ROM_SIZE && (h6_config_kick(p + ROM_SIZE) || (h6_config_kick(p) && !is_drive(p + ROM_SIZE, ROM_SIZE)))) {
+        ext = h6_config_kick(p + ROM_SIZE) ? p : p + ROM_SIZE;
+        p = ext == p ? p + ROM_SIZE : p;
+        size = ROM_SIZE;
+    }
     if (size > ROM_SIZE) {
         uint32_t rest = size - ROM_SIZE;
         if (rest >= ADF_SIZE && !is_drive(p + ROM_SIZE, rest))
@@ -1419,9 +1439,11 @@ int h6_rom_install(const void *image, uint32_t size)
     if (!none) {
         if (size != ROM_SIZE && size != ROM_SIZE / 2)
             return 0;
-        if (p[0] != 0x11 || (p[1] != 0x11 && p[1] != 0x14) || p[2] != 0x4e || p[3] != 0xf9)
+        if (!h6_config_kick(p))
             return 0;
         rom_put(p, size);
+        if (ext)
+            ext_put(ext, ROM_SIZE);
     }
 
     /* this runs after the USB has started */

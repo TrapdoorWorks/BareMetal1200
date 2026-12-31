@@ -5,12 +5,6 @@
 void h6_clock_zone_set(int minutes);
 int h6_clock_zone(void);
 
-/* baremetal/time.txt off the stick, share_open() done: what it says becomes the time zone; anything else leaves it */
-void h6_clock_load(const char *text, uint32_t size);
-/* the text of that file: its length. out holds H6_CLOCK_FILE bytes */
-#define H6_CLOCK_FILE 16
-int h6_clock_file(char out[H6_CLOCK_FILE]);
-
 /* each turn of the machine: takes the time the network brings */
 void h6_clock_poll(void);
 /* 1 once the network has brought the time; before that the A1200 has no clock, as it left the factory */

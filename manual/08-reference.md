@@ -13,7 +13,7 @@
 
 | Extension | What it is |
 |---|---|
-| `.rom` | a Kickstart ROM image, 256 or 512 KB, not encrypted |
+| `.rom` | a Kickstart ROM image, 256 KB, 512 KB or 1 MB, or an extended ROM, 256 or 512 KB; not encrypted |
 | `.adf` | an Amiga floppy disk image, 880 KB |
 | `.hdf` | a raw hard drive image with a rigid disk block |
 | `.vhd` | a Virtual Hard Disk image; must be a **fixed** VHD (convert a dynamic one with `stick/make-drive.py`) |

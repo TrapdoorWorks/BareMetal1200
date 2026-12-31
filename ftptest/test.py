@@ -10,6 +10,7 @@ PASSWORD = 'correct-horse-1'
 failures = []
 checks = 0
 label = ''
+HOME = '/baremetal'         # the app's folder on this image
 
 
 def check(ok, what):
@@ -20,9 +21,13 @@ def check(ok, what):
         print('FAIL', label, what)
 
 
+def home():
+    return {} if HOME == '/baremetal' else {'FTPHOME': HOME[1:]}
+
+
 class Server:
     def __init__(self, image, password=PASSWORD, env=None):
-        e = dict(os.environ, FTPPORT=str(PORT), **(env or {}))
+        e = dict(os.environ, FTPPORT=str(PORT), **home(), **(env or {}))
         self.log = open(image + '.log', 'a+')
         self.p = subprocess.Popen([OUT + '/ftpserver', image, password], stdout=subprocess.PIPE, stderr=self.log, env=e,
                                   text=True)
@@ -49,6 +54,7 @@ def connect(user=True):
             time.sleep(0.05)
     if user:
         f.login('owner', PASSWORD)
+        f.cwd(HOME)
     return f
 
 
@@ -97,7 +103,7 @@ def image(kind, size_mb, cluster):
         subprocess.run(['mkfs.fat', '-F', '32', '-s', str(cluster // 512), path], check=True, capture_output=True)
     else:
         subprocess.run(['mkfs.exfat', '-c', str(cluster), path], check=True, capture_output=True)
-    subprocess.run([OUT + '/ftpserver', path, 'x', '--init'], check=True)
+    subprocess.run([OUT + '/ftpserver', path, 'x', '--init'], check=True, env=dict(os.environ, **home()))
     return path
 
 
@@ -147,7 +153,8 @@ def curl(*args, data=None, timeout=120):
                           capture_output=True, timeout=timeout)
 
 
-URL = 'ftp://127.0.0.1:%d' % PORT
+def url():
+    return 'ftp://127.0.0.1:%d%s' % (PORT, HOME)
 
 
 def basics(img, cluster):
@@ -158,6 +165,9 @@ def basics(img, cluster):
     check(f.pwd() == '/', 'pwd')
     check('UNIX' in f.sendcmd('SYST'), 'syst')
     check('MLST' in f.sendcmd('FEAT'), 'feat')
+    check(names(f) == (['Amiga', 'THEA1200', 'trapdoor'] if HOME.startswith('/trapdoor') else
+                       ['Amiga', 'THEA1200', 'baremetal', 'trapdoor']), 'top: %s' % names(f))
+    f.cwd(HOME)
     check(names(f) == ['bin', 'floppies', 'harddrives', 'logs', 'shared'], 'root: %s' % names(f))
     lines = []
     f.retrlines('LIST', lines.append)
@@ -169,7 +179,7 @@ def basics(img, cluster):
     check(facts['bin']['type'] == 'dir', 'mlsd')
 
     f.cwd('floppies')
-    check(f.pwd() == '/floppies', 'pwd after cwd')
+    check(f.pwd() == HOME + '/floppies', 'pwd after cwd')
     for i, size in enumerate([0, 1, 511, 512, 513, cluster - 1, cluster, cluster + 1, 3 * cluster, 16384, 16385,
                               65536, 901120]):
         d = random.Random(i).randbytes(size)
@@ -251,15 +261,15 @@ def basics(img, cluster):
 def large(img):
     data = random.Random(5).randbytes(12 << 20)
     open(OUT + '/large.bin', 'wb').write(data)
-    r = curl('-T', OUT + '/large.bin', URL + '/harddrives/large.hdf')
+    r = curl('-T', OUT + '/large.bin', url() + '/harddrives/large.hdf')
     check(r.returncode == 0, 'curl upload: %s' % r.stderr)
-    r = curl(URL + '/harddrives/large.hdf')
+    r = curl(url() + '/harddrives/large.hdf')
     check(r.returncode == 0 and r.stdout == data, 'curl download %s' % r.stderr)
-    r = curl('--disable-epsv', URL + '/harddrives/')
+    r = curl('--disable-epsv', url() + '/harddrives/')
     check(r.returncode == 0 and b'large.hdf' in r.stdout, 'curl list with PASV %s' % r.stderr)
-    r = curl('-I', URL + '/harddrives/large.hdf')
+    r = curl('-I', url() + '/harddrives/large.hdf')
     check(b'Content-Length: %d' % len(data) in r.stdout, 'curl SIZE %s' % r.stdout)
-    r = curl('-Q', 'DELE harddrives/large.hdf', URL + '/')
+    r = curl('-Q', 'DELE %s/harddrives/large.hdf' % HOME, 'ftp://127.0.0.1:%d/' % PORT)
     check(r.returncode == 0, 'curl delete %s' % r.stderr)
 
 
@@ -353,7 +363,7 @@ def interrupted(img):
     # curl killed in the middle
     open(OUT + '/new.bin', 'wb').write(new)
     p = subprocess.Popen(['curl', '-s', '--limit-rate', '200k', '--user', 'owner:' + PASSWORD, '-T', OUT + '/new.bin',
-                          URL + '/bin/Emu68.img'])
+                          url() + '/bin/Emu68.img'])
     time.sleep(1.5)
     check(p.poll() is None, 'curl still sending')
     p.kill()
@@ -480,29 +490,21 @@ def full(img, cluster):
 
 
 def traversal(img):
-    f = connect()
-    for path in ['..', '../..', '/..', '../outside', '/../outside', 'floppies/../../outside', './/..//..//outside',
-                 '..\\outside', 'floppies\\..\\..\\outside']:
-        try:
-            f.cwd(path)
-        except ftplib.error_perm:
-            pass
-        check(f.pwd() in ('/',), 'CWD %s went to %s' % (path, f.pwd()))
-    for path in ['../secret.txt', '../../secret.txt', '/../secret.txt', 'floppies/../../secret.txt',
-                 '..\\secret.txt', '../outside/secret.txt', '%2e%2e/secret.txt', '.../secret.txt',
-                 'bin/.. /secret.txt', 'logs/../../secret.txt']:
+    f = connect(user=False)
+    f.login('owner', PASSWORD)
+    for path in ['..', '../..', '/..', './/..//..//', '%s/../../../../..' % HOME]:
+        f.cwd(path)
+        check(f.pwd() == '/', 'CWD %s went to %s' % (path, f.pwd()))
+    for path in ['..\\THEA1200\\kick.rom', '%2e%2e/THEA1200/kick.rom', '.../THEA1200/kick.rom', 'Amiga/.. /THEA1200/kick.rom']:
         refused('RETR ' + path, lambda: get(f, path))
         refused('DELE ' + path, lambda: f.delete(path))
         refused('RNFR ' + path, lambda: f.rename(path, 'stolen'))
         refused('SIZE ' + path, lambda: f.size(path))
     # ".." can only ever stop at the top
     put(f, '../../../landed.txt', b'here')
-    check('landed.txt' in names(f), 'landed inside baremetal')
+    check('landed.txt' in names(f, '/'), 'landed at the top')
     f.delete('landed.txt')
-    check('secret.txt' not in str(names(f)) and 'outside' not in str(names(f)), 'root list')
-    lines = []
-    f.retrlines('NLST ../..', lines.append)
-    check('outside' not in lines, 'NLST above')
+    f.cwd(HOME)
     refused('NUL in a line', lambda: f.sendcmd('DELE a\x00b'), 502)
     # a short alias is not the file
     put(f, 'floppies/A long file name.adf', b'long')
@@ -542,7 +544,7 @@ def guards(img):
     # the logs
     check(names(f, 'logs') == ['serial.log', 'timing.txt'], 'logs: %s' % names(f, 'logs'))
     check(get(f, 'logs/serial.log') == b'serial log line one\r\nline two\r\n', 'serial.log')
-    t = get(f, '/logs/timing.txt')
+    t = get(f, HOME.upper() + '/Logs/timing.txt')
     check(b'usb 1 25 25' in t, 'timing %r' % t)
     check(f.size('logs/serial.log') == len(get(f, 'logs/serial.log')), 'size of a log')
     refused('write a log', lambda: put(f, 'logs/serial.log', b'x'), 550)
@@ -583,9 +585,82 @@ def guards(img):
     f.delete('floppies/r.adf')
     f.quit()
     time.sleep(0.1)
-    r = curl(URL + '/logs/serial.log')
+    r = curl(url() + '/logs/serial.log')
     check(b'line two' in r.stdout, 'curl log %s' % r.stderr)
     f = connect()
+    f.quit()
+
+
+def whole(img):
+    """all of the stick: what may be changed, and that a file in use is so by every name it can be given"""
+    f = connect()
+    f.cwd('/')
+    app = HOME[1:]
+    d = os.urandom(70000)
+    f.mkd('Amiga/harddrives')
+    put(f, 'Amiga/harddrives/new.vhd', d)
+    check(get(f, '/amiga/HARDDRIVES/NEW.vhd') == d, 'a file elsewhere on the stick')
+    put(f, 'top.vhd', d)
+    f.rename('top.vhd', 'top2.vhd')
+    check(get(f, 'top2.vhd') == d and 'top.vhd' not in names(f), 'a file at the top')
+    f.delete('top2.vhd')
+    f.rename('Amiga/harddrives', 'moved')
+    check(get(f, 'moved/new.vhd') == d, 'a folder moved to the top')
+    f.rename('moved', HOME + '/shared/moved')
+    check(get(f, HOME + '/shared/moved/new.vhd') == d, 'and into the app folder')
+    f.rename(HOME + '/shared/moved', 'Amiga/harddrives')
+    for i in range(40):                 # the top folder is made longer
+        put(f, 'a long name to fill the top folder with, number %d' % i, b'x')
+    for i in range(40):
+        f.delete('a long name to fill the top folder with, number %d' % i)
+
+    # what starts the machine, and the stock system's
+    for path, old in [('trapdoor/boot/boot.txt', b'not to change\n'), ('THEA1200/kick.rom', b'not to change\n')]:
+        check(get(f, path) == old, 'read ' + path)
+        folder = path[:path.rindex('/')]
+        for p in (path, path.upper(), '//' + path):
+            refused('STOR ' + p, lambda: put(f, p, b'x'), 550)
+            refused('DELE ' + p, lambda: f.delete(p), 550)
+            refused('RNFR ' + p, lambda: f.rename(p, folder + '/other'), 550)
+        refused('STOR new in ' + folder, lambda: put(f, folder + '/new', b'x'), 550)
+        refused('MKD in ' + folder, lambda: f.mkd(folder + '/new'), 550)
+        refused('RMD ' + folder, lambda: f.rmd(folder), 550)
+        refused('move ' + folder, lambda: f.rename(folder, 'away'), 550)
+        refused('move into ' + folder, lambda: f.rename('Amiga', folder + '/Amiga'), 550)
+        check(get(f, path) == old, 'still ' + path)
+    refused('move trapdoor', lambda: f.rename('trapdoor', 'td'), 550)
+    refused('RMD of the app folder', lambda: f.rmd(app), 550)
+    refused('move the app folder', lambda: f.rename(app, 'elsewhere'), 550)
+    refused('RMD of the top', lambda: f.rmd('/'), 550)
+    if app != 'baremetal':
+        refused('move what the app folder is in', lambda: f.rename('trapdoor/apps', 'apps'), 550)
+        f.mkd('baremetal')              # only a folder of that name
+        put(f, 'baremetal/x', b'x')
+        check(names(f, 'baremetal') == ['x'] and 'x' not in names(f, app), 'baremetal at the top is not the app folder')
+        check(names(f, app) == ['bin', 'floppies', 'harddrives', 'logs', 'shared'], 'the app folder is as it was')
+        f.delete('baremetal/x')
+        f.rmd('baremetal')
+
+    # in use, by any spelling
+    put(f, app + '/harddrives/x.vhd', d)
+    open(img + '.inuse', 'w').write('harddrives/x.vhd')
+    for p in ('/' + app + '/harddrives/x.vhd', '/' + app.upper() + '//HARDDRIVES/X.VHD', app + '/./shared/../harddrives/x.vhd'):
+        refused('STOR of a drive in use, ' + p, lambda: put(f, p, b'x'), 550)
+        refused('DELE of a drive in use, ' + p, lambda: f.delete(p), 550)
+        refused('RNFR of a drive in use, ' + p, lambda: f.rename(p, app + '/harddrives/y.vhd'), 550)
+    open(img + '.inuse', 'w').write('/Amiga/harddrives/new.vhd')
+    refused('DELE of a drive in use elsewhere', lambda: f.delete('amiga/harddrives/NEW.vhd'), 550)
+    os.remove(img + '.inuse')
+    f.delete(app + '/harddrives/x.vhd')
+    f.delete('Amiga/harddrives/new.vhd')
+    f.rmd('Amiga/harddrives')
+
+    # the app folder's own things, in any case, and not at the top
+    refused('junk as the image', lambda: put(f, app.upper() + '/BIN/emu68.IMG', b'x' * 400000), 550)
+    refused('logs at the top', lambda: get(f, 'logs/serial.log'), 550)
+    refused('speed.txt at the top', lambda: get(f, 'speed.txt'), 550)
+    put(f, app + '/discard.test', b'x' * 5000)
+    check('discard.test' not in names(f, app), 'thrown away')
     f.quit()
 
 
@@ -607,7 +682,7 @@ def lockout(img):
     server.p.send_signal(signal.SIGUSR1)
     time.sleep(0.1)
     f = connect()
-    check(f.pwd() == '/', 'and let in later')
+    check(f.pwd() == HOME, 'and let in later')
     f.quit()
     server.stop()
     for bad in ['short', '']:
@@ -620,12 +695,13 @@ def lockout(img):
 
 
 for kind, size, cluster in [('fat32', 64, 512), ('fat32b', 300, 4096), ('exfat', 64, 4096), ('exfat2', 64, 512)]:
+    HOME = '/trapdoor/apps/BareMetal' if kind in ('fat32', 'exfat') else '/baremetal'
     img = image(kind, size, cluster)
     server = Server(img)
     for name, test in [('basics', lambda: basics(img, cluster)), ('large', lambda: large(img)), ('speed', lambda: speed(img)),
                        ('interrupted', lambda: interrupted(img)), ('power cut', lambda: power_cut(img)),
                        ('full', lambda: full(img, cluster)), ('traversal', lambda: traversal(img)),
-                       ('guards', lambda: guards(img)), ('lockout', lambda: lockout(img))]:
+                       ('guards', lambda: guards(img)), ('whole', lambda: whole(img)), ('lockout', lambda: lockout(img))]:
         label = '%s %s' % (kind, name)
         print(label, flush=True)
         try:
@@ -640,7 +716,7 @@ for kind, size, cluster in [('fat32', 64, 512), ('fat32b', 300, 4096), ('exfat',
             fsck(img)
     server.stop()
     with open(img, 'rb') as g:
-        check(b'not for ftp' in g.read(), 'the file outside is still there')
+        check(g.read().count(b'not to change') == 2, 'the protected files are still there')
 
 print('%d checks, %d failures' % (checks, len(failures)))
 for x in failures[:40]:

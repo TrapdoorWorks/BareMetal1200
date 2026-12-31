@@ -27,7 +27,7 @@ int h6_dosdir_init(share_raw_t raw);
 void h6_dosdir_folder(const char *path);
 /*
  * The folder that is Device 0 or 1 (a path from the stick's root, "" for none), from the next init or reset. The volume
- * is named after it, and is booted from if it has s/startup-sequence
+ * is named after it ("Stick" for the whole stick), and is booted from if it has s/startup-sequence
  */
 void h6_dosdir_drive(int device, const char *path);
 /*
@@ -48,12 +48,14 @@ void h6_dosdir_poll(uint32_t now_ms);
 void h6_dosdir_boot(int bootable, int priority);
 /*
  * A file the Amiga must not change, because something else writes its sectors (a hard drive or disk image in use): the
- * path from the stick's root. Neither it nor a folder it is in can then be written, deleted or renamed. 0 forgets all.
+ * path from the stick's root, as share_canonical() names it. Neither it nor a folder it is in can then be written, deleted or renamed. 0 forgets all.
  * 1, or 0 if there is no room for it, and then nothing on the volume can be changed until h6_dosdir_keep(0)
  */
 int h6_dosdir_keep(const char *path);
+/* start_h6.c's: is a disk that is in a floppy drive at path, or in the folder there? It is then kept likewise */
+int h6_dosdir_disk(const char *path);
 /*
- * Does the Amiga have a lock or an open file on path (from the stick's root, Latin-1) or on something in it? Another
+ * Does the Amiga have a lock or an open file on path (as share_canonical() names it) or on something in it? Another
  * writer of the stick must then leave it alone
  */
 int h6_dosdir_busy(const char *path);

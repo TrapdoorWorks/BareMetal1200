@@ -4,7 +4,8 @@
  * Checkpoints of the hard drives on the stick: NAME.avhd beside a fixed NAME.vhd (diffvhd_h6.c). See checkpoint_h6.c.
  * Nothing here touches the H6, so the file also builds on a PC (cptest/).
  *
- * Paths are below baremetal/, in UTF-8, as a configuration has them ("harddrives/Work.vhd"). Every function that looks a
+ * Paths are in UTF-8, as a configuration has them: below baremetal/ ("harddrives/Work.vhd"), or from the top of the stick
+ * ("/Amiga/harddrives/Work.vhd"). Every function that looks a
  * path up opens the volume itself (share_open), except h6_cp_attach().
  */
 #ifndef CHECKPOINT_H6_H

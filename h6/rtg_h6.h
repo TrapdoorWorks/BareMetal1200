@@ -18,4 +18,7 @@ int h6_rtg_address(uint64_t far);
 uint64_t h6_rtg_read(uint64_t far, int size);
 void h6_rtg_write(uint64_t far, uint64_t value, int size);
 
+/* is there an extended ROM, at 0xE00000 and 0xF00000? */
+void h6_rtg_extrom(int there);
+
 #endif

@@ -24,6 +24,7 @@ enum { H6_CPU_FULL, H6_CPU_A1200, H6_CPU_A500 };
 typedef struct {
     /* paths below baremetal/, UTF-8 as written; "" is none. Look them up with h6_config_file() */
     char kickstart[H6_CONFIG_PATH_MAX + 1];
+    char extrom[H6_CONFIG_PATH_MAX + 1];    /* an extended ROM; a 1 MB Kickstart file has its own */
     char harddrive[H6_CONFIG_PATH_MAX + 1];
     char harddrive1[H6_CONFIG_PATH_MAX + 1];  /* Device 1; harddrive is Device 0 */
     char df0[H6_CONFIG_PATH_MAX + 1];
@@ -56,6 +57,15 @@ int h6_config_parse(h6_config_t *config, const void *text, uint32_t size, char *
 
 /* is there a Kickstart, and is every file named there and of a kind we can use? 0, or -1 with the first fault */
 int h6_config_validate(const h6_config_t *config, int to_run, char *err, uint32_t errlen);
+
+/* the first 8 bytes of a ROM: can the machine start from it? An extended ROM, as AROS's, cannot, whatever it looks like */
+int h6_config_kick(const uint8_t *head);
+
+/*
+ * where the Kickstart is in a file of 256 KB, 512 KB or 1 MB, which is an extended ROM and a Kickstart in either order:
+ * 0 or 0x80000, or -1 when there is none or it cannot be read
+ */
+int32_t h6_config_kick_at(const share_entry_t *file);
 
 /* a path from a configuration: 1 found, 0 not there (or not Latin-1), -1 trouble */
 int h6_config_file(const char *path, share_entry_t *out);

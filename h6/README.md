@@ -128,7 +128,7 @@ stick). Also builds on a PC (`idetest/`).
   floppy drive's control lines and the keyboard's serial register live.
 - **`rtc_h6.c`/`.h`** — the A1200's battery-backed clock (OKI MSM6242B) as `battclock.resource` sees it; since the H6
   board has no RTC battery of its own, the "current" time is whatever `h6_rtc_set()` was given plus elapsed time.
-- **`clock_h6.c`/`.h`** — sets that clock from NTP (`net/`) at boot, and the time zone from `baremetal/time.txt`
+- **`clock_h6.c`/`.h`** — sets that clock from NTP (`net/`) at boot, and the time zone from the network settings
   (`utc=±HH:MM`; no DST, changed by hand).
 
 ## Chips and graphics
@@ -190,7 +190,7 @@ urgent/out-of-band data, and a couple of AmiTCP-specific table-size quirks), not
 - **`net/lwipopts.h`**, **`net/net_config.h`**, **`net/arch/cc.h`** are lwIP 2.2.1 configuration: no OS, IPv4 only,
   raw API, everything statically allocated, AArch64 big-endian target description.
 - `start_h6.c`'s `network_start()`/`clock_start()` bring the adapter up automatically, by DHCP or with the address
-  typed on the Network tab (`baremetal/network.txt`), whenever the running configuration's `network` setting allows it,
+  typed on the Network tab (`/trapdoor/config/network.txt`), whenever the running configuration's `network` setting allows it,
   and hold Kickstart's boot for up to 8 seconds waiting for NTP if a cable is in.
 
 ## Licensing note

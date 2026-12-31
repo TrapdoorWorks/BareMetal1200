@@ -14,8 +14,11 @@ trap 'rm -f "$back"' EXIT
 ftp() { printf 'user = "deploy:%s"\n' "$key" | curl -sS -K - --connect-timeout 8 --max-time 300 "$@"; }
 api() { printf 'header = "X-Password: %s"\n' "$key" | curl -sS -K - --connect-timeout 5 --max-time 20 "$@"; }
 
-ftp -T "$image" "ftp://$host/bin/Emu68.img"
-ftp -o "$back" "ftp://$host/bin/Emu68.img"
+# FTP starts at the top of the stick; in builds from before that, in the app's folder
+app=${APP:-/trapdoor/apps/baremetal1200}
+ftp "ftp://$host$app/" >/dev/null 2>&1 || app=
+ftp -T "$image" "ftp://$host$app/bin/Emu68.img"
+ftp -o "$back" "ftp://$host$app/bin/Emu68.img"
 cmp -s "$image" "$back" || { echo "what is on the drive differs from the build: not restarting"; exit 1; }
 echo "uploaded and read back"
 

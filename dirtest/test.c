@@ -782,6 +782,50 @@ static void relabel(int exfat)
     h6_dosdir_store(0);
 }
 
+/* the volume is the whole stick, all but the app's own folder and trapdoor's settings */
+static void whole_stick(void)
+{
+    h6_dosdir_folder("/");
+    start(0);
+    CHECK(!share_open(raw) && !teststore(rw)->make_dir("/trapdoor") && !teststore(rw)->make_dir("/trapdoor/config") &&
+          !teststore(rw)->make_dir("/trapdoor/other"));
+    h6_dosdir_changed();
+    h6_dosdir_store(teststore(rw));
+    startup_ok();
+    CHECK(!locate(0, "BareMetal") && res2 == 205);
+    CHECK(!locate(0, "baremetal/shared") && res2 == 205);
+    CHECK(!locate(0, "trapdoor/config") && res2 == 205);
+    CHECK(!locate(0, "trapdoor/Config/network.txt") && res2 == 205);
+    uint32_t beside = locate(0, "trapdoor/other"), above = locate(0, "trapdoor");
+    CHECK(beside && send(15, beside, 0, 0));
+    CHECK(above);
+    int others = above ? count_listing(above) : 0;
+    CHECK(others == 1);
+    CHECK(above && send(15, above, 0, 0));
+    CHECK(!wr_open(1006, "trapdoor/config/network.txt") && res2);
+    int seen = count_listing(0);
+    CHECK(!wr_open(1006, "baremetal") && res2 == 223);
+    CHECK(!send(16, 0, bstr_at("baremetal"), 0) && res2);
+    CHECK(!send(22, 0, bstr_at("THEA1200"), 0) && res2 == 223);
+    CHECK(!wr_open(1006, "thea1200") && res2 == 223);
+    uint32_t made_lock = send(22, 0, bstr_at("Amiga"), 0);
+    CHECK(made_lock && send(15, made_lock, 0, 0) && count_listing(0) == seen + 1);
+    uint32_t f = wr_open(1006, "Amiga/x.vhd");
+    fill(3000, 7);
+    CHECK(f && send('W', f, BUFFER, 3000) == 3000);
+    CHECK(h6_dosdir_busy("/amiga") && h6_dosdir_busy("/Amiga/X.vhd") && !h6_dosdir_busy("/Amiga/x"));
+    CHECK(!h6_dosdir_busy("baremetal"));
+    CHECK(send(1007, f, 0, 0) && holds_pattern("Amiga/x.vhd", 7, 3000));
+    CHECK(h6_dosdir_keep("/amiga/X.vhd") == 1);
+    CHECK(!send(16, 0, bstr_at("Amiga/x.vhd"), 0) && res2 == 202);
+    CHECK(!wr_open(1006, "Amiga/x.vhd") && res2 == 202);
+    CHECK(!rename_to("Amiga", "Other") && res2 == 202);
+    h6_dosdir_keep(0);
+    CHECK(rename_to("Amiga", "Other") && send(16, 0, bstr_at("Other/x.vhd"), 0));
+    h6_dosdir_store(0);
+    h6_dosdir_folder("baremetal/shared");
+}
+
 int main(int argc, char **argv)
 {
     h6_queue_init(queued_write, queued_flush);
@@ -796,6 +840,7 @@ int main(int argc, char **argv)
 
     board();
     writing();
+    whole_stick();
     for (int exfat = 0; exfat < 2; exfat++) {
         scripted(exfat);
         if (!exfat)                     /* the test's exFAT image takes no new files */

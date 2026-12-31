@@ -89,7 +89,7 @@ static int equal(const char *a, const char *b)
 
 static int same(const h6_config_t *a, const h6_config_t *b)
 {
-    return equal(a->kickstart, b->kickstart) && equal(a->harddrive, b->harddrive) && equal(a->harddrive1, b->harddrive1) && equal(a->df0, b->df0) &&
+    return equal(a->kickstart, b->kickstart) && equal(a->extrom, b->extrom) && equal(a->harddrive, b->harddrive) && equal(a->harddrive1, b->harddrive1) && equal(a->df0, b->df0) &&
            equal(a->df1, b->df1) && equal(a->df2, b->df2) && equal(a->df3, b->df3) &&
            a->floppydrives == b->floppydrives && a->ntsc == b->ntsc && equal(a->shared, b->shared) && a->graphicscard == b->graphicscard &&
            a->sharedboot == b->sharedboot && a->fastmem == b->fastmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1 &&
@@ -114,7 +114,7 @@ int h6_config_format(const h6_config_t *c, char *text, uint32_t room)
 
     if (room)
         text[0] = 0;
-    if (!ends(c->kickstart, H6_CONFIG_PATH_MAX) || !ends(c->harddrive, H6_CONFIG_PATH_MAX) || !ends(c->harddrive1, H6_CONFIG_PATH_MAX) ||
+    if (!ends(c->kickstart, H6_CONFIG_PATH_MAX) || !ends(c->extrom, H6_CONFIG_PATH_MAX) || !ends(c->harddrive, H6_CONFIG_PATH_MAX) || !ends(c->harddrive1, H6_CONFIG_PATH_MAX) ||
         !ends(c->df0, H6_CONFIG_PATH_MAX) || !ends(c->df1, H6_CONFIG_PATH_MAX) ||
         !ends(c->df2, H6_CONFIG_PATH_MAX) || !ends(c->df3, H6_CONFIG_PATH_MAX) || !ends(c->shared, H6_CONFIG_PATH_MAX))
         return -1;
@@ -152,7 +152,9 @@ int h6_config_format(const h6_config_t *c, char *text, uint32_t room)
     add_number(&t, "hardsound", c->hardsound);
     add_line(&t, "port0", port(c->port0));
     add_line(&t, "port1", port(c->port1));
-    /* only when slowed, so that a file without it is still one an earlier version reads */
+    /* these only when set, so that a file without them is still one an earlier version reads */
+    if (c->extrom[0])
+        add_line(&t, "extrom", c->extrom);
     if (c->cpuspeed)
         add_line(&t, "cpuspeed", c->cpuspeed == H6_CPU_A500 ? "a500" : "a1200");
     n = finish(&t);

@@ -173,104 +173,107 @@ try:
     f = ftp()
 
     # listing
-    names = f.nlst('/')
+    names = f.nlst('/baremetal')
+    taken = get(f, '/trapdoor/config/network.txt')
+    check('old settings taken over', all(x in taken for x in (b'api=on', b'ftp=on', b'developer=on', b'password-hash=')), taken)
+    check('no password in the clear', PW.encode() not in get(f, '/baremetal/api.txt') + taken)
     check('list root', {'logs', 'configs', 'floppies', 'bin', 'api.txt'} <= set(names), names)
     lines = []
-    f.retrlines('LIST /floppies', lines.append)
+    f.retrlines('LIST /baremetal/floppies', lines.append)
     check('LIST floppies', sorted(l.split()[-1] for l in lines) == ['Alpha.adf', 'Beta.adf'], lines)
-    m = dict(f.mlsd('/harddrives'))
+    m = dict(f.mlsd('/baremetal/harddrives'))
     check('MLSD sizes', m.get('Work.hdf', {}).get('size') == str(4 << 20), m)
-    check('logs listing', sorted(f.nlst('/logs')) == ['serial.log', 'timing.txt'])
+    check('logs listing', sorted(f.nlst('/baremetal/logs')) == ['serial.log', 'timing.txt'])
 
     # download
-    check('download Beta.adf', get(f, '/floppies/Beta.adf') == beta)
-    check('download mounted Alpha.adf', get(f, '/floppies/Alpha.adf') == alpha)
-    check('download 5 MB image', get(f, '/bin/Emu68.img') == image)
-    log = get(f, '/logs/serial.log')
+    check('download Beta.adf', get(f, '/baremetal/floppies/Beta.adf') == beta)
+    check('download mounted Alpha.adf', get(f, '/baremetal/floppies/Alpha.adf') == alpha)
+    check('download 5 MB image', get(f, '/baremetal/bin/Emu68.img') == image)
+    log = get(f, '/baremetal/logs/serial.log')
     check('serial.log', b'[H6] FTP on' in log, log[-300:])
-    check('timing.txt', get(f, '/logs/timing.txt').startswith(b'job runs'))
+    check('timing.txt', get(f, '/baremetal/logs/timing.txt').startswith(b'job runs'))
     c = subprocess.run(['curl', '-sS', '--ftp-skip-pasv-ip', '-u', 'a1200:' + PW,
-                        'ftp://127.0.0.1:%d/shared/hello.txt' % FTPP], capture_output=True, timeout=60) \
+                        'ftp://127.0.0.1:%d/baremetal/shared/hello.txt' % FTPP], capture_output=True, timeout=60) \
         if f.quit() else None
     time.sleep(.3)
     check('curl download', c.stdout == files['shared/hello.txt'], c.stderr)
     c = subprocess.run(['curl', '-sS', '--ftp-skip-pasv-ip', '--disable-epsv', '-u', 'a1200:' + PW, '-T', 'fill/f',
-                        'ftp://127.0.0.1:%d/shared/curl.bin' % FTPP], capture_output=True, timeout=90)
+                        'ftp://127.0.0.1:%d/baremetal/shared/curl.bin' % FTPP], capture_output=True, timeout=90)
     check('curl upload (PASV)', c.returncode == 0, c.stderr)
     time.sleep(1)
     f = ftp()
 
     # upload
     big = os.urandom(3 * 1000 * 1000 + 7)
-    check('upload new 3 MB', put(f, '/shared/big.bin', big).startswith('226'))
-    check('it reads back', get(f, '/shared/big.bin') == big)
+    check('upload new 3 MB', put(f, '/baremetal/shared/big.bin', big).startswith('226'))
+    check('it reads back', get(f, '/baremetal/shared/big.bin') == big)
     small = os.urandom(12345)
-    check('replace it', put(f, '/shared/big.bin', small).startswith('226'))
-    check('replaced reads back', get(f, '/shared/big.bin') == small)
-    check('empty file', put(f, '/shared/empty', b'').startswith('226') and get(f, '/shared/empty') == b'')
-    check('ADF copy over', put(f, '/floppies/New.adf', beta).startswith('226') and get(f, '/floppies/New.adf') == beta)
-    check('non-ASCII new name refused', put(f, '/shared/Überå.txt', b'x').startswith('553'))
-    r = cmd(f, 'STOR /logs/x')
+    check('replace it', put(f, '/baremetal/shared/big.bin', small).startswith('226'))
+    check('replaced reads back', get(f, '/baremetal/shared/big.bin') == small)
+    check('empty file', put(f, '/baremetal/shared/empty', b'').startswith('226') and get(f, '/baremetal/shared/empty') == b'')
+    check('ADF copy over', put(f, '/baremetal/floppies/New.adf', beta).startswith('226') and get(f, '/baremetal/floppies/New.adf') == beta)
+    check('non-ASCII new name refused', put(f, '/baremetal/shared/Überå.txt', b'x').startswith('553'))
+    r = cmd(f, 'STOR /baremetal/logs/x')
     check('logs are read-only', r.startswith(('550', '425')), r)
-    check('DELE log refused', cmd(f, 'DELE /logs/serial.log').startswith('550'))
+    check('DELE log refused', cmd(f, 'DELE /baremetal/logs/serial.log').startswith('550'))
     f.voidcmd('TYPE A')
     f.voidcmd('PASV')
-    check('ASCII upload refused', cmd(f, 'STOR /shared/a.txt').startswith('550'))
+    check('ASCII upload refused', cmd(f, 'STOR /baremetal/shared/a.txt').startswith('550'))
     f.voidcmd('TYPE I')
 
     # folders, delete, rename
-    f.mkd('/shared/sub')
-    check('upload into new folder', put(f, '/shared/sub/a.bin', small).startswith('226'))
-    check('RMD not empty', cmd(f, 'RMD /shared/sub').startswith('550'))
-    f.rename('/shared/sub/a.bin', '/shared/sub/b.bin')
-    check('rename', f.nlst('/shared/sub') == ['b.bin'], f.nlst('/shared/sub'))
-    f.rename('/shared/sub/b.bin', '/shared/sub/B.BIN')
-    check('rename case only', f.nlst('/shared/sub') == ['B.BIN'], f.nlst('/shared/sub'))
-    f.delete('/shared/sub/B.BIN')
-    f.rmd('/shared/sub')
-    check('delete and RMD', 'sub' not in f.nlst('/shared'))
-    f.mkd('/shared/A longer folder name')
-    f.rename('/shared/A longer folder name', '/shared/renamed folder')
-    check('rename folder', 'renamed folder' in f.nlst('/shared'))
+    f.mkd('/baremetal/shared/sub')
+    check('upload into new folder', put(f, '/baremetal/shared/sub/a.bin', small).startswith('226'))
+    check('RMD not empty', cmd(f, 'RMD /baremetal/shared/sub').startswith('550'))
+    f.rename('/baremetal/shared/sub/a.bin', '/baremetal/shared/sub/b.bin')
+    check('rename', f.nlst('/baremetal/shared/sub') == ['b.bin'], f.nlst('/baremetal/shared/sub'))
+    f.rename('/baremetal/shared/sub/b.bin', '/baremetal/shared/sub/B.BIN')
+    check('rename case only', f.nlst('/baremetal/shared/sub') == ['B.BIN'], f.nlst('/baremetal/shared/sub'))
+    f.delete('/baremetal/shared/sub/B.BIN')
+    f.rmd('/baremetal/shared/sub')
+    check('delete and RMD', 'sub' not in f.nlst('/baremetal/shared'))
+    f.mkd('/baremetal/shared/A longer folder name')
+    f.rename('/baremetal/shared/A longer folder name', '/baremetal/shared/renamed folder')
+    check('rename folder', 'renamed folder' in f.nlst('/baremetal/shared'))
     for i in range(70):
-        r = put(f, '/shared/renamed folder/file number %02d with a long name.bin' % i, bytes([i]) * 100)
+        r = put(f, '/baremetal/shared/renamed folder/file number %02d with a long name.bin' % i, bytes([i]) * 100)
         if not r.startswith('226'):
             break
-    check('folder grows past a cluster', r.startswith('226') and len(f.nlst('/shared/renamed folder')) == 70, r)
+    check('folder grows past a cluster', r.startswith('226') and len(f.nlst('/baremetal/shared/renamed folder')) == 70, r)
 
     # in use
-    for what, c_ in [('DELE mounted floppy', 'DELE /floppies/Alpha.adf'),
-                     ('DELE mounted floppy, other case', 'DELE /FLOPPIES/alpha.ADF'),
-                     ('rename mounted floppy', 'RNFR /floppies/Alpha.adf'),
-                     ('DELE attached hard drive', 'DELE /harddrives/Work.hdf'),
-                     ('rename folder of mounted disk', 'RNFR /floppies'),
-                     ('rename folder of hard drive', 'RNFR /harddrives')]:
+    for what, c_ in [('DELE mounted floppy', 'DELE /baremetal/floppies/Alpha.adf'),
+                     ('DELE mounted floppy, other case', 'DELE /BareMetal/FLOPPIES/alpha.ADF'),
+                     ('rename mounted floppy', 'RNFR /baremetal/floppies/Alpha.adf'),
+                     ('DELE attached hard drive', 'DELE /baremetal/harddrives/Work.hdf'),
+                     ('rename folder of mounted disk', 'RNFR /baremetal/floppies'),
+                     ('rename folder of hard drive', 'RNFR /baremetal/harddrives')]:
         r = cmd(f, c_)
         if r.startswith('350'):
             r = cmd(f, 'RNTO ' + c_.split(' ', 1)[1] + '.x')
         check(what + ' refused', r.startswith('550'), r)
-    for what, path in [('STOR over mounted floppy', '/floppies/Alpha.adf'), ('STOR over hard drive', '/harddrives/Work.hdf')]:
+    for what, path in [('STOR over mounted floppy', '/baremetal/floppies/Alpha.adf'), ('STOR over hard drive', '/baremetal/harddrives/Work.hdf')]:
         r = put(f, path, small)
         check(what + ' refused', r.startswith('550'), r)
-    check('both still whole', get(f, '/floppies/Alpha.adf') == alpha and get(f, '/harddrives/Work.hdf') == hdf)
-    check('spare hard file may go', cmd(f, 'DELE /harddrives/Spare.hdf').startswith('250'))
+    check('both still whole', get(f, '/baremetal/floppies/Alpha.adf') == alpha and get(f, '/baremetal/harddrives/Work.hdf') == hdf)
+    check('spare hard file may go', cmd(f, 'DELE /baremetal/harddrives/Spare.hdf').startswith('250'))
 
     # the image
-    check('junk image refused', put(f, '/bin/Emu68.img', os.urandom(600000)).startswith('550'))
-    check('short image refused', put(f, '/bin/Emu68.img', image[:100000]).startswith('550'))
-    check('old image kept', get(f, '/bin/Emu68.img') == image)
+    check('junk image refused', put(f, '/baremetal/bin/Emu68.img', os.urandom(600000)).startswith('550'))
+    check('short image refused', put(f, '/baremetal/bin/Emu68.img', image[:100000]).startswith('550'))
+    check('old image kept', get(f, '/baremetal/bin/Emu68.img') == image)
     new_image = image + b'\0' * 4096
-    r = put(f, '/bin/Emu68.img', new_image)
-    check('replace Emu68.img', r.startswith('226') and get(f, '/bin/Emu68.img') == new_image, r)
-    put(f, '/bin/junk', b'junk' * 1000)
-    f.rename('/bin/Emu68.img', '/bin/Emu68.old')
-    r = cmd(f, 'RNFR /bin/junk')
-    r = cmd(f, 'RNTO /bin/Emu68.img')
+    r = put(f, '/baremetal/bin/Emu68.img', new_image)
+    check('replace Emu68.img', r.startswith('226') and get(f, '/baremetal/bin/Emu68.img') == new_image, r)
+    put(f, '/baremetal/bin/junk', b'junk' * 1000)
+    f.rename('/baremetal/bin/Emu68.img', '/baremetal/bin/Emu68.old')
+    r = cmd(f, 'RNFR /baremetal/bin/junk')
+    r = cmd(f, 'RNTO /baremetal/bin/Emu68.img')
     check('junk cannot be renamed to Emu68.img', r.startswith('550'), r)
     if r.startswith('250'):
-        f.rename('/bin/Emu68.img', '/bin/junk')
-    f.rename('/bin/Emu68.old', '/bin/Emu68.img')
-    check('image renamed back', get(f, '/bin/Emu68.img') == new_image)
+        f.rename('/baremetal/bin/Emu68.img', '/baremetal/bin/junk')
+    f.rename('/baremetal/bin/Emu68.old', '/baremetal/bin/Emu68.img')
+    check('image renamed back', get(f, '/baremetal/bin/Emu68.img') == new_image)
     f.quit()
     time.sleep(.5)
 
@@ -290,7 +293,7 @@ try:
         got['mount'] = api('PUT', '/v1/drives/df0:mount?image=Beta.adf')
         got['log'] = api('GET', '/v1/debug/status')
 
-    r = slow_put('/floppies/Beta.adf', os.urandom(901120), during)
+    r = slow_put('/baremetal/floppies/Beta.adf', os.urandom(901120), during)
     check('API answers during upload', got['info'][0] == 200 and got['log'][0] == 200, got)
     check('config write refused during upload', got['cfg'][0] != 200, got['cfg'])
     check('mount refused during upload', got['mount'][0] == 409, got['mount'])
@@ -302,8 +305,8 @@ try:
     check('config write after upload', a[0] == 200, a)
     f = ftp()
     check('serial: hard drive attached', b'Device 0 from the stick' in open('serial.txt', 'rb').read())
-    check('FTP sees the API config', 'Other.cfg' in f.nlst('/configs'))
-    check('now Alpha is free', cmd(f, 'RNFR /floppies/Alpha.adf').startswith('350'))
+    check('FTP sees the API config', 'Other.cfg' in f.nlst('/baremetal/configs'))
+    check('now Alpha is free', cmd(f, 'RNFR /baremetal/floppies/Alpha.adf').startswith('350'))
     f.quit()
     time.sleep(.5)
     stop = []
@@ -316,7 +319,7 @@ try:
     t = threading.Thread(target=poll_api)
     t.start()
     f = ftp()
-    ok = put(f, '/shared/conc.bin', big).startswith('226') and get(f, '/shared/conc.bin') == big
+    ok = put(f, '/baremetal/shared/conc.bin', big).startswith('226') and get(f, '/baremetal/shared/conc.bin') == big
     stop.append(1)
     t.join()
     check('transfers with API polled', ok and hits and set(hits) == {200}, (len(hits), set(hits)))
@@ -325,11 +328,11 @@ try:
 
     # an Amiga reset during transfers
     data = os.urandom(2000000)
-    r = slow_put('/shared/reset.bin', data, lambda: got.update(reset=api('PUT', '/v1/machine:reset')))
+    r = slow_put('/baremetal/shared/reset.bin', data, lambda: got.update(reset=api('PUT', '/v1/machine:reset')))
     check('reset refused during an upload, which finishes', got['reset'][0] == 409 and r.startswith('226'), (got['reset'], r))
     f = ftp()
-    check('it reads back after reset', get(f, '/shared/reset.bin') == data)
-    s = f.transfercmd('RETR /bin/Emu68.img')
+    check('it reads back after reset', get(f, '/baremetal/shared/reset.bin') == data)
+    s = f.transfercmd('RETR /baremetal/bin/Emu68.img')
     part = s.recv(65536)
     a = api('PUT', '/v1/machine:reset')
     while True:
@@ -341,22 +344,22 @@ try:
     check('download across an Amiga reset', a[0] == 200 and f.voidresp().startswith('226') and part == new_image)
 
     # an upload given up
-    s = f.transfercmd('STOR /shared/big.bin')
+    s = f.transfercmd('STOR /baremetal/shared/big.bin')
     s.sendall(os.urandom(500000))
     time.sleep(.5)
     f.close()
     s.close()
     time.sleep(1.5)
     f = ftp()
-    check('client gone mid-upload: old file kept', get(f, '/shared/big.bin') == small)
-    s = f.transfercmd('STOR /shared/never.bin')
+    check('client gone mid-upload: old file kept', get(f, '/baremetal/shared/big.bin') == small)
+    s = f.transfercmd('STOR /baremetal/shared/never.bin')
     s.sendall(os.urandom(500000))
     time.sleep(.5)
     f.putcmd('ABOR')
     r1, r2 = f.getmultiline(), f.getmultiline()
     s.close()
-    check('ABOR mid-upload', r1.startswith('426') and r2.startswith('226') and 'never.bin' not in f.nlst('/shared'), (r1, r2))
-    check('writes work afterwards', put(f, '/shared/after.bin', small).startswith('226'))
+    check('ABOR mid-upload', r1.startswith('426') and r2.startswith('226') and 'never.bin' not in f.nlst('/baremetal/shared'), (r1, r2))
+    check('writes work afterwards', put(f, '/baremetal/shared/after.bin', small).startswith('226'))
 
     # restart
     before = open('serial.txt', 'rb').read().count(b'[H6] FTP on')
@@ -368,7 +371,7 @@ try:
         time.sleep(1)
     check('it restarts', open('serial.txt', 'rb').read().count(b'[H6] FTP on') > before)
     f = wait_ftp()
-    check('FTP after restart', get(f, '/shared/after.bin') == small)
+    check('FTP after restart', get(f, '/baremetal/shared/after.bin') == small)
     f.quit()
 
     # the machine's settings, saved by the firmware itself

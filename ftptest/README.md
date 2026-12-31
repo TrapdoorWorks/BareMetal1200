@@ -14,7 +14,7 @@ On FAT32 (512 byte and 4 KB clusters) and exFAT (4 KB and 512 byte clusters):
 - a replacement of `bin/Emu68.img` that ends badly in every way tried (ABOR, reset, both connections closed, curl
   killed, stalled, short of ALLO, not an image): the old file stays and the room comes back
 - the server killed after a number of sectors written, as a power cut: old image or new
-- a full stick, paths that try to leave `baremetal/`, files in use, the logs, one client only, a stranger on the data
+- a full stick, paths that try to leave the stick, the folders that may not be changed, files in use, the logs, one client only, a stranger on the data
   port, the lockout, `SITE REBOOT`
 - `fsck.fat` / `fsck.exfat` after each group
 

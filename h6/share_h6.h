@@ -59,6 +59,28 @@ int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out
  */
 void share_set_home(const char *folder);
 
+/*
+ * The one name of a file for everything that compares names: "baremetal/..." in the app's folder, "/..." anywhere else on
+ * the stick ("/" is its top), Latin-1, with no empty parts. share_lookup(), write_h6.c and store_h6.c take both kinds.
+ * Compare ignoring case. path: from the top of the stick, with or without a '/' in front; "baremetal" in front means the
+ * app's folder only without. 1, or 0 if it does not fit
+ */
+int share_canonical(const char *path, char *out, uint32_t room);
+
+/* the same from a path as a configuration has it: UTF-8, in the app's folder, or with a '/' in front from the top of the
+ * stick. 0 also if it is not Latin-1 */
+int share_full(const char *path, char *out, uint32_t room);
+
+/* and back: the path as a configuration has it. The app's folder itself is "" */
+int share_short(const char *full, char *out, uint32_t room);
+
+/*
+ * May the file or folder of this name not be written, replaced, moved or deleted, over the network or by the Amiga? The
+ * stock system's folder THEA1200, trapdoor/boot (it starts the machine) and what is in them, and the folders that these or
+ * the app's folder are in
+ */
+int share_protected(const char *full);
+
 /* start listing a directory: 0, or -1 */
 int share_dir_open(const share_entry_t *dir, share_dir_t *at);
 

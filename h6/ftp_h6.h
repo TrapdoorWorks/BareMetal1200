@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
- * FTP to the stick's baremetal/ folder: see ftp_h6.c
+ * FTP to the USB stick: see ftp_h6.c
  */
 #ifndef FTP_H6_H
 #define FTP_H6_H
@@ -11,7 +11,7 @@
 #include "write_h6.h"
 
 /*
- * text: baremetal/api.txt as read (length bytes), and the server is on only if it has "ftp=on" and a "password=" of 8
+ * text: the network settings as read (length bytes), and the server is on only if it has "ftp=on" and a "password=" of 8
  * to 64 characters. raw: the stick, read and written; it is kept. Once, after h6_dosdir_store(h6_store(...)) if that
  * is called at all. 1 if the server is on
  */
@@ -25,8 +25,9 @@ int h6_ftp_uploading(void);
 
 /*
  * Is the machine using this file, or one in this folder: an attached hard drive, a disk in a floppy drive? Its sectors
- * must then not be freed or written. path: below baremetal/, UTF-8, '/' between the parts, in the stick's own names, as
- * a configuration writes it ("floppies/Game.adf"); compare ignoring case
+ * must then not be freed or written. path: UTF-8, '/' between the parts, in the stick's own names, as a configuration
+ * writes it: below baremetal/ ("floppies/Game.adf"), or from the top of the stick ("/Amiga/floppies/Game.adf"); each file
+ * has one name (share_canonical). Compare ignoring case
  */
 int h6_ftp_in_use(const char *path);
 /* 1 while the settings screen has a question or a file job open, and nothing should be changed under it */

@@ -3,7 +3,7 @@
  *
  * The network API on the machine: the socket, and what api/api.c asks of the machine (api_machine_t). Everything here
  * runs in the machine's loop with the chips' lock held, so it never waits for the network and does one small piece of
- * work each turn. Off unless baremetal/api.txt is on the stick at power on, with a password.
+ * work each turn. Off unless the network settings (netfile_h6.h) have it on, with a password.
  *
  * What the settings screen also does is asked of it (floppy_h6.c), so that there is one way of doing it and the screen
  * shows what has changed.
@@ -22,6 +22,7 @@
 #include "floppy_h6.h"
 #include "log_h6.h"
 #include "net.h"
+#include "netfile_h6.h"
 #include "net_host.h"
 #include "perf_h6.h"
 #include "setup_h6.h"
@@ -35,7 +36,6 @@ extern void *calloc(size_t n, size_t size);
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
 #define VERSION     H6_VERSION
-#define FILE_MOST   2048                /* of api.txt */
 #define SEND_MOST   4096                /* bytes given to the network a turn */
 #define LEAVING     2                   /* connections answered and waiting for the other end to close */
 #define LEAVE_MS    2000u
@@ -304,6 +304,8 @@ static int m_list(void *ctx, int what, char *to, uint32_t room, char *err)
         leaf = name;
         if (what == API_LIST_FLOPPIES) {        /* only those directly in floppies/, by file name */
             int deeper = 0;
+            if (name[0] == '/')                 /* not ours: /Amiga/floppies */
+                continue;
             leaf = name + sizeof "floppies/" - 1;
             for (const char *p = leaf; *p; p++)
                 deeper |= *p == '/';
@@ -587,14 +589,14 @@ static const api_machine_t machine = {
 
 /* ---- the sockets ---- */
 
-/* also after the settings were changed on the screen: all is closed, then opened again if api.txt says so */
+/* also after the settings were changed on the screen: all is closed, then opened again if the settings say so */
 void h6_api_start(void)
 {
-    static uint8_t text[FILE_MOST];
+    static char text[H6_NET_ROOM];
     static api_settings_t settings;
     static api_t *a;
     static uint8_t *room;
-    share_entry_t file;
+    int size;
 
     if (api) {
         if (client >= 0)
@@ -611,10 +613,9 @@ void h6_api_start(void)
         api = 0;
     }
     if (!usb_h6_disk_sectors() || share_open(h6_setup_raw) ||
-        share_lookup(0, "baremetal/api.txt", &file) != 1 || file.directory)
+        (size = h6_netfile_read(text)) <= 0)
         return;
-    if (file.size > FILE_MOST || share_read(&file, 0, text, (uint32_t)file.size) != (int32_t)file.size ||
-        !api_settings_parse(&settings, text, (uint32_t)file.size)) {
+    if (!api_settings_parse(&settings, text, (uint32_t)size)) {
         kprintf("[H6] API off\n");
         return;
     }
