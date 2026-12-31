@@ -46,6 +46,8 @@ void h6_dosdir_poll(uint32_t now_ms);
  * Read when the Amiga sets the boards up: call before that, at the start and after a reset. Not bootable at the start
  */
 void h6_dosdir_boot(int bootable, int priority);
+/* 1: the Amiga can change nothing on Shared:, 0 (as at the start): it can. The folders that are drives are not concerned */
+void h6_dosdir_read_only(int read_only);
 /*
  * A file the Amiga must not change, because something else writes its sectors (a hard drive or disk image in use): the
  * path from the stick's root, as share_canonical() names it. Neither it nor a folder it is in can then be written, deleted or renamed. 0 forgets all.

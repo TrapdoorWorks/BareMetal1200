@@ -132,6 +132,7 @@ typedef struct {
     uint32_t port_, volume_;
     uint32_t request;                       /* where its handler's request block is */
     int boot_priority;                      /* -128: not booted from */
+    int read_only;                          /* the configuration's wish, though the stick could be written */
 } volume_t;
 
 static volume_t volumes[VOLUMES] = { { .folder_path_ = FOLDER, .name = SHARED_NAME, .boot_priority = -128 } };
@@ -153,6 +154,12 @@ static uint32_t epoch;                      /* goes up with every change to the 
 static const h6_store_t *store;
 static char kept[KEPT][PATH_MOST];
 static int keeping, keep_all;
+
+/* may the Amiga change what is on this volume? */
+static int writable(void)
+{
+    return store && !V->read_only;
+}
 
 static uintptr_t memory_zero;
 static uint32_t memory_top = 0xa00000;
@@ -615,7 +622,7 @@ static uint32_t disk_info(uint32_t b)
         busy |= object[i].kind != FREE;
 
     uint64_t size = 0, room = 0;
-    uint32_t blocks = 0x10000, used = 0x10000;      /* read-only: full, as a disk that takes nothing more is */
+    uint32_t blocks = 0x10000, used = 0x10000;      /* nothing to write it with: full, as a disk that takes nothing more is */
     if (store && !store->space(&size, &room)) {
         size /= 512;
         room /= 512;
@@ -624,7 +631,7 @@ static uint32_t disk_info(uint32_t b)
     }
 
     zero(d, INFO_SIZE);
-    put32(d + 8, store ? 82 : 80);          /* id_DiskState: validated, or write protected */
+    put32(d + 8, writable() ? 82 : 80);          /* id_DiskState: validated, or write protected */
     put32(d + 12, blocks);                  /* id_NumBlocks */
     put32(d + 16, used);                    /* id_NumBlocksUsed */
     put32(d + 20, 512);
@@ -718,7 +725,7 @@ static uint32_t may(const char *path)
 {
     char full[2 * PATH_MOST];
 
-    if (!store)
+    if (!writable())
         return WRITE_PROTECTED;
     for (const char *p = path; *p; p++)
         if (*p == '?')                          /* share_h6.c's stand-in: the writer could not find the name */
@@ -1543,7 +1550,7 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
     case ACTION_FINDINPUT:
     case ACTION_FINDOUTPUT:
     case ACTION_FINDUPDATE:
-        if (!store && type != ACTION_FINDINPUT)
+        if (!writable() && type != ACTION_FINDINPUT)
             error = WRITE_PROTECTED;
         else
             error = open_file(type, arg[0], arg[1], arg[2]);
@@ -1616,7 +1623,7 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
     case ACTION_SET_FILE_SIZE:
         failed = DOSTRUE;
         o = keyed(arg[0], OPEN);
-        if (!store)
+        if (!writable())
             error = WRITE_PROTECTED;
         else if (!o)
             error = INVALID_LOCK;
@@ -1627,30 +1634,30 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         break;
 
     case ACTION_DELETE_OBJECT:
-        error = store ? delete_object(arg[0], arg[1]) : WRITE_PROTECTED;
+        error = writable() ? delete_object(arg[0], arg[1]) : WRITE_PROTECTED;
         break;
 
     case ACTION_CREATE_DIR:
-        error = store ? create_dir(request, arg[0], arg[1], &res1) : WRITE_PROTECTED;
+        error = writable() ? create_dir(request, arg[0], arg[1], &res1) : WRITE_PROTECTED;
         break;
 
     case ACTION_RENAME_OBJECT:
-        error = store ? rename_object(arg[0], arg[1], arg[2], arg[3]) : WRITE_PROTECTED;
+        error = writable() ? rename_object(arg[0], arg[1], arg[2], arg[3]) : WRITE_PROTECTED;
         break;
 
     case ACTION_SET_PROTECT:
     case ACTION_SET_DATE:
     case ACTION_SET_COMMENT:
-        error = store ? set_object(type, arg[1], arg[2], arg[3]) : WRITE_PROTECTED;
+        error = writable() ? set_object(type, arg[1], arg[2], arg[3]) : WRITE_PROTECTED;
         break;
 
     case ACTION_RENAME_DISK:
-        error = store ? rename_volume(arg[0]) : WRITE_PROTECTED;
+        error = writable() ? rename_volume(arg[0]) : WRITE_PROTECTED;
         break;
 
     case ACTION_MAKE_LINK:
     case ACTION_SET_OWNER:
-        error = store ? ACTION_NOT_KNOWN : WRITE_PROTECTED;
+        error = writable() ? ACTION_NOT_KNOWN : WRITE_PROTECTED;
         break;
 
     default:
@@ -1802,6 +1809,11 @@ void h6_dosdir_store(const h6_store_t *s)
 void h6_dosdir_boot(int bootable, int priority)
 {
     volumes[0].boot_priority = !bootable ? -128 : priority < -127 ? -127 : priority > 127 ? 127 : priority;
+}
+
+void h6_dosdir_read_only(int read_only)
+{
+    volumes[0].read_only = read_only;
 }
 
 int h6_dosdir_keep(const char *path)

@@ -826,6 +826,38 @@ static void whole_stick(void)
     h6_dosdir_folder("baremetal/shared");
 }
 
+/* the configuration says read-only, on a stick that can be written; then again as before */
+static void read_only(void)
+{
+    static const uint32_t writes[] = { 9, 16, 17, 21, 22, 28, 34, 1004, 1006, 1021, 1036 };
+
+    start(0);
+    h6_dosdir_store(teststore(rw));
+    h6_dosdir_read_only(1);
+    startup_ok();
+    memcpy(pristine, image, (size_t)SECTORS * 512);
+    for (unsigned i = 0; i < sizeof writes / sizeof *writes; i++)
+        CHECK(send(writes[i], 0, 0, 0) == 0 && res2 == 214);
+    CHECK(!wr_open(1006, "new") && res2 == 214);
+    CHECK(!wr_open(1004, "sub/inner") && res2 == 214);
+    CHECK(!send(16, 0, bstr_at("empty"), 0) && res2 == 214);
+    CHECK(!send(22, 0, bstr_at("drawer"), 0) && res2 == 214);
+    CHECK(!rename_to("empty", "full") && res2 == 214);
+    uint32_t f = open_in(0, "sub/inner");
+    CHECK(f && send('R', f, BUFFER, 2000) == 1000 && data_is(8, 0, 1000, 1000));
+    CHECK(send('W', f, BUFFER, 10) == 0xffffffffu && res2 == 214);
+    CHECK(send(1022, f, 0, 0) == 0xffffffffu && res2 == 214);
+    CHECK(send(1007, f, 0, 0));
+    CHECK(send(25, FIB >> 2, 0, 0) && peek(FIB + 8) == 80);         /* "Info": read only, and with its real size */
+    CHECK(peek(FIB + 12) != 0x10000 && peek(FIB + 16) < peek(FIB + 12));
+    CHECK(!memcmp(pristine, image, (size_t)SECTORS * 512));
+    h6_dosdir_read_only(0);
+    CHECK(send(25, FIB >> 2, 0, 0) && peek(FIB + 8) == 82);
+    uint32_t made = send(22, 0, bstr_at("drawer"), 0);
+    CHECK(made && send(15, made, 0, 0));
+    h6_dosdir_store(0);
+}
+
 int main(int argc, char **argv)
 {
     h6_queue_init(queued_write, queued_flush);
@@ -841,6 +873,7 @@ int main(int argc, char **argv)
     board();
     writing();
     whole_stick();
+    read_only();
     for (int exfat = 0; exfat < 2; exfat++) {
         scripted(exfat);
         if (!exfat)                     /* the test's exFAT image takes no new files */

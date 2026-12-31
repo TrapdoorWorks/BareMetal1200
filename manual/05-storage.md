@@ -88,4 +88,11 @@ write its `.vhd`.
 A folder on the stick, named by a configuration's `shared=` key (by default `shared`), is exposed to the Amiga as the
 AmigaDOS volume `Shared:`. The Amiga can read and write it: it changes the real files on the stick, so keep copies of
 what matters. With `shared=/` it is the whole stick, except that the app folder and `trapdoor/config` are not shown (they hold
-the network's passwords), and `THEA1200` and `trapdoor/boot` cannot be changed. `sharedboot` sets its priority as a boot device; by default it cannot be booted from.
+the network's passwords), and `THEA1200` and `trapdoor/boot` cannot be changed.
+
+To let the Amiga read but not change it, set **Shared access** on the Drives tab of Settings to **read only**
+(`sharedreadonly=on`): AmigaDOS then says the volume is write protected. It is for `Shared:` alone: hard drives, floppies
+and a folder used as Device 0 or 1 are still written, also when they lie in the shared folder. It takes effect at the
+next start.
+
+`sharedboot` sets its priority as a boot device; by default it cannot be booted from.

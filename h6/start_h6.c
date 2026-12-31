@@ -1340,6 +1340,7 @@ static void setup_devices(void)
         folder[0] = 0;
     h6_dosdir_folder(folder);
     h6_dosdir_boot(folder[0] && config->sharedboot != -128, config->sharedboot);
+    h6_dosdir_read_only(config->sharedreadonly);
     /* Device 0 and 1 where they are folders: DH0: and DH1: */
     for (int unit = 0; unit < H6_IDE_DRIVES; unit++) {
         static char drive[H6_CONFIG_PATH_MAX + 16];

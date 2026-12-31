@@ -17,7 +17,8 @@ of the stick if they start with `/` (see Storage).
     floppydrives=2
     floppyspeed=1                    1, 2, 4, 8: how many times a real drive's speed floppies are read at
     video=pal
-    shared=shared                    a folder, the volume Shared: in AmigaDOS
+    shared=shared                    a folder, the volume Shared: in AmigaDOS; / is the whole stick
+    sharedreadonly=off               on: the Amiga cannot change what is in Shared:
     graphicscard=on                  on, off
     fastmem=8                        0, 8
     stereo=100                       0 to 100
@@ -87,7 +88,7 @@ Opening Settings... for a configuration shows four tabs:
 | Tab | Covers |
 |---|---|
 | System | Kickstart, extended ROM, PAL/NTSC, graphics card, fast memory, floppy drive count, port 0/port 1 assignment, CPU speed |
-| Drives | hard drives (Device 0 and 1), the `Shared:` folder and its boot priority, floppy speed, floppies DF0-DF3 |
+| Drives | hard drives (Device 0 and 1), the `Shared:` folder, its access and boot priority, floppy speed, floppies DF0-DF3 |
 | Sound | stereo separation, floppy and hard drive sound effect volumes |
 | Network | the `network` on/off toggle, with a live status line for whatever Ethernet adapter is attached (see Networking) |
 

@@ -92,7 +92,7 @@ static int same(const h6_config_t *a, const h6_config_t *b)
     return equal(a->kickstart, b->kickstart) && equal(a->extrom, b->extrom) && equal(a->harddrive, b->harddrive) && equal(a->harddrive1, b->harddrive1) && equal(a->df0, b->df0) &&
            equal(a->df1, b->df1) && equal(a->df2, b->df2) && equal(a->df3, b->df3) &&
            a->floppydrives == b->floppydrives && a->ntsc == b->ntsc && equal(a->shared, b->shared) && a->graphicscard == b->graphicscard &&
-           a->sharedboot == b->sharedboot && a->fastmem == b->fastmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1 &&
+           a->sharedboot == b->sharedboot && a->sharedreadonly == b->sharedreadonly && a->fastmem == b->fastmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1 &&
            a->cpuspeed == b->cpuspeed && a->floppyspeed == b->floppyspeed && a->network == b->network;
 }
 
@@ -159,6 +159,8 @@ int h6_config_format(const h6_config_t *c, char *text, uint32_t room)
         add_line(&t, "cpuspeed", c->cpuspeed == H6_CPU_A500 ? "a500" : "a1200");
     if (c->floppyspeed != 1)
         add_number(&t, "floppyspeed", c->floppyspeed);
+    if (c->sharedreadonly)
+        add_line(&t, "sharedreadonly", "on");
     n = finish(&t);
     if (n < 0)
         return -1;

@@ -1105,8 +1105,12 @@ int main(int argc, char **argv)
     loaded.df0[0] = 0, loaded.floppydrives = 1;
     h6_menu_close(), poll(), h6_menu_open(), poll();
     key(RETURN, 0), key(TAB, 0);        /* Settings, its Drives page */
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 3; i++)
         key(DOWN, 0);
+    key(RETURN, 0);                     /* Shared access: to read only */
+    picture("shared-access");
+    key(DOWN, 0), key(RETURN, 0);
+    key(DOWN, 0), key(DOWN, 0);
     key(RETURN, 0);                     /* Floppy speed: from 1x to 4x */
     picture("floppy-speed");
     key(DOWN, 0), key(DOWN, 0), key(RETURN, 0);
@@ -1119,7 +1123,12 @@ int main(int argc, char **argv)
     memset(&asked, 0, sizeof asked);
     key(RETURN, 0);
     CHECK(!strcmp(asked.df0, "/Amiga/floppies/Disk 06.adf"));
-    CHECK(asked.floppyspeed == 4);
+    CHECK(asked.floppyspeed == 4 && asked.sharedreadonly == 1);
+    /* with four drives, the most rows there are */
+    loaded.floppydrives = 4;
+    h6_menu_close(), poll(), h6_menu_open(), poll();
+    key(RETURN, 0), key(TAB, 0);
+    picture("drives-four");
     key(ESC, 0), key(ESC, 0);
     configs_there = 0;
     tree = 1;

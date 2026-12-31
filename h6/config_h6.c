@@ -15,7 +15,8 @@
  *     floppydrives=2
  *     floppyspeed=1                    1, 2, 4, 8: how many times a real drive's speed floppies are read at
  *     video=pal
- *     shared=shared                    a folder, the read-only volume Shared: in AmigaDOS
+ *     shared=shared                    a folder, the volume Shared: in AmigaDOS; / is the whole stick
+ *     sharedreadonly=off               on: the Amiga cannot change what is in it
  *     graphicscard=on                  on, off
  *     fastmem=8                        0, 8
  *     stereo=100                       0 to 100
@@ -253,10 +254,10 @@ static int key_is(const line_t *line, const char *key)
 
 /* ---- a configuration ---- */
 
-enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, FLOPPYSPEED, KEYS };
+enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, FLOPPYSPEED, SHAREDREADONLY, KEYS };
 
 static const char *const keys[KEYS] = {
-    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom", "floppyspeed"
+    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom", "floppyspeed", "sharedreadonly"
 };
 
 void h6_config_defaults(h6_config_t *c)
@@ -265,6 +266,7 @@ void h6_config_defaults(h6_config_t *c)
     c->floppydrives = 2;
     c->floppyspeed = 1;
     c->sharedboot = -128;
+    c->sharedreadonly = 0;
     c->ntsc = 0;
     c->graphicscard = 1;
     c->fastmem = 8;
@@ -362,6 +364,11 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
         if (!equal(value, "on") && !equal(value, "off"))
             return fail_line(err, errlen, line, "graphicscard must be on or off", "", "");
         c->graphicscard = equal(value, "on");
+        return 0;
+    case SHAREDREADONLY:
+        if (!equal(value, "on") && !equal(value, "off"))
+            return fail_line(err, errlen, line, "sharedreadonly must be on or off", "", "");
+        c->sharedreadonly = equal(value, "on");
         return 0;
     case NETWORK:
         if (!equal(value, "on") && !equal(value, "off"))

@@ -266,6 +266,10 @@ static void parser(void)
     CHECK(!parse("cpuspeed=a500\n", &c) && c.cpuspeed == H6_CPU_A500);
     CHECK(!parse("cpuspeed=full\n", &c) && c.cpuspeed == H6_CPU_FULL);
     CHECK(!parse("cpuspeed=\n", &c) && c.cpuspeed == H6_CPU_FULL);
+    CHECK(!parse("", &c) && !c.sharedreadonly);
+    CHECK(!parse("sharedreadonly=on\n", &c) && c.sharedreadonly == 1);
+    CHECK(!parse("sharedreadonly=off\n", &c) && !c.sharedreadonly);
+    refused("sharedreadonly=1\n", "on or off");
     CHECK(!parse("", &c) && c.floppyspeed == 1);
     CHECK(!parse("floppyspeed=1\n", &c) && c.floppyspeed == 1);
     CHECK(!parse("floppyspeed=8\n", &c) && c.floppyspeed == 8);
