@@ -17,6 +17,7 @@
  *     video=pal
  *     shared=shared                    a folder, the volume Shared: in AmigaDOS; / is the whole stick
  *     sharedreadonly=off               on: the Amiga cannot change what is in it
+ *     cd=cdroms/disc.iso               a CD image, read-only as CD0:; absent or empty: no CD drive
  *     graphicscard=on                  on, off
  *     fastmem=8                        0, 8
  *     stereo=100                       0 to 100
@@ -254,15 +255,15 @@ static int key_is(const line_t *line, const char *key)
 
 /* ---- a configuration ---- */
 
-enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, FLOPPYSPEED, SHAREDREADONLY, KEYS };
+enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, FLOPPYSPEED, SHAREDREADONLY, CD, KEYS };
 
 static const char *const keys[KEYS] = {
-    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom", "floppyspeed", "sharedreadonly"
+    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom", "floppyspeed", "sharedreadonly", "cd"
 };
 
 void h6_config_defaults(h6_config_t *c)
 {
-    c->kickstart[0] = c->extrom[0] = c->harddrive[0] = c->harddrive1[0] = c->df0[0] = c->df1[0] = c->df2[0] = c->df3[0] = c->shared[0] = 0;
+    c->kickstart[0] = c->extrom[0] = c->harddrive[0] = c->harddrive1[0] = c->df0[0] = c->df1[0] = c->df2[0] = c->df3[0] = c->shared[0] = c->cd[0] = 0;
     c->floppydrives = 2;
     c->floppyspeed = 1;
     c->sharedboot = -128;
@@ -324,9 +325,10 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
     case DF1:
     case DF2:
     case DF3:
+    case CD:
     case SHARED: {
         char *to = key == KICKSTART ? c->kickstart : key == EXTROM ? c->extrom : key == HARDDRIVE ? c->harddrive : key == HARDDRIVE1 ? c->harddrive1 : key == DF0 ? c->df0 :
-                   key == DF1 ? c->df1 : key == DF2 ? c->df2 : key == DF3 ? c->df3 : c->shared;
+                   key == DF1 ? c->df1 : key == DF2 ? c->df2 : key == DF3 ? c->df3 : key == CD ? c->cd : c->shared;
         const char *fault = path_fault(value);
         if (fault)
             return fail_line(err, errlen, line, keys[key], " ", fault);
@@ -578,6 +580,27 @@ static int check_floppy(const char *key, const char *path, char *err, uint32_t e
     return 0;
 }
 
+/* what h6_iso_open() (iso_h6.c) asks first: an ISO 9660 descriptor in the 17th sector */
+static int check_cd(const char *path, char *err, uint32_t errlen)
+{
+    static uint8_t head[12];
+    share_entry_t file;
+    int raw;
+
+    if (want_file("cd", path, &file, err, errlen))
+        return -1;
+    if (share_read(&file, 0, head, sizeof head) != (int32_t)sizeof head)
+        return fail(err, errlen, "cd: not a CD image (.iso)", "", "");
+    raw = !head[0] && head[11] == 0;            /* the start of each sector of a .bin */
+    for (int i = 1; i < 11; i++)
+        raw &= head[i] == 0xff;
+    if (raw)
+        return fail(err, errlen, "cd: that is a raw (.bin) image: convert it to .iso", "", "");
+    if (share_read(&file, 16 * 2048, head, 6) != 6 || !same(head + 1, "CD001"))
+        return fail(err, errlen, "cd: not a CD image (.iso)", "", "");
+    return 0;
+}
+
 /* is there a NAME.avhd beside this NAME.vhd (checkpoint_h6.c) */
 static int has_checkpoint(const char *path)
 {
@@ -701,6 +724,8 @@ int h6_config_validate(const h6_config_t *c, int to_run, char *err, uint32_t err
             return fail(err, errlen, "shared: ", r == 1 ? "that is a file, not a folder" : "that folder is not on the stick",
                         "");
     }
+    if (c->cd[0] && check_cd(c->cd, err, errlen))
+        return -1;
     return 0;
 }
 

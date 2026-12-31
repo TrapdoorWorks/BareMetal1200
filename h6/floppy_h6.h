@@ -76,7 +76,7 @@ int h6_menu_poll(volatile uint32_t *tv);
  * err gets a reason; the results below 0 are api.h's
  */
 enum { H6_MENU_OK = 0, H6_MENU_BAD = -1, H6_MENU_NOT_FOUND = -2, H6_MENU_CONFLICT = -3 };
-enum { H6_MENU_ROMS, H6_MENU_HARDFILES, H6_MENU_FLOPPIES, H6_MENU_FOLDERS };
+enum { H6_MENU_ROMS, H6_MENU_HARDFILES, H6_MENU_FLOPPIES, H6_MENU_FOLDERS, H6_MENU_DISCS };
 
 /* 1 while the screen has an unsaved edit, a question or a file job open */
 int h6_menu_busy(void);
@@ -88,6 +88,11 @@ const char *h6_menu_disk(int drive);
 void h6_menu_mount(int drive, const share_entry_t *file, const void *image, uint32_t size);
 /* 0, or -1: the disk cannot be saved and stays in (not with discard) */
 int h6_menu_eject(int drive, int discard);
+
+/* the disc in CD0: as a configuration names it, "" for none; and another in the running Amiga, or none, as
+ * h6_dosdir_cd_change() (1: there is no drive) */
+const char *h6_menu_cd(void);
+int h6_menu_cd_change(const char *path);
 
 /* the files the screen offers for a setting, H6_MENU_ROMS and so on: look again, then one of them (not sorted) */
 int h6_menu_offer(int what);

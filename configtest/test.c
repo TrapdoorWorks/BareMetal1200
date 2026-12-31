@@ -270,7 +270,9 @@ static void parser(void)
     CHECK(!parse("sharedreadonly=on\n", &c) && c.sharedreadonly == 1);
     CHECK(!parse("sharedreadonly=off\n", &c) && !c.sharedreadonly);
     refused("sharedreadonly=1\n", "on or off");
-    CHECK(!parse("", &c) && c.floppyspeed == 1);
+    CHECK(!parse("cd=/Amiga/cdroms/a.iso\n", &c) && !strcmp(c.cd, "/Amiga/cdroms/a.iso"));
+    refused("cd=../a.iso\n", ". or ..");
+    CHECK(!parse("", &c) && c.floppyspeed == 1 && !c.cd[0]);
     CHECK(!parse("floppyspeed=1\n", &c) && c.floppyspeed == 1);
     CHECK(!parse("floppyspeed=8\n", &c) && c.floppyspeed == 8);
     CHECK(!parse("floppyspeed=\n", &c) && c.floppyspeed == 1);
@@ -552,6 +554,8 @@ static void stick(void)
     valid(KICK "extrom=roms/ext.rom\n");
     valid(KICK "extrom=roms/small-ext.rom\n");
     valid(KICK "extrom=\n");
+    invalid(KICK "cd=none.iso\n", "cd: baremetal/none.iso is not on the stick");
+    invalid(KICK "cd=a.adf\n", "cd: not a CD image");
     invalid(KICK "extrom=roms/none.rom\n", "extrom: baremetal/roms/none.rom is not on the stick");
     invalid(KICK "extrom=roms/short.rom\n", "extrom: the ROM must be 256 KB or 512 KB");
     invalid(KICK "extrom=roms/usual.rom\n", "extrom: the ROM must be 256 KB or 512 KB");

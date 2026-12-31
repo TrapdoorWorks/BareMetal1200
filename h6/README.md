@@ -102,6 +102,10 @@ that actually runs, at the next reset. With no usable configuration the machine 
   `dosdir_h6.c` answers them, treating every address from the Amiga as untrusted and reading/writing its memory a
   byte at a time big-endian-first (so it also builds on a PC, `dirtest/`). Writable only if `h6_dosdir_store()` was
   given an `h6_store_t` (backed by `store_h6.c`); otherwise read-only.
+- **`iso_h6.c`** — reads an ISO 9660 image (Rock Ridge, Joliet) on the stick for the volume behind `CD0:`, which
+  `dosdir_h6.c` serves like its folders, read-only. The handler asks once a second whether the disc was changed and
+  then takes the old volume off AmigaDOS's list and adds the new one. Tests: `isotest/`, `dirtest/`, and
+  `dev/cdtest.sh` with the real Kickstart in QEMU.
 
 ## Hard drive (Gayle/IDE)
 

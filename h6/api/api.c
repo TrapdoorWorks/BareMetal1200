@@ -15,7 +15,8 @@
  *   GET  /v1/drives                   the floppy drives, and under "hardDrives" hd0 and hd1 with their checkpoints
  *   PUT  /v1/drives/dfN:mount?image=NAME, :remove[?discard=1]
  *   PUT  /v1/drives/hdN:checkpoint[?size=MB], :revert, :merge         only with the Amiga off
- *   GET  /v1/floppies, /v1/roms, /v1/hardfiles, /v1/shared
+ *   PUT  /v1/drives/cd0:mount?image=PATH, :remove   PATH as /v1/cdroms has them. In /v1/drives it is "cdDrive", if there
+ *   GET  /v1/floppies, /v1/roms, /v1/hardfiles, /v1/shared, /v1/cdroms
  *   PUT  /v1/floppies/NAME:new, :copy?to=NAME, :rename?to=NAME; DELETE /v1/floppies/NAME
  *   the same below /v1/hardfiles/, :new?size=MB (&ready=0: a partition table only, not formatted), :newfolder and :tovhd (an .hdf); GET /v1/hardfiles:job while a file is written
  *   GET  /v1/configs
@@ -274,6 +275,39 @@ static int plain_text(const char *utf, char out[API_NAME_MAX + 1])
     return !n || out[0] == '.' ? -1 : 0;
 }
 
+/* a path as a configuration has it, each part a plain name: 0, or -1 */
+static int path_text(const char *utf, char out[API_PATH_MAX + 1])
+{
+    char part[2 * API_NAME_MAX + 1], plain[API_NAME_MAX + 1];
+    uint32_t used = 0;
+
+    if (*utf == '/')
+        out[used++] = *utf++;
+    for (;;) {
+        uint32_t n = 0;
+        for (; *utf && *utf != '/'; utf++) {
+            if (n == sizeof part - 1)
+                return -1;
+            part[n++] = *utf;
+        }
+        part[n] = 0;
+        if (plain_text(part, plain))
+            return -1;
+        for (n = 0; plain[n]; n++) {
+            if (used == API_PATH_MAX)
+                return -1;
+            out[used++] = plain[n];
+        }
+        if (!*utf)
+            break;
+        if (used == API_PATH_MAX)
+            return -1;
+        out[used++] = *utf++;
+    }
+    out[used] = 0;
+    return 0;
+}
+
 /* the same, percent-encoded */
 static int plain_name(const char *from, uint32_t length, char out[API_NAME_MAX + 1])
 {
@@ -437,6 +471,13 @@ static void call_drives(api_t *a)
         raw(&j, "}");
     }
     raw(&j, "]");
+    char cd[API_PATH_MAX + 1] = "";
+    if (a->machine->cd_info(a->ctx, cd)) {
+        cd[API_PATH_MAX] = 0;
+        raw(&j, ",\"cdDrive\":{\"image\":");
+        string(&j, cd);
+        raw(&j, "}");
+    }
     send_json(a, &j);
 }
 
@@ -636,8 +677,36 @@ static void call_hd(api_t *a, const char *rest)
     result(a, a->machine->checkpoint(a->ctx, rest[2] - '0', action, mb, err), err);
 }
 
+static void call_cd(api_t *a, const char *verb)
+{
+    char utf[2 * API_PATH_MAX + 1], path[API_PATH_MAX + 1], err[API_ERR_MAX];
+
+    path[0] = 0;
+    if (!equal(verb, "mount") && !equal(verb, "remove")) {
+        reply(a, 404, "no such call");
+        return;
+    }
+    if (!a->machine->cd_info(a->ctx, path)) {
+        reply(a, 404, "there is no CD drive: it comes with cd= in the configuration, at the next start");
+        return;
+    }
+    path[0] = 0;
+    if (equal(verb, "mount") && (http_query(a->http.query, "image", utf, sizeof utf) < 0 || path_text(utf, path))) {
+        reply(a, 400, "image= must be a CD image as /v1/cdroms names it");
+        return;
+    }
+    if (screen_busy(a))
+        return;
+    err[0] = 0;
+    result(a, a->machine->cd_change(a->ctx, path, err), err);
+}
+
 static void call_drive(api_t *a, const char *rest)
 {
+    if (rest[0] == 'c' && rest[1] == 'd' && rest[2] == '0' && rest[3] == ':' && a->http.method == HTTP_PUT) {
+        call_cd(a, rest + 4);
+        return;
+    }
     if (rest[0] == 'h' && rest[1] == 'd') {
         call_hd(a, rest);
         return;
@@ -1051,6 +1120,8 @@ static void dispatch(api_t *a, uint32_t now_ms)
         call_list(a, API_LIST_HARDFILES, "hardfiles");
     else if (get && equal(path, "/v1/shared"))
         call_list(a, API_LIST_SHARED, "shared");
+    else if (get && equal(path, "/v1/cdroms"))
+        call_list(a, API_LIST_CDROMS, "cdroms");
     else if (get && equal(path, "/v1/configs"))
         call_list(a, API_LIST_CONFIGS, "configs");
     else if (get && equal(path, "/v1/screen"))

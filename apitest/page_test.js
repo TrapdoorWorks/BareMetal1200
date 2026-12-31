@@ -61,12 +61,12 @@ async function fetch(url, options) {
     if (url === "/v1/configs")
         return answer(200, { configs: machine.configs, errors: [] });
     if (url === "/v1/drives")
-        return answer(200, { drives: machine.drives.map((d) => ({ ...d })), hardDrives: machine.hard, errors: [] });
+        return answer(200, { drives: machine.drives.map((d) => ({ ...d })), hardDrives: machine.hard, cdDrive: machine.cd, errors: [] });
     if (url === "/v1/floppies")
         return answer(200, { floppies: ["Game disk1.adf", "Game disk2.adf"], errors: [] });
     if (url === "/v1/roms")
         return answer(200, { roms: ["roms/kick31.rom"], errors: [] });
-    if (url === "/v1/hardfiles" || url === "/v1/shared")
+    if (url === "/v1/hardfiles" || url === "/v1/shared" || url === "/v1/cdroms")
         return answer(200, { [url.slice(4)]: [], errors: [] });
     if (options.method === "GET" && url.startsWith("/v1/configs/"))
         return answer(200, { name: "x", text: machine.text, errors: [] });
@@ -132,11 +132,19 @@ async function press(label, which = 0, root = ids.view) {
     assert(calls[1].url === "/v1/drives/df1:mount?image=Game%20disk1.adf");
     assert(page.settings() === null);
 
+    /* another disc goes into the running Amiga too, if it has the drive; else it is for the next start */
+    await press("Settings...");
+    page.settings().cd = "/Amiga/cdroms/One.iso";
+    calls.length = 0;
+    await press("OK");
+    assert(calls[0].body.endsWith("cd=/Amiga/cdroms/One.iso\n") && !calls.some((c) => c.url.includes("cd0")));
+    assert(ids.note.textContent.includes("CD0 changes at the next start"));
+
     /* the text is what the parser takes */
     const config = page.parseConfig("kickstart=a\r\nfloppyclick=on\nsharedboot=-5\n");
     assert(config.floppyclick === "60" && config.sharedboot === "-5");
     const text = page.formatConfig(page.parseConfig(""));
-    assert(!text.includes("sharedboot") && !text.includes("cpuspeed") && !text.includes("floppyspeed") && !text.includes("sharedreadonly") && text.startsWith("kickstart=\nharddrive=\n"));
+    assert(!text.includes("sharedboot") && !text.includes("cpuspeed") && !text.includes("floppyspeed") && !text.includes("sharedreadonly") && !text.includes("cd=") && text.startsWith("kickstart=\nharddrive=\n"));
     assert(page.formatConfig(page.parseConfig("sharedreadonly=on\n")).endsWith("sharedreadonly=on\n"));
     assert(page.formatConfig(page.parseConfig("floppyspeed=4\n")).endsWith("floppyspeed=4\n"));
     assert(page.nextDisk("floppies/Game disk2.adf") === "floppies/Game disk1.adf");

@@ -9,6 +9,7 @@ Everything is in the app folder, `trapdoor\apps\baremetal1200\` on the USB stick
     floppies/        floppy disk images (.adf)
     configs/         named configurations (NAME.cfg) and default.txt
     shared/          the folder the Amiga sees as Shared:
+    cdroms/          CD images, .iso
 
 Make the folders you need. A configuration's paths (`kickstart=`, `harddrive=`, `df0=`, `shared=`, and so on) are
 relative to the app folder. A path that starts with `/` is from the top of the stick instead.
@@ -17,7 +18,7 @@ relative to the app folder. A path that starts with `/` is from the top of the s
 
 These places at the top of the stick are offered in the settings' lists too:
 
-    Amiga/roms/, Amiga/harddrives/, Amiga/floppies/, Amiga/shared/     yours, for Linux and BareMetal1200 alike
+    Amiga/roms/, Amiga/harddrives/, Amiga/floppies/, Amiga/shared/, Amiga/cdroms/     yours, for Linux and BareMetal1200 alike
     THEA1200/Kickstarts/                                               the stock system's: only read
     thea1200_system.vhd, thea1200_work.vhd (or .hdf)                   the stock system's drives
 
@@ -82,6 +83,20 @@ them.
 For a `.vhd` drive, with the Amiga off, the Storage tab can take a checkpoint, go back to it (Revert) or keep the
 changes (Merge). Changes go into `NAME.avhd` beside the drive. While a drive has a checkpoint, do not let anything else
 write its `.vhd`.
+
+## CD images
+
+A configuration's `cd=` key (**CD0** on the Drives tab of Settings) names a CD image, an `.iso` file in `cdroms/` or
+`/Amiga/cdroms/`. The Amiga has it as the drive `CD0:`, under the disc's own name on Workbench. Nothing needs installing,
+but it needs Kickstart 2.0 or later. Long names (Rock Ridge, Joliet) and Amiga protection bits are kept. It is read-only.
+
+The disc can be changed or ejected while the Amiga runs: in the list below the floppy drives, in Settings, or from the
+web page. Workbench notices within about a second. Programs that still have a file of the old disc open get an error for
+it. The drive itself is there only if the configuration named a CD when the Amiga started; if it did not, choose one and
+start again.
+
+It is a drive for files, not a whole CD drive: no CD32 or CDTV games, no audio tracks, no starting from a CD, and no access
+for programs that want a SCSI device. A `.bin`/`.cue` image has to be converted to `.iso` first.
 
 ## The Shared: volume
 

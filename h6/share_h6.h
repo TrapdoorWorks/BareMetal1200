@@ -87,6 +87,12 @@ int share_dir_open(const share_entry_t *dir, share_dir_t *at);
 /* the next name in it: 1, or 0 at the end, or -1 on trouble (then every further call is -1 too) */
 int share_dir_next(share_dir_t *at, share_entry_t *out);
 
+/*
+ * For a big file that will be read here and there: look once whether it lies in one piece, and then its clusters need not
+ * be followed from the start each time. Changes nothing but what is remembered in file
+ */
+void share_settle(share_entry_t *file);
+
 /* read a file from a byte offset: how many bytes were read (less than asked only at the end), or -1 */
 int32_t share_read(const share_entry_t *file, uint64_t offset, void *data, uint32_t count);
 

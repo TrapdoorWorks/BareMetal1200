@@ -73,6 +73,7 @@ var TABS = [
         ["shared", "Shared folder", "shared"],
         ["sharedreadonly", "Shared access", [["off", "read and write"], ["on", "read only"]]],
         ["sharedboot", "Boot from Shared", [[NONE_BOOT, "no"], ["-5", "yes, priority -5"], ["0", "yes, priority 0"], ["5", "yes, priority 5"], ["10", "yes, priority 10"]]],
+        ["cd", "CD0", "cdroms"],
         ["floppyspeed", "Floppy speed", [["1", "1x, as a real drive"], ["2", "2x"], ["4", "4x"], ["8", "8x"]]],
         ["df0", "DF0", "floppies"],
         ["df1", "DF1", "floppies"],
@@ -94,9 +95,10 @@ var info = null;
 var configs = [];
 var drives = [];
 var hardDrives = [];
+var cdDrive = null;         /* the running Amiga's, if it has one */
 var hardTimer = 0;
 var cpSize = "256";
-var files = { roms: [], hardfiles: [], shared: [], floppies: [] };
+var files = { roms: [], hardfiles: [], shared: [], floppies: [], cdroms: [] };
 var settings = null;
 var chosen = "";            /* the marked configuration */
 var chosenConfig = null;    /* its settings as the stick has them */
@@ -112,7 +114,7 @@ function defaults() {
     return { kickstart: "", harddrive: "", harddrive1: "", df0: "", df1: "", df2: "", df3: "", floppydrives: "2",
              video: "pal", shared: "", sharedboot: NONE_BOOT, graphicscard: "on", network: "on", fastmem: "8",
              stereo: "100", floppyclick: "0", hardsound: "0", port0: "mouse", port1: "joystick", cpuspeed: "full",
-             floppyspeed: "1", sharedreadonly: "off" };
+             floppyspeed: "1", sharedreadonly: "off", cd: "" };
 }
 
 function parseConfig(text) {
@@ -138,10 +140,11 @@ function parseConfig(text) {
 function formatConfig(config) {
     var order = ["kickstart", "harddrive", "harddrive1", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared",
                  "sharedboot", "graphicscard", "network", "fastmem", "stereo", "floppyclick", "hardsound", "port0",
-                 "port1", "cpuspeed", "floppyspeed", "sharedreadonly"];
+                 "port1", "cpuspeed", "floppyspeed", "sharedreadonly", "cd"];
     return order.filter(function (key) {
         return !(key === "sharedboot" && config[key] === NONE_BOOT) && !(key === "cpuspeed" && config[key] === "full") &&
-               !(key === "floppyspeed" && config[key] === "1") && !(key === "sharedreadonly" && config[key] === "off");
+               !(key === "floppyspeed" && config[key] === "1") && !(key === "sharedreadonly" && config[key] === "off") &&
+               !(key === "cd" && config[key] === "");
     }).map(function (key) {
         return key + "=" + config[key] + "\n";
     }).join("");
@@ -190,6 +193,7 @@ function refresh() {
     }).then(function (data) {
         drives = data.drives;
         hardDrives = data.hardDrives || [];
+        cdDrive = data.cdDrive || null;
         var names = configs.map(function (c) { return c.name; });
         if (names.indexOf(chosen) < 0)
             chosen = names.indexOf(info.config) >= 0 ? info.config : names[0] || "";
@@ -198,7 +202,7 @@ function refresh() {
 }
 
 function loadFiles() {
-    return ["roms", "hardfiles", "shared", "floppies"].reduce(function (chain, kind) {
+    return ["roms", "hardfiles", "shared", "floppies", "cdroms"].reduce(function (chain, kind) {
         return chain.then(function () {
             return api("GET", "/v1/" + kind).then(function (data) { files[kind] = data[kind]; });
         });
@@ -282,6 +286,12 @@ function applyDisks(config) {
         else
             later.push("DF" + d);
     });
+    if (cdDrive && cdDrive.image !== config.cd)
+        chain = chain.then(function () {
+            return api("PUT", "/v1/drives/cd0:" + (config.cd ? "mount?image=" + encodeURIComponent(config.cd) : "remove"));
+        });
+    else if (!cdDrive && config.cd)
+        later.push("CD0");
     return chain.then(function () {
         return later.length ? "Saved. " + later.join(", ") + " changes at the next start." : "Saved.";
     });
@@ -300,6 +310,8 @@ function quickDisk(drive, path) {
         drives[drive].image = path;
         /* what is in the drives is part of what is saved */
         drives.forEach(function (d, n) { config["df" + n] = d.image; });
+        if (cdDrive)
+            config.cd = cdDrive.image;
         return api("PUT", configPath(chosen), formatConfig(config));
     }), "Saved.");
 }
@@ -359,6 +371,8 @@ function openSettings() {
         /* disks changed since the start belong to the running configuration's settings */
         if (running(chosen))
             drives.forEach(function (drive, d) { saved["df" + d] = drive.image; });
+            if (cdDrive)
+                saved.cd = cdDrive.image;
         edit = copy(saved);
         detail = 0;
         return "";

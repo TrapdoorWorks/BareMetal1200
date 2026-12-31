@@ -19,6 +19,7 @@
 #include "config_h6.h"
 #include "ecm_h6.h"
 #include "ftp_h6.h"
+#include "dosdir_h6.h"
 #include "floppy_h6.h"
 #include "log_h6.h"
 #include "net.h"
@@ -278,6 +279,31 @@ static int m_drive_eject(void *ctx, int drive, int discard, char *err)
                : API_OK;
 }
 
+static int m_cd_info(void *ctx, char *path)
+{
+    latin1(path, h6_menu_cd(), API_PATH_MAX + 1);
+    return h6_dosdir_cd_drive();
+}
+
+static int m_cd_change(void *ctx, const char *path, char *err)
+{
+    static char utf8[2 * API_PATH_MAX + 1];
+    uint32_t n = 0;
+
+    for (; *path; path++) {
+        uint8_t c = (uint8_t)*path;
+        if (c >= 0x80)
+            utf8[n++] = (char)(0xc0 | c >> 6);
+        utf8[n++] = (char)(c < 0x80 ? c : 0x80 | (c & 0x3f));
+    }
+    utf8[n] = 0;
+    if (n > H6_CONFIG_PATH_MAX)
+        return refuse(err, "that path is too long", API_BAD);
+    int r = h6_menu_cd_change(utf8);
+    return r < 0 ? refuse(err, "there is no such file, or it is not a CD image (.iso)", API_BAD) :
+           r ? refuse(err, "there is no CD drive", API_CONFLICT) : API_OK;
+}
+
 static int m_list(void *ctx, int what, char *to, uint32_t room, char *err)
 {
     static char names[CONFIGS][H6_CONFIG_NAME_MAX + 1];
@@ -296,7 +322,7 @@ static int m_list(void *ctx, int what, char *to, uint32_t room, char *err)
         return count;
     }
     int kind = what == API_LIST_ROMS ? H6_MENU_ROMS : what == API_LIST_HARDFILES ? H6_MENU_HARDFILES :
-               what == API_LIST_SHARED ? H6_MENU_FOLDERS : H6_MENU_FLOPPIES;
+               what == API_LIST_SHARED ? H6_MENU_FOLDERS : what == API_LIST_CDROMS ? H6_MENU_DISCS : H6_MENU_FLOPPIES;
     int n = h6_menu_offer(kind);
     for (int i = 0; i < n; i++) {
         const char *leaf;
@@ -570,6 +596,8 @@ static const api_machine_t machine = {
     .image_read = m_image_read,
     .drive_insert = m_drive_insert,
     .drive_eject = m_drive_eject,
+    .cd_info = m_cd_info,
+    .cd_change = m_cd_change,
     .list = m_list,
     .hd_info = m_hd_info,
     .checkpoint = m_checkpoint,

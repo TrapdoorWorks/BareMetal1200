@@ -86,7 +86,8 @@ enum {
     API_LIST_ROMS,                      /* paths below baremetal/, as a configuration has them: "roms/kick31.rom",
                                            or from the top of the stick, "/THEA1200/Kickstarts/kick31.rom" */
     API_LIST_HARDFILES,                 /* likewise "harddrives/system.vhd" */
-    API_LIST_SHARED                     /* likewise folders: "shared", "shared/games" */
+    API_LIST_SHARED,                    /* likewise folders: "shared", "shared/games" */
+    API_LIST_CDROMS                     /* likewise CD images: "cdroms/disc.iso" */
 };
 
 /* what the settings screen's Machine tab has. The passphrase, password and key are never given out */
@@ -129,6 +130,11 @@ typedef struct {
     /* empty the drive. Without discard, drive_ready() has just succeeded. With discard, what cannot be saved is thrown
      * away (h6_disk_eject() again if it refuses) */
     int (*drive_eject)(void *ctx, int drive, int discard, char *err);
+
+    /* 1 and the path of the image in CD0: (API_PATH_MAX + 1 bytes, as API_LIST_CDROMS has them; "" for none), or 0 if
+     * there is no CD drive. And another image into the running Amiga's drive, or with "" none */
+    int (*cd_info)(void *ctx, char *image);
+    int (*cd_change)(void *ctx, const char *path, char *err);
 
     /* API_LIST_*: the names one after another in to, each ended by a 0, sorted: how many (only whole names that fit in
      * room), or API_*. A folder that is not there is 0 */

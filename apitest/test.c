@@ -141,6 +141,25 @@ static int f_drive_insert(void *ctx, int d, const void *data, uint32_t size, cha
     snprintf(fake.image[d], sizeof fake.image[d], "floppies/%s", fake.opened);
     return API_OK;
 }
+static int cd_drive;
+static char cd_image[API_PATH_MAX + 1];
+static int f_cd_info(void *ctx, char *image)
+{
+    (void)ctx;
+    strcpy(image, cd_image);
+    return cd_drive;
+}
+static int f_cd_change(void *ctx, const char *path, char *err)
+{
+    (void)ctx;
+    CHECK(strlen(path) <= API_PATH_MAX && !strstr(path, "..") && !strchr(path, '\\'));
+    if (strstr(path, "bad")) {
+        strcpy(err, "not a CD image");
+        return API_BAD;
+    }
+    strcpy(cd_image, path);
+    return API_OK;
+}
 static int f_drive_eject(void *ctx, int d, int discard, char *err)
 {
     (void)ctx; (void)err;
@@ -152,13 +171,13 @@ static int f_drive_eject(void *ctx, int d, int discard, char *err)
 static int f_list(void *ctx, int what, char *to, uint32_t room, char *err)
 {
     static const char *const other[] = { "", "Game.adf\0Caf\xe9 2.adf\0", "roms/kick31.rom\0", "harddrives/system.vhd\0",
-                                         "shared\0shared/games\0" };
-    static const int counts[] = { 0, 2, 1, 1, 2 };
+                                         "shared\0shared/games\0", "/Amiga/cdroms/One.iso\0" };
+    static const int counts[] = { 0, 2, 1, 1, 2, 1 };
     uint32_t used = 0;
     int n = 0;
 
     (void)ctx; (void)err;
-    CHECK(what >= API_LIST_CONFIGS && what <= API_LIST_SHARED);
+    CHECK(what >= API_LIST_CONFIGS && what <= API_LIST_CDROMS);
     if (fake.list_many) {
         for (; n < fake.list_many && used + 101 <= room; n++) {
             memset(to + used, 1, 100);          /* the worst to escape */
@@ -365,6 +384,7 @@ static const api_machine_t machine = {
     .info = f_info, .busy = f_busy, .reset = f_reset, .reboot = f_reboot, .power = f_power,
     .drive_count = f_drive_count, .drive_info = f_drive_info, .drive_ready = f_drive_ready, .image_open = f_image_open,
     .image_read = f_image_read, .drive_insert = f_drive_insert, .drive_eject = f_drive_eject, .list = f_list,
+    .cd_info = f_cd_info, .cd_change = f_cd_change,
     .config_default = f_config_default, .config_read = f_config_read, .config_write = f_config_write,
     .config_delete = f_config_delete, .config_rename = f_config_rename, .config_start = f_config_start,
     .config_set_default = f_config_set_default, .log_read = f_log_read, .status = f_status, .mem_check = f_mem_check,
@@ -799,6 +819,20 @@ static void test_calls(void)
     CHECK(call("GET", "/v1/roms") == 200 && HAS("roms/kick31.rom"));
     CHECK(call("GET", "/v1/hardfiles") == 200 && HAS("harddrives/system.vhd"));
     CHECK(call("GET", "/v1/shared") == 200 && HAS("shared/games"));
+    CHECK(call("GET", "/v1/cdroms") == 200 && HAS("{\"cdroms\":[\"/Amiga/cdroms/One.iso\"]"));
+    CHECK(call("PUT", "/v1/drives/cd0:mount?image=a.iso") == 404);
+    CHECK(call("GET", "/v1/drives") == 200 && !HAS("cdDrive"));
+    cd_drive = 1;
+    CHECK(call("GET", "/v1/drives") == 200 && HAS("\"cdDrive\":{\"image\":\"\"}"));
+    CHECK(call("PUT", "/v1/drives/cd0:mount?image=%2FAmiga%2Fcdroms%2FCaf%C3%A9.iso") == 200);
+    CHECK(!strcmp(cd_image, "/Amiga/cdroms/Caf\xe9.iso"));
+    CHECK(call("GET", "/v1/drives") == 200 && HAS("\"cdDrive\":{\"image\":\"/Amiga/cdroms/Caf\xc3\xa9.iso\"}"));
+    CHECK(call("PUT", "/v1/drives/cd0:mount?image=../x.iso") == 400 && call("PUT", "/v1/drives/cd0:mount") == 400);
+    CHECK(call("PUT", "/v1/drives/cd0:mount?image=cdroms//x.iso") == 400);
+    CHECK(call("PUT", "/v1/drives/cd0:mount?image=bad.iso") == 400 && HAS("not a CD image"));
+    CHECK(call("PUT", "/v1/drives/cd0:eject") == 404 && call("GET", "/v1/drives/cd0:remove") == 404 && cd_image[0]);
+    CHECK(call("PUT", "/v1/drives/cd0:remove") == 200 && !cd_image[0]);
+    cd_drive = 0;
 
     /* configurations */
     CHECK(call("GET", "/v1/configs") == 200);

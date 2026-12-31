@@ -12,12 +12,18 @@
  * The stick is read through share_h6.c. It is written only through the h6_store_t given to h6_dosdir_store(); without
  * one the volume is read-only. After every change the volume is opened afresh, and each lock and open file looks itself
  * up again by its path when next used.
+ *
+ * One more volume is CD0:, a CD image that iso_h6.c reads: read-only, and its disc can be changed while the Amiga runs
+ * (h6_dosdir_cd_change()). The board has a register that changes with the disc. The handler looks at it once a second,
+ * takes the old volume off DOS's list, asks here (REG_DISC) for the new one, and tells Workbench. Until it has asked, the
+ * drive is empty; what the Amiga still holds of an earlier disc only gives errors and can be given back.
  */
 
 #include <stdint.h>
 
 #include "dosdir_h6.h"
 #include "dosdir_rom.h"
+#include "iso_h6.h"
 #include "queue_h6.h"
 
 #ifdef THEA_H6
@@ -29,7 +35,8 @@
 
 #define FOLDER          "baremetal/shared"
 #define SHARED_NAME     "Shared"
-#define VOLUMES         H6_DOSDIR_VOLUMES       /* Shared:, then the folders that are Device 0 and 1 */
+#define VOLUMES         H6_DOSDIR_VOLUMES       /* Shared:, the folders that are Device 0 and 1, CD0: */
+#define CD              3
 #define LABEL_MOST      30      /* of a volume's name */
 
 #define DIAG_AT         0x0100          /* the diagnostic area in the board: er_InitDiagVec below */
@@ -47,6 +54,8 @@
 #define SPARE_USED      1u              /* the spare is a lock now: get another */
 #define FREE_LOCK       2u              /* give back rq_Free */
 #define MORE            4u              /* the packet is not done: write the register again */
+#define VOLUME_FREE     8u              /* REG_DISC: nothing is held of the old volume, its memory can go */
+#define DISC_IN         16u             /* REG_DISC: there is a disc, rq_Volume is filled in */
 
 #define LOCK_SIZE       20
 #define VOLUME_SIZE     76              /* struct DosList (44) and a BSTR of LABEL_MOST, and its 0 */
@@ -64,6 +73,8 @@
 #define KEPT            8               /* files that h6_dosdir_keep() holds */
 #define REG_BOOT        0x4004          /* a byte a volume, read: the boot priority, -128 for none (as in dosdir.s) */
 #define REG_HERE        0x4008          /* a byte a volume, read: 1 if it is there */
+#define REG_CHANGED     0x400c          /* a byte, read: another after each change of CD0:'s disc */
+#define REG_DISC        0x4010          /* the request block of CD0:'s handler, written: what is in the drive now? */
 
 /* packets */
 enum {
@@ -83,7 +94,7 @@ enum {
     NO_FREE_STORE = 103, OBJECT_IN_USE = 202, OBJECT_NOT_FOUND = 205, ACTION_NOT_KNOWN = 209,
     INVALID_COMPONENT_NAME = 210, INVALID_LOCK = 211, OBJECT_WRONG_TYPE = 212, NOT_VALIDATED = 213,
     WRITE_PROTECTED = 214, NOT_MOUNTED = 218, SEEK_ERROR = 219, DELETE_PROTECTED = 222, FILE_PROTECTED = 223,
-    NO_MORE_ENTRIES = 232, OBJECT_EXISTS = 203, TOO_BIG = 221
+    NO_DISK = 226, NO_MORE_ENTRIES = 232, OBJECT_EXISTS = 203, TOO_BIG = 221
 };
 
 #define EXCLUSIVE       0xffffffffu     /* ACCESS_WRITE; anything else is shared */
@@ -91,6 +102,7 @@ enum {
 
 #define DOSTRUE         0xffffffffu
 #define ID_DOS_DISK     0x444f5300u
+#define ID_NO_DISK      0xffffffffu
 
 /* autoconfig, as board_nibbles in start_h6.c; all but the first two are upside down */
 const uint8_t h6_dosdir_nibbles[0x30] = {
@@ -133,9 +145,17 @@ typedef struct {
     uint32_t request;                       /* where its handler's request block is */
     int boot_priority;                      /* -128: not booted from */
     int read_only;                          /* the configuration's wish, though the stick could be written */
+    /* CD0: only. present: there is a drive */
+    int disc_in;                            /* iso_h6.c has folder_path's image open */
+    int disc_new;                           /* and the handler has not asked for it yet */
+    uint32_t disc;                          /* goes up with each change; an object's seen is the disc it is of */
+    share_entry_t disc_file;
 } volume_t;
 
-static volume_t volumes[VOLUMES] = { { .folder_path_ = FOLDER, .name = SHARED_NAME, .boot_priority = -128 } };
+static volume_t volumes[VOLUMES] = {
+    { .folder_path_ = FOLDER, .name = SHARED_NAME, .boot_priority = -128 },
+    [CD] = { .read_only = 1, .boot_priority = -128 }
+};
 static volume_t *V = &volumes[0];
 
 #define object          (V->object_)
@@ -159,6 +179,38 @@ static int keeping, keep_all;
 static int writable(void)
 {
     return store && !V->read_only;
+}
+
+static int is_cd(void)
+{
+    return V == &volumes[CD];
+}
+
+/* the files are the stick's or the disc's */
+static int lookup(const share_entry_t *from, const char *path, share_entry_t *out)
+{
+    return is_cd() ? h6_iso_lookup(from, path, out) : share_lookup(from, path, out);
+}
+
+static int dir_open(const share_entry_t *dir, share_dir_t *at)
+{
+    return is_cd() ? h6_iso_dir_open(dir, at) : share_dir_open(dir, at);
+}
+
+static int dir_next(share_dir_t *at, share_entry_t *out)
+{
+    return is_cd() ? h6_iso_dir_next(at, out) : share_dir_next(at, out);
+}
+
+static int32_t read_at(const share_entry_t *file, uint64_t offset, void *data, uint32_t count)
+{
+    return is_cd() ? h6_iso_read(file, offset, data, count) : share_read(file, offset, data, count);
+}
+
+/* what an object's seen is when it is up to date */
+static uint32_t now(void)
+{
+    return is_cd() ? V->disc : epoch;
 }
 
 static uintptr_t memory_zero;
@@ -274,6 +326,8 @@ static uint32_t own, settings;
 /* these hold the network's passwords, and the program: a volume they are in does not show them */
 static int shown(const share_entry_t *e)
 {
+    if (is_cd())
+        return length_of(e->name) <= NAME_MOST && e->size <= 0x7fffffff;
     if (e->directory && e->cluster && (e->cluster == own || e->cluster == settings))
         return 0;
     return !e->hidden && !is_meta(e->name) && length_of(e->name) <= NAME_MOST && e->size <= 0x7fffffff;
@@ -306,7 +360,7 @@ static uint32_t find(const char *path, share_entry_t *out)
         copy(out, &folder, sizeof *out);
         return 0;
     }
-    return share_lookup(&folder, path, out) == 1 ? 0 : OBJECT_NOT_FOUND;
+    return lookup(&folder, path, out) == 1 ? 0 : OBJECT_NOT_FOUND;
 }
 
 /* take the last part off a path; 0 if there is none */
@@ -361,7 +415,7 @@ static uint32_t follow(const char *name, char *path, share_entry_t *entry)
             return OBJECT_WRONG_TYPE;
 
         share_entry_t next;
-        if (share_lookup(entry, part, &next) != 1 || !shown(&next))
+        if (lookup(entry, part, &next) != 1 || !shown(&next))
             return OBJECT_NOT_FOUND;
 
         uint32_t at = length_of(path), more = length_of(next.name);
@@ -426,7 +480,7 @@ static object_t *allocate(int kind, const char *path, const share_entry_t *entry
         o->lock = 0;
         o->position = 0;
         o->exclusive = o->written = 0;
-        o->seen = epoch;
+        o->seen = now();
         copy(&o->entry, entry, sizeof o->entry);
         copy(o->path, path, length_of(path) + 1);
         return o;
@@ -437,6 +491,8 @@ static object_t *allocate(int kind, const char *path, const share_entry_t *entry
 /* the entry as the stick has it now: 0, or an error */
 static uint32_t refresh(object_t *o)
 {
+    if (is_cd())                                /* a disc does not change, but it can be another one */
+        return !V->disc_in || V->disc_new ? NO_DISK : o->seen == V->disc ? 0 : NOT_MOUNTED;
     if (o->seen == epoch)
         return 0;
     o->listing = 0;
@@ -451,6 +507,7 @@ static int in_use(const char *path, int exclusive, const object_t *but)
 {
     for (int i = 1; i < OBJECTS; i++)
         if (&object[i] != but && object[i].kind != FREE && (!exclusive || object[i].exclusive) &&
+            (!is_cd() || object[i].seen == V->disc) &&
             same_name(object[i].path, path))
             return 1;
     return 0;
@@ -558,7 +615,9 @@ static uint32_t examine(uint32_t b, const share_entry_t *e, int root, uint32_t k
     if (!e->directory && !(e->attr & H6_ATTR_ARCHIVE))
         protect |= 0x10;                    /* FIBF_ARCHIVE */
     meta_t m;
-    if (path && !root && meta_read(path, &m)) {
+    if (is_cd()) {
+        protect = e->attr;                  /* iso_h6.h: as the disc has them */
+    } else if (path && !root && meta_read(path, &m)) {
         protect = m.protect;
         put_bstr(f + 144, m.comment);       /* fib_Comment */
     }
@@ -583,17 +642,17 @@ static uint32_t examine_next(object_t *o, const share_entry_t *dir, uint32_t b)
 
     if (!o->listing || o->dir_index != after) {
         o->listing = 0;
-        if (share_dir_open(dir, &o->dir))
+        if (dir_open(dir, &o->dir))
             return NOT_VALIDATED;
         o->metas = 0;
-        while (!o->metas && share_dir_next(&o->dir, &e) == 1)
+        while (!is_cd() && !o->metas && share_dir_next(&o->dir, &e) == 1)
             o->metas = is_meta(e.name);
-        if (share_dir_open(dir, &o->dir))
+        if (dir_open(dir, &o->dir))
             return NOT_VALIDATED;
         o->listing = 1;
     }
     do
-        r = share_dir_next(&o->dir, &e);
+        r = dir_next(&o->dir, &e);
     while (r == 1 && (o->dir.seen <= after || !shown(&e)));
     if (r != 1) {
         o->listing = 0;
@@ -623,7 +682,10 @@ static uint32_t disk_info(uint32_t b)
 
     uint64_t size = 0, room = 0;
     uint32_t blocks = 0x10000, used = 0x10000;      /* nothing to write it with: full, as a disk that takes nothing more is */
-    if (store && !store->space(&size, &room)) {
+    if (is_cd()) {
+        size = V->disc_file.size / 512;
+        blocks = used = size > 0x7fffffff ? 0x7fffffff : (uint32_t)size;
+    } else if (store && !store->space(&size, &room)) {
         size /= 512;
         room /= 512;
         blocks = size > 0x7fffffff ? 0x7fffffff : (uint32_t)size;
@@ -635,10 +697,28 @@ static uint32_t disk_info(uint32_t b)
     put32(d + 12, blocks);                  /* id_NumBlocks */
     put32(d + 16, used);                    /* id_NumBlocksUsed */
     put32(d + 20, 512);
-    put32(d + 24, ID_DOS_DISK);
-    put32(d + 28, volume >> 2);
+    int empty = is_cd() && (!V->disc_in || V->disc_new);
+    put32(d + 24, empty ? ID_NO_DISK : ID_DOS_DISK);
+    put32(d + 28, empty ? 0 : volume >> 2);
     put32(d + 32, busy ? DOSTRUE : 0);
     return 0;
+}
+
+/* the volume's DosList entry, at v */
+static void fill_volume(uint8_t *entry, uint32_t v)
+{
+    volume = v;
+    zero(entry, VOLUME_SIZE);
+    put32(entry + 4, 2);                    /* dol_Type: DLT_VOLUME */
+    put32(entry + 8, port);                 /* dol_Task */
+    if (is_cd()) {                          /* dol_VolumeDate: DOS tells volumes of one name apart by it */
+        put32(entry + 16, folder.days);
+        put32(entry + 20, folder.mins);
+        put32(entry + 24, folder.ticks);
+    }
+    put32(entry + 32, ID_DOS_DISK);         /* dol_DiskType */
+    put32(entry + 40, (volume + 44) >> 2);  /* dol_Name */
+    put_bstr(entry + 44, V->name);
 }
 
 static uint32_t startup(uint8_t *request, uint32_t node_b)
@@ -651,13 +731,8 @@ static uint32_t startup(uint8_t *request, uint32_t node_b)
     if (!node || !entry || (v & 3) || !guest(p, 1))
         return NO_FREE_STORE;
     port = p;
-    volume = v;
-    zero(entry, VOLUME_SIZE);
-    put32(entry + 4, 2);                    /* dol_Type: DLT_VOLUME */
-    put32(entry + 8, port);                 /* dol_Task */
-    put32(entry + 32, ID_DOS_DISK);         /* dol_DiskType */
-    put32(entry + 40, (volume + 44) >> 2);  /* dol_Name */
-    put_bstr(entry + 44, V->name);
+    if (!is_cd())                           /* its handler asks for the volume as after a change */
+        fill_volume(entry, v);
     put32(node + 8, port);                  /* dn_Task: packets for SH0: come to the handler */
     started = 1;
     say("[H6] the stick's %s is the volume %s:\n", folder_path, V->name);
@@ -686,6 +761,21 @@ static void look_again(void)
     object[0].seen = epoch;
 }
 
+/* is the image still the file that was opened? Where it is not, somebody has taken the disc out */
+static void look_at_disc(void)
+{
+    share_entry_t e;
+
+    if (!V->disc_in || (stick && !share_open(stick) && share_lookup(0, folder_path, &e) == 1 && !e.directory &&
+                        e.cluster == V->disc_file.cluster && e.size == V->disc_file.size))
+        return;
+    h6_iso_close();
+    folder_path[0] = 0;
+    V->disc_in = 0;
+    V->disc_new = 1;
+    V->disc++;
+}
+
 /* every volume: the change may be in any of their folders */
 static void changed(void)
 {
@@ -694,7 +784,9 @@ static void changed(void)
     epoch++;
     for (int i = 0; i < VOLUMES; i++) {
         V = &volumes[i];
-        if (folder_path[0])
+        if (is_cd())
+            look_at_disc();
+        else if (folder_path[0])
             look_again();
     }
     V = was;
@@ -738,6 +830,8 @@ static uint32_t may(const char *path)
     for (int i = 0; i < keeping; i++)
         if (holds(full, kept[i]))
             return OBJECT_IN_USE;
+    if (volumes[CD].disc_in && holds(full, volumes[CD].folder_path_))
+        return OBJECT_IN_USE;
     return h6_dosdir_disk(full) ? OBJECT_IN_USE : 0;
 }
 
@@ -1382,7 +1476,7 @@ static uint32_t read_file(uint8_t *request, uint32_t packet, object_t *o, uint32
         uint8_t *to = guest(buffer, total);
         if (!to)
             return SEEK_ERROR;
-        if (share_read(&o->entry, (uint64_t)o->position + done, to + done, n) != (int32_t)n)
+        if (read_at(&o->entry, (uint64_t)o->position + done, to + done, n) != (int32_t)n)
             return NOT_VALIDATED;
         done += n;
     }
@@ -1481,6 +1575,8 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         o = type == ACTION_PARENT ? locked(arg[0]) : keyed(arg[0], OPEN);
         if (!o) {
             error = INVALID_LOCK;
+        } else if (is_cd() && (error = refresh(o))) {
+            break;
         } else {
             copy(path, o->path, length_of(o->path) + 1);
             if (!up(path)) {
@@ -1510,7 +1606,7 @@ static void answer(uint8_t *request, uint32_t packet, uint8_t *p)
         object_t *a = locked(arg[0]), *b = locked(arg[1]);
         if (!a || !b)
             error = INVALID_LOCK;
-        else if (!same_name(a->path, b->path))
+        else if (!same_name(a->path, b->path) || (is_cd() && a->seen != b->seen))
             res1 = 0;
         break;
     }
@@ -1733,6 +1829,30 @@ static void request_at(uint32_t address)
         put32(request + RQ_FLAGS, MORE);
 }
 
+/* CD0:'s handler, with memory for a new volume, has taken the old one off DOS's list: what is in the drive now */
+static void disc_at(uint32_t address)
+{
+    uint8_t *request = guest(address, RQ_SIZE);
+    uint32_t flags = VOLUME_FREE;
+
+    V = &volumes[CD];
+    if (!request || !started || V->request != address)
+        return;
+    uint32_t v = get32(request + RQ_VOLUME);
+    uint8_t *entry = guest(v, VOLUME_SIZE);
+    for (int i = 1; i < OBJECTS; i++)
+        if (object[i].kind != FREE)
+            flags = 0;
+    volume = 0;
+    if (V->disc_in && entry && !(v & 3)) {
+        fill_volume(entry, v);
+        V->disc_new = 0;
+        flags |= DISC_IN;
+        say("[H6] %s is the disc %s: in CD0:\n", folder_path, V->name);
+    }
+    put32(request + RQ_FLAGS, flags);
+}
+
 int h6_dosdir_kind(uint32_t *kind)
 {
     if (last_kind == NONE_YET)
@@ -1744,6 +1864,44 @@ int h6_dosdir_kind(uint32_t *kind)
 
 /* ---- the board ------------------------------------------------------------------------------------------------- */
 
+/* the disc's name, or one for it */
+static void name_disc(void)
+{
+    const char *label = h6_iso_label();
+    uint32_t n = 0;
+
+    for (; label[n] && n < LABEL_MOST; n++)
+        V->name[n] = label[n] == '?' ? '_' : label[n];
+    V->name[n] = 0;
+    if (!n)
+        copy(V->name, "CD", 3);
+}
+
+/* open the image at folder_path: 1, or 0 if it cannot be */
+static int open_disc(void)
+{
+    if (!stick || !folder_path[0] || share_open(stick) || share_lookup(0, folder_path, &V->disc_file) != 1 ||
+        h6_iso_open(&V->disc_file))
+        return 0;
+    h6_iso_root(&folder);
+    name_disc();
+    return 1;
+}
+
+/* there is another disc in the drive, or none; the root's object is always the one in it */
+static void disc_changed(int in)
+{
+    V->disc_in = in;
+    V->disc_new = 1;
+    V->disc++;
+    pending = 0;
+    object[0].kind = LOCK;
+    object[0].path[0] = 0;
+    object[0].listing = 0;
+    object[0].seen = V->disc;
+    copy(&object[0].entry, &folder, sizeof folder);
+}
+
 static void look_at_volume(void)
 {
     for (int i = 0; i < OBJECTS; i++)
@@ -1751,6 +1909,11 @@ static void look_at_volume(void)
     started = 0;
     pending = port = volume = 0;
     V->request = 0;
+    if (is_cd()) {                              /* present is the configuration's: a drive can be empty */
+        h6_iso_close();
+        disc_changed(present && open_disc());
+        return;
+    }
     present = stick && folder_path[0] && !share_open(stick) && share_lookup(0, folder_path, &folder) == 1 &&
               folder.directory;
 
@@ -1772,7 +1935,7 @@ static void look(void)
         look_at_volume();
         /* a folder that is a drive is booted from if it has what booting needs, device 0 before device 1 */
         share_entry_t e;
-        if (i)
+        if (i && i != CD)
             V->boot_priority = present && share_lookup(&folder, "s/startup-sequence", &e) == 1 && !e.directory
                                    ? 1 - i : -128;
     }
@@ -1794,10 +1957,58 @@ void h6_dosdir_folder(const char *path)
 
 void h6_dosdir_drive(int device, const char *path)
 {
-    if (device < 0 || device >= VOLUMES - 1)
+    if (device < 0 || 1 + device >= CD)
         return;
     volume_t *v = &volumes[1 + device];
     set_folder(v, path);
+}
+
+void h6_dosdir_cd(const char *path)
+{
+    set_folder(&volumes[CD], path);
+    volumes[CD].present_ = path[0] != 0;
+}
+
+int h6_dosdir_cd_change(const char *path)
+{
+    static char was[PATH_MOST];
+    volume_t *before = V;
+    int r = 0;
+
+    V = &volumes[CD];
+    if (!present) {
+        r = 1;
+    } else if (!path[0]) {
+        if (V->disc_in) {
+            h6_iso_close();
+            folder_path[0] = 0;
+            disc_changed(0);
+        }
+    } else if (!V->disc_in || !same_name(path, folder_path)) {
+        copy(was, folder_path, PATH_MOST);
+        int had = V->disc_in;
+        set_folder(V, path);
+        if (open_disc()) {
+            disc_changed(1);
+        } else {                                /* the one that is in stays */
+            copy(folder_path, was, PATH_MOST);
+            if (had && !open_disc())
+                disc_changed(0);
+            r = -1;
+        }
+    }
+    V = before;
+    return r;
+}
+
+const char *h6_dosdir_cd_path(void)
+{
+    return volumes[CD].present_ && volumes[CD].disc_in ? volumes[CD].folder_path_ : "";
+}
+
+int h6_dosdir_cd_drive(void)
+{
+    return volumes[CD].present_;
 }
 
 void h6_dosdir_store(const h6_store_t *s)
@@ -1835,9 +2046,9 @@ int h6_dosdir_busy(const char *path)
 {
     char full[2 * PATH_MOST];
     volume_t *was = V;
-    int busy = 0;
+    int busy = volumes[CD].disc_in && holds(path, volumes[CD].folder_path_);
 
-    for (int k = 0; k < VOLUMES && !busy; k++) {
+    for (int k = 0; k < CD && !busy; k++) {
         V = &volumes[k];
         for (int i = 1; i < OBJECTS && !busy; i++) {
             if (object[i].kind == FREE)
@@ -1904,6 +2115,8 @@ uint64_t h6_dosdir_read(uint64_t far, int size)
             byte = (uint8_t)volumes[reg - REG_BOOT].boot_priority;
         else if (reg - REG_HERE < VOLUMES)
             byte = (uint8_t)volumes[reg - REG_HERE].present_;
+        else if (reg == REG_CHANGED)
+            byte = (uint8_t)volumes[CD].disc;
         v = v << 8 | byte;
     }
     return v;
@@ -1920,5 +2133,11 @@ void h6_dosdir_write(uint64_t far, uint64_t value, int size)
         high = (uint32_t)value << 16;
     } else if (reg == REG_REQUEST + 2 && size == 2) {
         request_at(high | (uint32_t)(value & 0xffff));
+    } else if (reg == REG_DISC && size == 4) {
+        disc_at((uint32_t)value);
+    } else if (reg == REG_DISC && size == 2) {
+        high = (uint32_t)value << 16;
+    } else if (reg == REG_DISC + 2 && size == 2) {
+        disc_at(high | (uint32_t)(value & 0xffff));
     }
 }

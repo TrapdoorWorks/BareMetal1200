@@ -35,7 +35,7 @@ static struct file { char path[64]; uint8_t data[4096]; uint32_t size; int there
 static int stick_in = 1, write_fails, renamed;
 static int drives_there, off;           /* a harddrives folder with two files; the Amiga is off */
 static int amiga_there, amiga_files, makes;     /* the folders of /Amiga, one bit each; the drives are there; folders made */
-static const char *const amiga[] = { "/Amiga/roms", "/Amiga/harddrives", "/Amiga/floppies", "/Amiga/shared" };
+static const char *const amiga[] = { "/Amiga/roms", "/Amiga/harddrives", "/Amiga/floppies", "/Amiga/shared", "/Amiga/cdroms" };
 
 static struct file *find(const char *path, int make)
 {
@@ -51,6 +51,14 @@ static struct file *find(const char *path, int make)
     return NULL;
 }
 
+int share_full(const char *path, char *out, uint32_t room)
+{
+    return snprintf(out, room, "%s%s", path[0] == '/' ? "" : "baremetal/", path) < (int)room;
+}
+int share_short(const char *full, char *out, uint32_t room)
+{
+    return snprintf(out, room, "%s", strncmp(full, "baremetal/", 10) ? full : full + 10) < (int)room;
+}
 int share_open(share_raw_t raw) { (void)raw; return stick_in ? 0 : -1; }
 void share_root(share_entry_t *out) { memset(out, 0, sizeof *out); }
 /* the same folder, with a '/' at its end or without */
@@ -93,7 +101,7 @@ int share_lookup(const share_entry_t *from, const char *path, share_entry_t *out
         out->directory = 1;
         return 1;
     }
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         if ((amiga_there >> i & 1) && same_dir(path, amiga[i])) {
             out->directory = 1;
             out->cluster = 100 + i;
@@ -124,7 +132,12 @@ int share_dir_open(const share_entry_t *dir, share_dir_t *at)
 }
 int share_dir_next(share_dir_t *at, share_entry_t *out)
 {
-    if (tree == 2) {                    /* forty disks in /Amiga/floppies */
+    if (tree == 2) {                    /* forty disks in /Amiga/floppies, and two CDs */
+        if (at->chain.cluster == 104 && at->entry < 2) {
+            memset(out, 0, sizeof *out);
+            strcpy(out->name, at->entry++ ? "Two.iso" : "One.iso");
+            return 1;
+        }
         if (at->chain.cluster != 102 || at->entry >= 40)
             return 0;
         memset(out, 0, sizeof *out);
@@ -207,7 +220,7 @@ uint32_t h6_job_size(const h6_job_t *j) { (void)j; return 0; }
 static int make_dir(const char *path)
 {
     makes++;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         if (!strcmp(path, amiga[i]))
             amiga_there |= 1 << i;
     return 0;
@@ -221,6 +234,18 @@ const h6_store_t *h6_store(h6_store_raw_t r, int (*f)(void), uint32_t (*c)(void)
 void h6_store_changed(void) {}
 void h6_store_hold(int h) { (void)h; }
 void h6_dosdir_changed(void) {}
+/* the CD drive of the running Amiga */
+static char cd_in[256];
+static int cd_drive, cd_bad;
+const char *h6_dosdir_cd_path(void) { return cd_in; }
+int h6_dosdir_cd_drive(void) { return cd_drive; }
+int h6_dosdir_cd_change(const char *path)
+{
+    if (!cd_drive || cd_bad)
+        return cd_drive ? -1 : 1;
+    snprintf(cd_in, sizeof cd_in, "%s", path);
+    return 0;
+}
 void h6_clock_zone_set(int m) { (void)m; }
 int h6_clock_zone(void) { return 0; }
 uint32_t h6_clock_seconds(void) { return 0; }
@@ -932,13 +957,13 @@ int main(int argc, char **argv)
     CHECK(cp.state == H6_CP_NONE && !h6_menu_busy());
 
     /* ---- the drives are in /Amiga/harddrives ---- */
-    CHECK(amiga_there == 15 && makes == 5);     /* made at the first look, once */
+    CHECK(amiga_there == 31 && makes == 6);     /* made at the first look, once */
     amiga_files = 1;
-    amiga_there = 13;                   /* taken away: made again when the page opens */
+    amiga_there = 29;                   /* taken away: made again when the page opens */
     cp.takes = 0;
     off = 1;
     h6_menu_close(), poll(), h6_menu_open(), poll();
-    CHECK(amiga_there == 15 && makes == 7);
+    CHECK(amiga_there == 31 && makes == 8);
     click(292, 112);
     picture("hard-amiga");
     key(DOWN, 0);
@@ -1111,6 +1136,10 @@ int main(int argc, char **argv)
     picture("shared-access");
     key(DOWN, 0), key(RETURN, 0);
     key(DOWN, 0), key(DOWN, 0);
+    key(RETURN, 0);                     /* CD0 */
+    picture("cd-picker");
+    key(DOWN, 0), key(RETURN, 0);
+    key(DOWN, 0);
     key(RETURN, 0);                     /* Floppy speed: from 1x to 4x */
     picture("floppy-speed");
     key(DOWN, 0), key(DOWN, 0), key(RETURN, 0);
@@ -1124,6 +1153,7 @@ int main(int argc, char **argv)
     key(RETURN, 0);
     CHECK(!strcmp(asked.df0, "/Amiga/floppies/Disk 06.adf"));
     CHECK(asked.floppyspeed == 4 && asked.sharedreadonly == 1);
+    CHECK(!strcmp(asked.cd, "/Amiga/cdroms/Two.iso"));
     /* with four drives, the most rows there are */
     loaded.floppydrives = 4;
     h6_menu_close(), poll(), h6_menu_open(), poll();

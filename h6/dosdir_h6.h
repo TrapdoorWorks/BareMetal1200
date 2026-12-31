@@ -14,7 +14,7 @@
 /* the dp_Type of the packet the last register write worked on: 1, or 0 where there was none since the last call */
 int h6_dosdir_kind(uint32_t *kind);
 
-#define H6_DOSDIR_VOLUMES 3     /* Shared: (SH0:), and Device 0 and 1 where they are folders (DH0:, DH1:) */
+#define H6_DOSDIR_VOLUMES 4     /* Shared: (SH0:), Device 0 and 1 where they are folders (DH0:, DH1:), and CD0: */
 
 extern const uint8_t h6_dosdir_nibbles[0x30];   /* what the board says at autoconfig */
 
@@ -30,6 +30,19 @@ void h6_dosdir_folder(const char *path);
  * is named after it ("Stick" for the whole stick), and is booted from if it has s/startup-sequence
  */
 void h6_dosdir_drive(int device, const char *path);
+/*
+ * The CD image in CD0: (a path from the stick's root, as share_full() names it), from the next init or reset; "" for no
+ * drive at all. An image that cannot be read leaves the drive empty
+ */
+void h6_dosdir_cd(const char *path);
+/*
+ * Put another disc in, or with "" take it out, while the Amiga runs: with what h6_dosdir_write() needs held. 0: done, and
+ * the Amiga notices within a second or two. -1: that is no CD image, and the one that was in still is. 1: there is no drive
+ */
+int h6_dosdir_cd_change(const char *path);
+/* the image that is in, "" for none; is there a drive? The image must not be written, and h6_dosdir_busy() says so */
+const char *h6_dosdir_cd_path(void);
+int h6_dosdir_cd_drive(void);
 /*
  * What writes the stick (kept, not copied; 0: none, and the volume is read-only, as at the start). Call before the
  * Amiga runs, or with whatever h6_dosdir_write() needs held

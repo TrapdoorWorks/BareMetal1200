@@ -136,23 +136,23 @@ enum { NAME_NEW = 1, NAME_COPY, NAME_RENAME };
 static int want_zone;                   /* the time zone to be moved by so many half hours, and saved */
 static char typed[H6_WIFI_PASS_MOST + 1];       /* the longest thing typed here */
 static int typed_length;
-enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SET_NETWORK, SET_EXTROM, SET_SPEED, SET_ACCESS, SETTINGS };
+enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SET_NETWORK, SET_EXTROM, SET_SPEED, SET_ACCESS, SET_CD, SETTINGS };
 enum { TAB_SYSTEM, TAB_DRIVES, TAB_SOUND, TAB_NETWORK, DETAILS };
 static const char *const detail_names[DETAILS] = { "System", "Drives", "Sound", "Network" };
 enum { ACT_START, ACT_STOP, ACT_SETTINGS, ACT_DEFAULT, ACT_COPY, ACT_RENAME, ACT_DELETE, ACT_NEW, ACT_CLOSE, ACTIONS };
-static const uint8_t detail_rows[DETAILS][10] = {
+static const uint8_t detail_rows[DETAILS][11] = {
     { SET_KICKSTART, SET_EXTROM, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_DRIVES, SET_PORT0, SET_PORT1, SET_CPU },
-    { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_ACCESS, SET_BOOT, SET_SPEED, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
+    { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_ACCESS, SET_BOOT, SET_CD, SET_SPEED, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
     { SET_STEREO, SET_CLICK, SET_HDSOUND },
     { SET_NETWORK },
 };
-static const int detail_count[DETAILS] = { 9, 6, 3, 1 };      /* plus the floppy drives there are */
+static const int detail_count[DETAILS] = { 9, 7, 3, 1 };      /* plus the floppy drives there are */
 
 typedef struct {
     char path[CHOICES][H6_CONFIG_PATH_MAX + 1];         /* below baremetal/, UTF-8, as a configuration has it */
     int count;
 } choices_t;
-static choices_t roms, exts, drives, floppies, folders;
+static choices_t roms, exts, drives, floppies, folders, discs;
 static int units = 2;                   /* the floppy drives the running machine has */
 static char in_path[DRIVES][H6_CONFIG_PATH_MAX + 1];    /* of the disks in the drives, likewise */
 static int up, page;
@@ -278,20 +278,20 @@ static int boot_step(int8_t priority)
 static const choices_t *files_of(int setting)
 {
     return setting == SET_KICKSTART ? &roms : setting == SET_EXTROM ? &exts : setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1 ? &drives :
-           is_disk(setting) ? &floppies : setting == SET_SHARED ? &folders : 0;
+           is_disk(setting) ? &floppies : setting == SET_SHARED ? &folders : setting == SET_CD ? &discs : 0;
 }
 
 static char *path_of(int setting)
 {
     return setting == SET_KICKSTART ? edit.kickstart : setting == SET_EXTROM ? edit.extrom : setting == SET_HARDDRIVE ? edit.harddrive :
            setting == SET_HARDDRIVE1 ? edit.harddrive1 :
-           is_disk(setting) ? disk_of(&edit, setting - SET_DF0) : edit.shared;
+           is_disk(setting) ? disk_of(&edit, setting - SET_DF0) : setting == SET_CD ? edit.cd : edit.shared;
 }
 
 /* the settings chosen from the stick, in the picker */
 static int picked(int setting)
 {
-    return is_disk(setting) || setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1 || setting == SET_SHARED;
+    return is_disk(setting) || setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1 || setting == SET_SHARED || setting == SET_CD;
 }
 
 /* ---- the picker: one folder of the choices at a time, made from the paths already read from the stick ---- */
@@ -303,13 +303,13 @@ static char pick_dir[H6_CONFIG_PATH_MAX + 2];          /* ends in '/' */
 
 static const char *pick_root(int setting)
 {
-    return is_disk(setting) ? "floppies/" : setting == SET_SHARED ? "shared/" : "harddrives/";
+    return is_disk(setting) ? "floppies/" : setting == SET_SHARED ? "shared/" : setting == SET_CD ? "cdroms/" : "harddrives/";
 }
 
 /* the folder for the same in /Amiga at the top of the stick, which Linux uses too: offered at the picker's top */
 static const char *pick_away(int setting)
 {
-    return is_disk(setting) ? AMIGA "floppies/" : setting == SET_SHARED ? AMIGA "shared/" : AMIGA "harddrives/";
+    return is_disk(setting) ? AMIGA "floppies/" : setting == SET_SHARED ? AMIGA "shared/" : setting == SET_CD ? AMIGA "cdroms/" : AMIGA "harddrives/";
 }
 
 /* the length of dir if path lies in it, else 0 */
@@ -389,7 +389,7 @@ static void view_build(int setting)
     if (!folders_only)
         for (int i = 0; i < from->count; i++) {
             int n = inside(from->path[i], pick_dir), slash = 0;
-            /* a drive may also lie in baremetal/ itself or at the top of the stick: shown at the top */
+            /* a drive or a CD may also lie in baremetal/ itself or at the top of the stick: shown at the top */
             if (!n && at_top && !is_disk(setting)) {
                 for (int k = 1; from->path[i][0] && from->path[i][k]; k++)
                     if (from->path[i][k] == '/')
@@ -649,7 +649,7 @@ static void choose(int i)
     } else {
         edit.fastmem = i ? 0 : 8;
     }
-    if (!settings && is_disk(drop))
+    if (!settings && (is_disk(drop) || drop == SET_CD))
         want_swap = 1;
     drop = -1;
     note_line[0] = 0;
@@ -2282,7 +2282,7 @@ static int folder_there(const char *path)
 static void make_folders(void)
 {
     static const char *const dirs[] = {
-        AMIGA "roms", AMIGA "harddrives", AMIGA "floppies", AMIGA "shared", "baremetal/configs"
+        AMIGA "roms", AMIGA "harddrives", AMIGA "floppies", AMIGA "shared", AMIGA "cdroms", "baremetal/configs"
     };
     const h6_store_t *store = 0;
     share_entry_t e;
@@ -3363,8 +3363,9 @@ static const char *stick_path(const char *folder)
 
 /*
  * The files of a folder below baremetal/ ("" or ending in '/'), or from the top of the stick ('/' first), that a setting
- * could name. want_roms: 0 drives, 1 Kickstarts, -1 the stock system's drives
+ * could name. want_roms: 0 drives or CD images, 1 Kickstarts, -1 the stock system's drives
  */
+static int offers(const choices_t *to, const char *name);
 static void offer(choices_t *to, const char *below, int want_roms)
 {
     share_entry_t folder, entry;
@@ -3378,7 +3379,7 @@ static void offer(choices_t *to, const char *below, int want_roms)
         if (want_roms < 0 && !stock_drive(entry.name))
             continue;
         if (want_roms > 0 ? entry.size != 0x40000 && entry.size != 0x80000 && entry.size != 0x100000
-                      : !ends(entry.name, ".vhd") && !ends(entry.name, ".hdf"))
+                      : !offers(to, entry.name))
             continue;
         utf8_path(to->path[to->count++], below, entry.name);
         if (want_roms > 0 && entry.size != 0x100000 && exts.count < CHOICES)
@@ -3386,8 +3387,14 @@ static void offer(choices_t *to, const char *below, int want_roms)
     }
 }
 
-/* the disks or drives in a folder and the folders in it, by path */
-static void offer_tree(choices_t *to, const share_entry_t *folder, const char *prefix, int disks_wanted, int depth)
+/* is a file of this name one for that list? */
+static int offers(const choices_t *to, const char *name)
+{
+    return to == &floppies ? is_adf(name) : to == &discs ? ends(name, ".iso") : ends(name, ".vhd") || ends(name, ".hdf");
+}
+
+/* the disks, drives or CDs in a folder and the folders in it, by path */
+static void offer_tree(choices_t *to, const share_entry_t *folder, const char *prefix, int depth)
 {
     char path[H6_CONFIG_PATH_MAX + 1];
     share_entry_t entry;
@@ -3406,11 +3413,11 @@ static void offer_tree(choices_t *to, const share_entry_t *folder, const char *p
             if (depth && n < H6_CONFIG_PATH_MAX - 2) {
                 path[n] = '/';
                 path[n + 1] = 0;
-                offer_tree(to, &entry, path, disks_wanted, depth - 1);
+                offer_tree(to, &entry, path, depth - 1);
             }
             continue;
         }
-        if (disks_wanted ? !is_adf(entry.name) : !ends(entry.name, ".vhd") && !ends(entry.name, ".hdf"))
+        if (!offers(to, entry.name))
             continue;
         int i = to->count++;
         while (i && before(path, to->path[i - 1])) {
@@ -3486,14 +3493,14 @@ static void offer_all(choices_t *to, const char *prefix)
         offer_folders(to, &folder, prefix, 2);
         return;
     }
-    offer_tree(to, &folder, prefix, to == &floppies, 3);
+    offer_tree(to, &folder, prefix, 3);
     if (to == &drives)
         offer_drives(to, &folder, prefix);
 }
 
 static void scan_choices(void)
 {
-    roms.count = exts.count = drives.count = floppies.count = folders.count = 0;
+    roms.count = exts.count = drives.count = floppies.count = folders.count = discs.count = 0;
     if (!usb_h6_disk_sectors() || share_open(raw_read))
         return;
     offer(&roms, "roms/", 1);
@@ -3506,6 +3513,10 @@ static void scan_choices(void)
     offer(&drives, "/", -1);
     offer_all(&floppies, "floppies/");
     offer_all(&floppies, AMIGA "floppies/");
+    offer_all(&discs, "cdroms/");
+    offer(&discs, "", 0);
+    offer_all(&discs, AMIGA "cdroms/");
+    offer(&discs, "/", 0);
     offer_all(&folders, "shared/");
     offer_all(&folders, AMIGA "shared/");
     if (folders.count < CHOICES)
@@ -3528,6 +3539,33 @@ static void say_note(const char *t)
     note_line[i] = 0;
 }
 
+static void utf8_same(char *to, const char *from)
+{
+    for (int i = 0; i <= H6_CONFIG_PATH_MAX; i++)
+        if (!(to[i] = from[i]))
+            break;
+}
+
+/* the disc in CD0:, by the name a configuration has for it */
+const char *h6_menu_cd(void)
+{
+    static char path[H6_CONFIG_PATH_MAX + 1];
+
+    if (!h6_dosdir_cd_path()[0] || !share_short(h6_dosdir_cd_path(), path, sizeof path))
+        path[0] = 0;
+    return path;
+}
+
+static int cd_put(const char *path)
+{
+    static char full[2 * H6_CONFIG_PATH_MAX];
+
+    full[0] = 0;
+    if (path[0] && !share_full(path, full, sizeof full))
+        return -1;
+    return h6_dosdir_cd_change(full);
+}
+
 /* the disks in the drives now are part of what is saved */
 static void take_disks(void)
 {
@@ -3537,6 +3575,8 @@ static void take_disks(void)
             if (!(to[i] = in_path[d][i]))
                 break;
     }
+    if (h6_dosdir_cd_drive())
+        utf8_same(edit.cd, h6_menu_cd());
 }
 
 /* the names on the stick, the marked one kept on `mark` if it is there, and which one the machine starts with */
@@ -3660,6 +3700,8 @@ static int running_machine(void)
     return !h6_setup_active() || running(edit_name);
 }
 
+static int cd_failed;                   /* apply_disks() could not change the disc */
+
 /* put into the drives what the saved settings name, where that differs from what is in them */
 static void apply_disks(void)
 {
@@ -3706,6 +3748,14 @@ static void apply_disks(void)
             kept(d);                    /* said last */
         }
     }
+    int r = same_text(edit.cd, h6_menu_cd()) ? 0 : cd_put(edit.cd);
+    if (r < 0) {
+        utf8_same(edit.cd, h6_menu_cd());
+        say_note("that CD image cannot be read");
+    } else if (r) {
+        say_note("Saved. The CD drive is there at the next start.");
+    }
+    cd_failed = r < 0;
 }
 
 static int save(void)
@@ -4082,7 +4132,7 @@ static const char *value_of(int setting)
 /* the labels of the settings */
 static const char *const labels[SETTINGS] = {
     "Kickstart", "Device 0", "Device 1", "Shared folder", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
-    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "Boot from Shared", "CPU speed", "Network", "Extended ROM", "Floppy speed", "Shared access"
+    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "Boot from Shared", "CPU speed", "Network", "Extended ROM", "Floppy speed", "Shared access", "CD0"
 };
 
 /* a box that shows what will be settable one day */
@@ -4115,8 +4165,12 @@ static void told_row(volatile uint32_t *tv, int x, int y, int w, const char *lab
 /* from one row of the Settings window to the next: closer together when there are many */
 static int row_step(void)
 {
-    return rows_of(detail) > 9 ? 32 : rows_of(detail) > 8 ? 36 : 40;
+    return rows_of(detail) > 10 ? 30 : rows_of(detail) > 9 ? 32 : rows_of(detail) > 8 ? 36 : 40;
 }
+
+/* and with the most there can be, each a little lower and the first nearer the top */
+static int row_high(void) { return rows_of(detail) > 10 ? 28 : 30; }
+static int row_first(void) { return rows_of(detail) > 10 ? 38 : 48; }
 
 /* the Settings window, over the list */
 static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
@@ -4128,7 +4182,7 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
         for (int i = 0; i < rows_of(detail); i++)
             if (detail_rows[detail][i] == drop)
                 row = i;
-        int x = right + 176, at = top + 48 + row * row_step() + 30, w = right_w - 192;
+        int x = right + 176, at = top + row_first() + row * row_step() + row_high(), w = right_w - 192;
 
         if (at + rows * ROW_H + 8 > TV_H - 8)
             at -= rows * ROW_H + 8 + 30;            /* no room below: open upwards */
@@ -4141,7 +4195,7 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
             at = (TV_H - PICK_ROWS * ROW_H - 8) / 2 + 20;
             box(tv, x, at - 40, w, PICK_ROWS * ROW_H + 48, PANEL, 0);
             text(tv, x + 14, at - 31, 300, is_disk(drop) ? titles[drop - SET_DF0] : drop == SET_HARDDRIVE ? "Device 0" :
-                 drop == SET_HARDDRIVE1 ? "Device 1" : "Shared folder", 1, INK, PANEL);
+                 drop == SET_HARDDRIVE1 ? "Device 1" : drop == SET_CD ? "CD for CD0" : "Shared folder", 1, INK, PANEL);
             text(tv, x + 180, at - 31, 400, pick_dir, 0, FAINT, PANEL);
             button(tv, x + w - 38, at - 34, 32, "X", 0, SHUT, 0);
             box(tv, x, at, w, PICK_ROWS * ROW_H + 8, TITLE, 0);
@@ -4225,7 +4279,7 @@ static void draw_settings(volatile uint32_t *tv)
         spot(right + i * 130, y, 130, 30, SECTION, i);
     }
     box(tv, right, y + 30, right_w, 342, FIELD, 1);
-    y += 48;
+    y += row_first();
     for (int i = 0; i < rows; i++, y += row_step()) {
         int setting = detail_rows[detail][i];
         uint32_t face = cursor == i + 1 ? ACCENT : PANEL;
@@ -4259,10 +4313,10 @@ static void draw_settings(volatile uint32_t *tv)
         }
         const char *value = value_of(setting);
         text(tv, right + 16, y + 5, 150, labels[setting], 0, FAINT, FIELD);
-        box(tv, right + 176, y, right_w - 192, 30, face, 1);
+        box(tv, right + 176, y, right_w - 192, row_high(), face, 1);
         text(tv, right + 186, y + 5, right_w - 240, value[0] ? value : "none", 0, value[0] ? INK : FAINT, face);
         text(tv, right + right_w - 40, y + 5, 22, picked(setting) ? "..." : "v", 1, INK, face);
-        spot(right + 176, y, right_w - 192, 30, ROW, i);
+        spot(right + 176, y, right_w - 192, row_high(), ROW, i);
     }
     if (detail == TAB_NETWORK) {
         char status[96];
@@ -4298,13 +4352,20 @@ static int drives_offered(void)
     return config_count && usb_h6_disk_sectors();
 }
 
+/* what a row of the strip names: a floppy drive's disk, or the CD */
+#define QUICK_CD    DRIVES
+static char *quick_of(int which)
+{
+    return which == QUICK_CD ? edit.cd : disk_of(&edit, which);
+}
+
 static void draw_drives(volatile uint32_t *tv, int x, int y, int w)
 {
     char next[H6_CONFIG_PATH_MAX + 1];
     int rows = drive_rows();
 
     /* the chosen configuration's details, then its drives */
-    static const uint8_t shown[] = { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_VIDEO };
+    static const uint8_t shown[] = { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_VIDEO, SET_CD };
     text(tv, x + 12, y + 6, w - 24, edit_name, 1, INK, FIELD);
     for (int i = 0; i < (int)sizeof shown; i++) {
         int at = x + 12 + i / 3 * (w / 2), line = y + 30 + i % 3 * 20;
@@ -4314,13 +4375,19 @@ static void draw_drives(volatile uint32_t *tv, int x, int y, int w)
     }
     if (!rows)
         text(tv, x + 12, y + 100, w - 24, "No floppy drives: Settings gives it some", 0, FAINT, FIELD);
-    for (int d = 0; d < rows; d++) {
-        const char *path = disk_of(&edit, d);
-        int at = y + 96 + d * 34, n = 0;
+    /* the CD after them, where there is room for it: with four floppy drives it is only in Settings */
+    for (int line = 0; line < (rows ? rows + (rows < DRIVES) : 0); line++) {
+        int d = line < rows ? line : QUICK_CD;
+        const char *path = quick_of(d);
+        int at = y + 96 + line * 34, n = 0;
         char label[4] = { 'D', 'F', (char)('0' + d), 0 }, name[NAME_MOST * 2];
 
+        if (d == QUICK_CD)
+            label[0] = 'C', label[1] = 'D', label[2] = '0';
         if (inside(path, "floppies/"))
             path += 9;
+        else if (inside(path, "cdroms/"))
+            path += 7;
         for (const uint8_t *c = (const uint8_t *)path; *c && n < (int)sizeof name - 1; c++)
             if ((*c & 0xc0) != 0x80)
                 name[n++] = *c < 0x80 ? (char)*c : '?';
@@ -4331,7 +4398,7 @@ static void draw_drives(volatile uint32_t *tv, int x, int y, int w)
         button(tv, x + w - 280, at, 48, "...", 0, QUICK_PICK, d);
         if (n)
             button(tv, x + w - 224, at, 80, "Eject", 0, QUICK_EJECT, d);
-        if (next_disk(disk_of(&edit, d), next))
+        if (d != QUICK_CD && next_disk(disk_of(&edit, d), next))
             button(tv, x + w - 136, at, 124, "Next disk", 0, QUICK_NEXT, d);
     }
 }
@@ -5422,7 +5489,7 @@ static void click(void)
             want_pick = s->which + 1;
             break;
         case QUICK_EJECT:
-            disk_of(&edit, s->which)[0] = 0;
+            quick_of(s->which)[0] = 0;
             want_swap = 1;
             break;
         case QUICK_NEXT: {
@@ -5656,11 +5723,11 @@ static int menu_poll(volatile uint32_t *tv)
         int d = want_pick - 1;
         want_pick = 0;
         /* from the side button it is the running Amiga's drive that is meant, so no other */
-        if (!settings && drop < 0 && !naming && !asking && !setup_asking && d < drive_rows() &&
+        if (!settings && drop < 0 && !naming && !asking && !setup_asking && (d == QUICK_CD || d < drive_rows()) &&
             (quick_return ? strip_shown() : drives_offered())) {
             page = 2;
             scan_choices();
-            open_list(SET_DF0 + d);
+            open_list(d == QUICK_CD ? SET_CD : SET_DF0 + d);
             want_draw = 1;
         } else {
             quick_return = 0;
@@ -5669,10 +5736,15 @@ static int menu_poll(volatile uint32_t *tv)
     if (want_swap) {
         want_swap = 0;
         int live = running(edit_name);      /* another's disks go into its file, to be there at its start */
+        int no_disc = 0, no_drive = 0;
         disk_kept = 0;
-        if (live)
+        if (live) {
             apply_disks();
-        save();
+            no_disc = cd_failed;
+            no_drive = edit.cd[0] && !h6_dosdir_cd_drive();
+        }
+        if (!save() && (no_disc || no_drive))
+            say_note(no_disc ? "that CD image cannot be read" : "Saved. The CD drive is there at the next start.");
         if (live && disk_kept) {
             for (int d = 0; d < units; d++)
                 if (disk_kept & 1 << d)
@@ -5839,6 +5911,8 @@ static int unedited(void)
             if (!(to[i] = in_path[d][i]))
                 break;
     }
+    if (h6_dosdir_cd_drive())
+        utf8_same(as_run.cd, h6_menu_cd());
     return h6_config_same(&edit, &as_run);
 }
 
@@ -5874,6 +5948,14 @@ static void disks_shown(void)
     want_draw = 1;
 }
 
+int h6_menu_cd_change(const char *path)
+{
+    int r = !usb_h6_disk_sectors() && path[0] ? -1 : cd_put(path);
+    if (!r)
+        disks_shown();
+    return r;
+}
+
 /* the drive has just been through h6_floppy_ready() */
 void h6_menu_mount(int drive, const share_entry_t *file, const void *image, uint32_t size)
 {
@@ -5898,7 +5980,7 @@ int h6_menu_eject(int drive, int discard)
 static const choices_t *offered_of(int what)
 {
     return what == H6_MENU_ROMS ? &roms : what == H6_MENU_HARDFILES ? &drives :
-           what == H6_MENU_FLOPPIES ? &floppies : &folders;
+           what == H6_MENU_FLOPPIES ? &floppies : what == H6_MENU_DISCS ? &discs : &folders;
 }
 
 int h6_menu_offer(int what)

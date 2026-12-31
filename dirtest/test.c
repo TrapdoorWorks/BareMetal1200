@@ -15,6 +15,7 @@
 #include "../h6/dosdir_rom.h"
 #include "teststore.h"
 #include "queue_h6.h"
+#include "../isotest/disc.h"
 #undef raw
 
 static int raw(uint32_t lba, uint32_t count, void *data)
@@ -858,6 +859,138 @@ static void read_only(void)
     h6_dosdir_store(0);
 }
 
+/* ---- CD0: ---- */
+
+static void put_disc(const char *path, int kind, const char *label)
+{
+    static uint8_t disc[DISC_SIZE];
+    const h6_store_t *s = teststore(rw);
+
+    disc_make(disc, kind, label);
+    CHECK(!s->create(path));
+    for (uint32_t at = 0; at < DISC_SIZE; at += 0x8000)
+        CHECK(!s->write(path, at, disc + at, DISC_SIZE - at < 0x8000 ? DISC_SIZE - at : 0x8000));
+}
+
+/* what the handler does when the register has changed: the flags */
+static uint32_t ask_disc(uint32_t volume)
+{
+    poke(RQ + 8, volume);
+    h6_dosdir_write(BOARD + 0x4010, RQ, 4);
+    return peek(RQ + 16);
+}
+
+static int changed_to(void) { return (int)h6_dosdir_read(BOARD + 0x400c, 1); }
+
+static void cd(void)
+{
+    static const uint32_t writes[] = { 9, 16, 17, 21, 22, 28, 34, 1004, 1006, 1021, 1036 };
+    const uint32_t vol2 = VOL + 0x50;
+
+    build(0, 0, 2);
+    CHECK(!share_open(raw));
+    h6_store_t *s = (h6_store_t *)teststore(rw);
+    CHECK(!s->make_dir("cds"));
+    put_disc("cds/One.iso", DISC_ROCK, "ONE");
+    put_disc("cds/Two.iso", DISC_JOLIET, "TWO");
+    CHECK(!s->create("cds/bad.iso"));
+    memset(ram, 0, RAM_TOP);
+    next_spare = LOCKS;
+    new_spare();
+    h6_dosdir_store(s);                         /* a stick that can be written: the disc still cannot */
+    h6_dosdir_folder("");
+    h6_dosdir_cd("cds/One.iso");
+    CHECK(h6_dosdir_init(raw) == 1 && h6_dosdir_cd_drive() && !strcmp(h6_dosdir_cd_path(), "cds/One.iso"));
+    h6_dosdir_placed(BOARD);
+    CHECK(h6_dosdir_read(BOARD + 0x4008, 4) == 1 && h6_dosdir_read(BOARD + 0x4004, 4) == 0x80808080);
+    poke(RQ + 8, VOL);
+    poke(RQ + 12, PORT);
+
+    /* until the handler has asked, the drive is empty */
+    CHECK(send(0, 0, 3, NODE >> 2) == 0xffffffffu && peek(NODE + 8) == PORT && !peek(VOL + 4));
+    CHECK(!locate(0, "") && res2 == 226 && send(1027, 0, 0, 0));
+    CHECK(send(25, INFO >> 2, 0, 0) && peek(INFO + 24) == 0xffffffffu && !peek(INFO + 28));
+    CHECK(ask_disc(VOL) == 0x18 && peek(VOL + 4) == 2 && peek(VOL + 8) == PORT);
+    CHECK(ram[VOL + 44] == 3 && !memcmp(ram + VOL + 45, "ONE", 4) && peek(VOL + 16) == 17 * 365 + 4 + 59);
+    CHECK(send(25, INFO >> 2, 0, 0) && peek(INFO + 8) == 80 && peek(INFO + 28) == VOL >> 2 && peek(INFO + 24) == 0x444f5300);
+    CHECK(peek(INFO + 12) == DISC_SIZE / 512 && peek(INFO + 16) == DISC_SIZE / 512);
+
+    CHECK(send(23, 0, FIB >> 2, 0) && peek(FIB + 4) == 1 && fib_named("ONE"));
+    CHECK(count_listing(0) == 8);
+    uint32_t root = locate(0, "CD0:"), tools = locate(0, "ONE:tools"), many = locate(root, "Many");
+    CHECK(root && tools && many && peek((tools << 2) + 16) == VOL >> 2 && count_listing(many) == DISC_MANY);
+    uint32_t deep = locate(tools, "deep"), above = send(29, deep, 0, 0);
+    CHECK(deep && above && send(40, above, tools, 0) && locate(deep, "//read me.txt"));
+    uint32_t readme = locate(0, "Read Me.txt");
+    CHECK(send(23, readme, FIB >> 2, 0) && peek(FIB + 116) == 0x40 && peek(FIB + 124) == 5);
+    uint32_t f = open_in(tools, "big FILE.dat");
+    CHECK(f && send('R', f, BUFFER, 100000) == DISC_BIG && pieces == (DISC_BIG + CHUNK - 1) / CHUNK);
+    int same = 1;
+    for (uint32_t i = 0; i < DISC_BIG; i++)
+        same &= ram[BUFFER + i] == disc_byte(i);
+    CHECK(same && send(1008, f, 5, (uint32_t)-1) == DISC_BIG && send('R', f, BUFFER, 1) == 1 && ram[BUFFER] == disc_byte(5));
+    CHECK(open_in(0, "tools") == 0 && res2 == 212);
+    for (unsigned i = 0; i < sizeof writes / sizeof *writes; i++)
+        CHECK(send(writes[i], 0, 0, 0) == 0 && res2 == 214);
+    CHECK(send('W', f, BUFFER, 10) == 0xffffffffu && res2 == 214);
+
+    /* a change elsewhere on the stick is nothing to the disc; the image itself is in use */
+    CHECK(!s->make_dir("other"));
+    h6_dosdir_changed();
+    CHECK(send(23, tools, FIB >> 2, 0) && fib_named("Tools") && changed_to() == (int)h6_dosdir_read(BOARD + 0x400c, 1));
+    CHECK(h6_dosdir_busy("CDS/one.iso") && h6_dosdir_busy("cds") && !h6_dosdir_busy("cds/Two.iso"));
+
+    /* another disc: what was held of the first gives errors, and can be given back */
+    int was = changed_to();
+    CHECK(h6_dosdir_cd_change("cds/bad.iso") == -1 && h6_dosdir_cd_change("cds/none.iso") == -1);
+    CHECK(changed_to() == was && send(23, tools, FIB >> 2, 0) && fib_named("Tools"));
+    CHECK(!h6_dosdir_cd_change("CDS/ONE.ISO") && changed_to() == was);
+    CHECK(!h6_dosdir_cd_change("cds/Two.iso") && changed_to() != was && !strcmp(h6_dosdir_cd_path(), "cds/Two.iso"));
+    CHECK(!locate(0, "") && res2 == 226 && !send(23, tools, FIB >> 2, 0) && res2 == 226);
+    CHECK(ask_disc(vol2) == 0x10 && !memcmp(ram + vol2 + 44, "\3TWO", 5));      /* not free: there are locks */
+    CHECK(!send(23, tools, FIB >> 2, 0) && res2 == 218 && !send(29, tools, 0, 0) && res2 == 218);
+    CHECK(!locate(root, "tools") && res2 == 218 && !send(24, many, FIB >> 2, 0) && res2 == 218);
+    CHECK(send('R', f, BUFFER, 10) == 0xffffffffu && res2 == 218 && send(1008, f, 0, 0) == 0xffffffffu);
+    CHECK(count_listing(0) == 3);
+    uint32_t again = locate(0, "tools");
+    CHECK(again && peek((again << 2) + 16) == vol2 >> 2 && !send(40, again, tools, 0));
+    CHECK(send(1007, f, 0, 0) && send(15, tools, 0, 0) && freed == tools << 2 && send(15, root, 0, 0));
+    CHECK(send(23, again, FIB >> 2, 0) && fib_named("Tools"));
+
+    /* a disc changed in the middle of a read */
+    f = open_in(0, "tools/big file.dat");
+    CHECK(f);
+    poke(PKT + 8, 'R'), poke(PKT + 20, f), poke(PKT + 24, BUFFER), poke(PKT + 28, DISC_BIG);
+    h6_dosdir_write(REG, RQ, 4);
+    CHECK(peek(RQ + 16) & 4);
+    CHECK(!h6_dosdir_cd_change("cds/One.iso"));
+    h6_dosdir_write(REG, RQ, 4);
+    CHECK(!(peek(RQ + 16) & 4) && peek(PKT + 12) == 0xffffffffu && peek(PKT + 16) == 226);
+
+    /* taken out, and a restart leaves it out; in again */
+    CHECK(!h6_dosdir_cd_change("") && !h6_dosdir_cd_path()[0] && !(ask_disc(VOL) & 0x10));
+    CHECK(!locate(0, "") && res2 == 226 && !h6_dosdir_busy("cds/One.iso") && !h6_dosdir_busy("Tools"));
+    h6_dosdir_reset();
+    CHECK(h6_dosdir_cd_drive() && h6_dosdir_present() && !h6_dosdir_cd_path()[0]);
+    h6_dosdir_placed(BOARD);
+    CHECK(send(0, 0, 3, NODE >> 2) == 0xffffffffu && ask_disc(VOL) == 8);
+    CHECK(!h6_dosdir_cd_change("cds/One.iso") && ask_disc(VOL) == 0x18 && count_listing(0) == 8);
+
+    /* the image goes from under it */
+    CHECK(!s->remove("cds/One.iso"));
+    h6_dosdir_changed();
+    CHECK(!h6_dosdir_cd_path()[0] && !locate(0, "") && res2 == 226);
+
+    h6_dosdir_cd("cds/bad.iso");                /* an image that is none: an empty drive */
+    h6_dosdir_reset();
+    CHECK(h6_dosdir_cd_drive() && !h6_dosdir_cd_path()[0]);
+    h6_dosdir_cd("");
+    h6_dosdir_reset();
+    CHECK(!h6_dosdir_present() && h6_dosdir_cd_change("cds/Two.iso") == 1);
+    h6_dosdir_store(0);
+    h6_dosdir_folder("baremetal/shared");
+}
+
 int main(int argc, char **argv)
 {
     h6_queue_init(queued_write, queued_flush);
@@ -874,6 +1007,7 @@ int main(int argc, char **argv)
     writing();
     whole_stick();
     read_only();
+    cd();
     for (int exfat = 0; exfat < 2; exfat++) {
         scripted(exfat);
         if (!exfat)                     /* the test's exFAT image takes no new files */

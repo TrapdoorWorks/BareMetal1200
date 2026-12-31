@@ -760,6 +760,19 @@ static uint32_t file_cluster(const share_entry_t *file, uint32_t index)
     return cursor.cluster;
 }
 
+void share_settle(share_entry_t *file)
+{
+    unsigned bytes = fs.shift + 9;
+
+    if (!fs.ready || file->directory || file->contiguous || !file->size || file->size > (uint64_t)fs.clusters << bytes)
+        return;
+    uint32_t count = (uint32_t)((file->size - 1) >> bytes) + 1;
+    for (uint32_t i = 0; i < count; i++)
+        if (file_cluster(file, i) != file->cluster + i)
+            return;
+    file->contiguous = 1;
+}
+
 int32_t share_read(const share_entry_t *file, uint64_t offset, void *data, uint32_t count)
 {
     uint8_t *to = data;

@@ -19,6 +19,7 @@ of the stick if they start with `/` (see Storage).
     video=pal
     shared=shared                    a folder, the volume Shared: in AmigaDOS; / is the whole stick
     sharedreadonly=off               on: the Amiga cannot change what is in Shared:
+    cd=cdroms/disc.iso               a CD image, read-only as CD0:; leave it out for no CD drive
     graphicscard=on                  on, off
     fastmem=8                        0, 8
     stereo=100                       0 to 100
@@ -88,7 +89,7 @@ Opening Settings... for a configuration shows four tabs:
 | Tab | Covers |
 |---|---|
 | System | Kickstart, extended ROM, PAL/NTSC, graphics card, fast memory, floppy drive count, port 0/port 1 assignment, CPU speed |
-| Drives | hard drives (Device 0 and 1), the `Shared:` folder, its access and boot priority, floppy speed, floppies DF0-DF3 |
+| Drives | hard drives (Device 0 and 1), the `Shared:` folder, its access and boot priority, the CD in CD0, floppy speed, floppies DF0-DF3 |
 | Sound | stereo separation, floppy and hard drive sound effect volumes |
 | Network | the `network` on/off toggle, with a live status line for whatever Ethernet adapter is attached (see Networking) |
 
