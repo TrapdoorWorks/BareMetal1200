@@ -190,6 +190,11 @@ int ehci_h6_ports(int bus)
     return bus >= 0 && bus < bus_count ? buses[bus].ports : 0;
 }
 
+uint32_t ehci_h6_state(int bus)
+{
+    return bus >= 0 && bus < bus_count ? rd32le(buses[bus].op + USBSTS) : 0;
+}
+
 int ehci_h6_port_changed(int bus, int port)
 {
     if (bus >= OHCI_BUS)

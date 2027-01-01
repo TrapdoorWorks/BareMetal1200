@@ -79,6 +79,7 @@ static void map_device(uintptr_t addr)
 static uintptr_t screen_addr, spare_addr;   /* spare_addr: two more pictures, to draw while one is shown */
 static uintptr_t chip_phys;
 static uint32_t chip_size = H6_CHIP_SIZE;  /* of this start's configuration */
+static uint32_t fast_size;                  /* the same: boards_list() */
 static uintptr_t rom_phys;
 static uintptr_t ext_phys;                 /* the extended ROM, when there is one */
 static uintptr_t fast_phys;
@@ -88,7 +89,7 @@ static uintptr_t z3_phys;                   /* room for the most Zorro III memor
 static uint32_t z3_at, z3_size;             /* where Kickstart has put it, 0 for not yet; and this start's amount */
 static uint32_t vram_size;                  /* the card's, as the configuration of this start has it */
 
-#define FAST_SIZE       0x00800000UL    /* 8 MB, all that Zorro II has room for */
+#define FAST_SIZE       0x00800000UL    /* 8 MB, all that Zorro II has room for: the most there can be */
 #define FAST_ADDR       0x00200000UL
 
 #define Z3_MOST         0x08000000UL    /* 128 MB */
@@ -106,8 +107,37 @@ static uint32_t vram_size;                  /* the card's, as the configuration 
  * mmu_init() calls this first, while the low 4 GB are still mapped one to one: it returns how much of the block Emu68
  * may use, which ends below the picture.
  */
+/*
+ * trapdoor leaves the time here, when it knows it, for the app it starts: a mark, the seconds since 1970 (UTC), the
+ * processor's counter at that moment (low, high), and the four added up. Taken away at once, so that it counts only once
+ */
+#define TIME_LEFT       0x43301000UL
+#define TIME_MARK       0x54494d45u     /* "TIME" */
+static uint32_t time_left;              /* 0: none */
+static uint64_t time_left_at;
+
+static void time_look(void)
+{
+    uint32_t w[5], sum = 0;
+    uint64_t now, hz;
+
+    for (int i = 0; i < 5; i++)
+        w[i] = rd32le(TIME_LEFT + 4 * i);
+    wr32le(TIME_LEFT, 0);
+    for (int i = 0; i < 4; i++)
+        sum += w[i];
+    __asm__ volatile("mrs %0, CNTPCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(now), "=r"(hz));
+    time_left_at = (uint64_t)w[3] << 32 | w[2];
+    /* the counter starts afresh with the processor: one from before a restart is later than now, or long ago */
+    if (w[0] == TIME_MARK && w[4] == sum && time_left_at <= now && now - time_left_at < 120 * hz)
+        time_left = w[1];
+}
+
 uintptr_t h6_memory_size(uintptr_t base, uintptr_t size)
 {
+    if (base <= TIME_LEFT && TIME_LEFT + 0x1000 <= base + size)
+        time_look();
+
     /* with the display engine off, do not touch its registers */
     if ((rd32le(CCU_DE_BGR) & 0x10001) != 0x10001)
         return size;
@@ -149,11 +179,12 @@ uintptr_t h6_memory_size(uintptr_t base, uintptr_t size)
 
 /*
  * The fast memory is a Zorro II board, which Kickstart finds and places itself (autoconfig): it reads what the board is
- * from 0xE80000, a nibble in the top half of every other byte, then writes the address the board is to answer at. There
- * is only one place for 8 MB, 0x200000. The identity is that of Emu68's own memory board (src/boards/z2ram.c).
+ * from 0xE80000, a nibble in the top half of every other byte, then writes the address the board is to answer at. That
+ * is 0x200000: the only place for 8 MB, and the first one Kickstart gives a smaller board, as this is the first of them.
+ * boards_list() fills in the size. The identity is that of Emu68's own memory board (src/boards/z2ram.c).
  */
-static const uint8_t board_nibbles[0x30] = {
-    /* 00 */ 0xe, 0x0,                             /* Zorro II, add to the free memory; 8 MB */
+static uint8_t board_nibbles[0x30] = {
+    /* 00 */ 0xe, 0x0,                             /* Zorro II, add to the free memory; the size */
     /* 04 */ 0xe, 0xf,                             /* product 0x10 */
     /* 08 */ 0x7, 0xf, 0xf, 0xf,                   /* memory, in the Zorro II area */
     /* 10 */ 0x9, 0x2, 0x8, 0xc,                   /* manufacturer 0x6d73 */
@@ -220,8 +251,12 @@ static void boards_list(void)
 
     board_count = 0;
     vram_size = config->graphicscard ? config->rtgmem * 0x100000u : 0;
-    if (config->fastmem)
+    fast_size = config->fastmem * 0x100000u;
+    if (fast_size) {
+        /* Zorro II's codes: 5, 6, 7 are 1, 2, 4 MB, and 0 is 8 */
+        board_nibbles[1] = config->fastmem == 8 ? 0 : config->fastmem == 4 ? 7 : 4 + config->fastmem;
         boards[board_count++] = BOARD_FAST;
+    }
     z3_size = z3_phys ? config->z3mem * 0x100000u : 0;
     if (z3_size) {
         z3_board(config->z3mem);
@@ -233,10 +268,11 @@ static void boards_list(void)
         boards[board_count++] = BOARD_DIR;
     if (h6_bsd_present())
         boards[board_count++] = BOARD_NET;
-    h6_bsd_memory(0, config->fastmem ? FAST_ADDR + FAST_SIZE : H6_CHIP_SIZE,
+    h6_bsd_memory(0, FAST_ADDR + fast_size,     /* without any, the end of chip memory */
                   config->graphicscard ? H6_VRAM_ADDR : 0, vram_size);
     /* the memory the directory drive may be asked to read and write */
-    h6_dosdir_memory(0, config->fastmem ? FAST_ADDR + FAST_SIZE : H6_CHIP_SIZE);
+    h6_dosdir_memory(0, FAST_ADDR + fast_size);
+    h6_rtg_amiga(FAST_ADDR + fast_size);
 }
 
 void h6_boards_reset(void)
@@ -263,7 +299,7 @@ const volatile uint8_t *h6_amiga_ram(uint32_t address)
 
     if (address < H6_CHIP_SIZE && chip_phys)
         phys = chip_phys + (address & (chip_size - 1));
-    else if (h6_setup()->fastmem && fast_phys && address >= FAST_ADDR && address < FAST_ADDR + FAST_SIZE)
+    else if (fast_phys && address >= FAST_ADDR && address < FAST_ADDR + fast_size)
         phys = fast_phys + (address - FAST_ADDR);
     else if (z3_at && address >= z3_at && address - z3_at < z3_size)
         phys = z3_phys + (address - z3_at);
@@ -319,8 +355,8 @@ int h6_board_write(uint64_t value, int size, uint64_t far)
         /* the byte written is bits 23..16 of the board's address */
         uint32_t placed = (uint32_t)((value >> (8 * (size - 1))) & 0xff) << 16;
         if (boards[board_done] == BOARD_FAST) {
-            mmu_map(fast_phys, FAST_ADDR, FAST_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
-            kprintf("[H6] 8 MB of fast memory\n");
+            mmu_map(fast_phys, FAST_ADDR, fast_size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
+            kprintf("[H6] %d MB of fast memory at 0x%08x\n", (int)(fast_size >> 20), placed);
         } else if (boards[board_done] == BOARD_RTG) {
             mmu_map(vram_phys, H6_VRAM_ADDR, vram_size,
                     MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
@@ -401,23 +437,47 @@ static void map_registers(uintptr_t addr, uintptr_t size)
     mmu_map(addr, addr, size, MMU_ACCESS | MMU_NS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
 }
 
+/* how far the start is: on the TV, and in the log with the time it has taken */
+static uint64_t counter_now(uint64_t *hz);
+static uint64_t began;
+static int percent, splash_on;
+
+static void stage(const char *what, int at)
+{
+    uint64_t hz, now = counter_now(&hz);
+
+    if (!began)
+        began = now;
+    percent = at;
+    kprintf("[BOOT] %u ms: %s\n", (unsigned)((now - began) * 1000 / hz), what);
+    if (framebuffer) {
+        splash_on = 1;
+        h6_menu_splash((volatile uint32_t *)framebuffer, what, at);
+    }
+}
+
+/* from usb_h6.c, for each socket looked at */
+void usb_h6_found(void)
+{
+    if (splash_on && percent < 55)
+        h6_menu_splash((volatile uint32_t *)framebuffer, 0, percent += 4);
+}
+
 static void usb_start_h6(void)
 {
     map_device(0x03001000);                     /* clocks */
     map_device(0x05210000);                     /* PHY */
     map_registers(0x05200000, 0x10000);         /* the controller */
-    usb_h6_power_on();
-    usb_h6_init(0x05200000, usb_memory(), 0x100000);
-
     /* the leftmost socket (EHCI0) and the floppy drive's (EHCI3) */
     map_device(0x05100000);                     /* PHY 0 */
     map_device(0x05101000);                     /* EHCI0 and its PHY's other registers */
     map_device(0x05311000);                     /* EHCI3, likewise */
     usb_h6_power_on_ehci();
-    usb_h6_ehci(0x05101000);
-    usb_h6_ohci(0x05101400);                    /* a mouse or keyboard straight in one of the two */
-    usb_h6_ehci(0x05311000);
-    usb_h6_ohci(0x05311400);
+    usb_h6_power_on();
+    usb_h6_begin(0x05200000, usb_memory(), 0x100000);
+    usb_h6_add(0x05101000, 0x05101400);         /* the second: a mouse or keyboard straight in one of the two */
+    usb_h6_add(0x05311000, 0x05311400);
+    usb_h6_scan();
 }
 
 /* QEMU's virt machine, started with highmem=off and an xHCI controller on its PCI bus */
@@ -559,8 +619,13 @@ static h6_wifi_network_t found[H6_WIFI_NETWORKS];
 static int found_count, scan_asked;             /* the Scan button: until the listening is done */
 static int off_for_cable;                       /* Ethernet has the mark: not connected */
 static int stay_off;                            /* Disconnect was pressed: until Join now, or the next start */
+static enum { AIR_REST, AIR_LISTENS, AIR_JOINS } air;   /* what wifi_step() is in the middle of */
+static h6_wifi_network_t heard[H6_WIFI_NETWORKS];       /* while listening: found[] is for the screen */
+static int heard_count;
+static uint64_t join_began;
+static uint64_t cable_by;                       /* until then a cable may still show itself, and go before Wi-Fi */
 
-/* join the network set on the Machine page, if it was heard, and wait a little for it. The passphrase is not logged */
+/* join the network set on the Machine page, if it was heard: wifi_step() sees how it goes. The passphrase is not logged */
 static void wifi_join(const h6_wifi_network_t *found, int count)
 {
     const char *name, *pass;
@@ -583,43 +648,92 @@ static void wifi_join(const h6_wifi_network_t *found, int count)
             return;
         }
         d_channel = found[i].channel, d_signal = found[i].signal;
-        uint64_t hz, start = counter_now(&hz);
+        uint64_t hz;
         kprintf("[WIFI] joining %s on channel %d\n", name, found[i].channel);
         joined_to = found[i];
         joined_before = 1;
-        h6_wifi_join(&found[i], pass, counter_now(&hz));
-        static uint8_t dropped[1514];
-        while (!h6_wifi_joined() && counter_now(&hz) - start < 10 * hz) {
-            usb_h6_poll();
-            h6_wifi_receive(dropped, sizeof dropped);
-        }
-        if (h6_wifi_joined()) {
-            kprintf("[WIFI] joined after %u ms\n", (unsigned)((counter_now(&hz) - start) * 1000 / hz));
-            wifi_said = "Not connected: the connection was lost.";
-        } else {
-            h6_wifi_counts_t n;
-            uint32_t done, failed;
-            int code;
-            h6_wifi_counts(&n);
-            usb_h6_wifi_sent(&done, &failed, &code);
-            wifi_said = "Not connected: check the passphrase.";
-            d_trouble = h6_wifi_trouble();
-            kprintf("[WIFI] not joined: %s\n", h6_wifi_trouble() ? h6_wifi_trouble() : "no answer yet");
-            kprintf("[WIFI] sent %u (refused %u), USB took %u (failed %u, code %d); heard %u from it, %u to us\n",
-                    n.sent, n.refused, done, failed, code, n.heard, n.to_us);
-            kprintf("[WIFI] %u send reports, the last %02x %02x %02x %02x %02x %02x %02x %02x\n", n.reports,
-                    n.report[0], n.report[1], n.report[2], n.report[3], n.report[4], n.report[5], n.report[6],
-                    n.report[7]);
-            kprintf("[WIFI] crystal trim %02x, power %02x and %02x\n", n.trim, n.cck, n.ofdm);
-        }
+        join_began = counter_now(&hz);
+        h6_wifi_join(&found[i], pass, join_began);
+        wifi_said = "Joining...";
+        air = AIR_JOINS;
         return;
     }
     wifi_said = "Not connected: that network was not heard.";
     kprintf("[WIFI] %s was not heard\n", name);
 }
 
+static void network_start(void);
+
+/* ten seconds are over and it has not joined; the driver goes on trying */
+static void wifi_not_joined(void)
+{
+    h6_wifi_counts_t n;
+    uint32_t done, failed;
+    int code;
+
+    h6_wifi_counts(&n);
+    usb_h6_wifi_sent(&done, &failed, &code);
+    wifi_said = "Not connected: check the passphrase.";
+    d_trouble = h6_wifi_trouble();
+    kprintf("[WIFI] not joined: %s\n", h6_wifi_trouble() ? h6_wifi_trouble() : "no answer yet");
+    kprintf("[WIFI] sent %u (refused %u), USB took %u (failed %u, code %d); heard %u from it, %u to us\n",
+            n.sent, n.refused, done, failed, code, n.heard, n.to_us);
+    kprintf("[WIFI] %u send reports, the last %02x %02x %02x %02x %02x %02x %02x %02x\n", n.reports,
+            n.report[0], n.report[1], n.report[2], n.report[3], n.report[4], n.report[5], n.report[6], n.report[7]);
+    kprintf("[WIFI] crystal trim %02x, power %02x and %02x\n", n.trim, n.cck, n.ofdm);
+}
+
+/* a little more of listening and joining, each turn of the machine: the Amiga runs on meanwhile */
+static void wifi_step(void)
+{
+    static const char *const security[] = { "open", "WEP", "WPA", "WPA2", "WPA3" };
+    uint64_t hz, now = counter_now(&hz);
+
+    if (air == AIR_LISTENS) {
+        if (h6_wifi_scan_step(heard, &heard_count, H6_WIFI_NETWORKS, 0))
+            return;
+        air = AIR_REST;
+        int count = heard_count;
+        for (int i = 0; i < count; i++)
+            found[i] = heard[i];
+        d_heard = count;
+        kprintf("[WIFI] %d networks heard\n", count);
+        for (int i = 0; i < count; i++)
+            kprintf("[WIFI]   %d dBm  channel %d  %s  %02x:%02x:%02x:%02x:%02x:%02x  %s\n", found[i].signal,
+                    found[i].channel, security[found[i].security], found[i].bssid[0], found[i].bssid[1],
+                    found[i].bssid[2], found[i].bssid[3], found[i].bssid[4], found[i].bssid[5],
+                    found[i].ssid[0] ? found[i].ssid : "(name not told)");
+        found_count = count;
+        scan_asked = 0;
+        if (stay_off) {                         /* listened only: Disconnect still holds */
+            wifi_said = "Disconnected.";
+            return;
+        }
+        wifi_join(found, count);
+    } else if (air == AIR_JOINS) {
+        int in = h6_wifi_joined();
+        /* (the network's own turn hands the driver what is heard; until there is one, this does) */
+        if (!in && !net_present()) {
+            static uint8_t dropped[1514];
+            h6_wifi_receive(dropped, sizeof dropped);
+        }
+        if (!in && now - join_began < 10 * hz)
+            return;
+        air = AIR_REST;
+        if (in) {
+            kprintf("[WIFI] joined after %u ms\n", (unsigned)((now - join_began) * 1000 / hz));
+            wifi_said = "Not connected: the connection was lost.";
+        } else {
+            wifi_not_joined();
+        }
+        if (!net_present())
+            network_start();
+    }
+}
+
 /*
- * wifi_h6.c, stages 1 to 3: if there is an adapter, wake it with the firmware on the stick, and list what it hears.
+ * wifi_h6.c, stages 1 to 3: if there is an adapter, wake it with the firmware on the stick, and have
+ * wifi_step() list what it hears.
  * After a network has been joined once, an adapter that comes back goes straight to it, without listening first.
  */
 static void wifi_wake(void)
@@ -639,6 +753,7 @@ static void wifi_wake(void)
     d_version = d_heard = -1;
     d_channel = 0;
     d_trouble = 0;
+    air = AIR_REST;
     h6_menu_link();                             /* reads what was picked */
     if (!h6_link_wants_wifi()) {
         off_for_cable = 1;
@@ -672,7 +787,6 @@ static void wifi_wake(void)
     if (info.restarted)
         kprintf("[WIFI] its processor had to be reset to start\n");
     d_version = info.version, d_revision = info.revision;
-    static const char *const security[] = { "open", "WEP", "WPA", "WPA2", "WPA3" };
     if (h6_wifi_radio(&why)) {
         d_trouble = why;
         kprintf("[WIFI] %s\n", why);
@@ -690,21 +804,10 @@ static void wifi_wake(void)
             return;                             /* it goes on as the network is polled */
         }
     }
-    int count = h6_wifi_scan(found, H6_WIFI_NETWORKS);
-    d_heard = count;
-    kprintf("[WIFI] %d networks heard\n", count);
-    for (int i = 0; i < count; i++)
-        kprintf("[WIFI]   %d dBm  channel %d  %s  %02x:%02x:%02x:%02x:%02x:%02x  %s\n", found[i].signal,
-                found[i].channel, security[found[i].security], found[i].bssid[0], found[i].bssid[1],
-                found[i].bssid[2], found[i].bssid[3], found[i].bssid[4], found[i].bssid[5],
-                found[i].ssid[0] ? found[i].ssid : "(name not told)");
-    found_count = count;
-    scan_asked = 0;
-    if (stay_off) {                             /* listened only: Disconnect still holds */
-        wifi_said = "Disconnected.";
-        return;
-    }
-    wifi_join(found, count);
+    heard_count = 0;
+    h6_wifi_scan_start();
+    air = AIR_LISTENS;
+    wifi_said = "Listening...";
 }
 
 /* on only if the network settings say so */
@@ -959,13 +1062,16 @@ static void network_start(void)
     uint32_t by_hand[4] = { 0 };
     dhcp.dhcp = !h6_menu_address(by_hand);
     dhcp.ip = by_hand[0], dhcp.mask = by_hand[1], dhcp.gateway = by_hand[2], dhcp.dns[0] = by_hand[3];
-    if (ecm_h6_present() || h6_wifi_joining())
+    /* an adapter is enough: the address is asked for once it has a link. The Amiga finds out at its start whether there is
+     * a network at all, so this is not put off until then */
+    const char *ssid, *pass;
+    if (ecm_h6_present() || h6_wifi_joining() || (usb_h6_wifi_present() && h6_link_wants_wifi() && h6_menu_wifi(&ssid, &pass)))
         h6_net_configure(&dhcp);
 }
 
 /*
  * The machine's turn: a Wi-Fi adapter that has come back (pulled out and put in again, or dropped by its socket) has
- * forgotten everything. Waking it takes a moment, during which the Amiga waits. A socket that drops it as soon as the
+ * forgotten everything. Waking it takes a moment, during which the Amiga waits; listening and joining do not. A socket that drops it as soon as the
  * radio is on would have that happen for ever, so after a few times in a row it is left alone for a minute.
  */
 void h6_wifi_again(void)
@@ -978,6 +1084,8 @@ void h6_wifi_again(void)
         if (!off_for_cable) {
             off_for_cable = 1;
             join_at = 0;
+            air = AIR_REST;
+            scan_asked = 0;
             h6_wifi_leave();
             wifi_said = "Off.";
             kprintf("[WIFI] off: Ethernet is in use\n");
@@ -996,6 +1104,16 @@ void h6_wifi_again(void)
         wifi_woken = 0;
         joined_before = 0;                  /* listen again: the settings may name another network */
     }
+    if (air != AIR_REST) {
+        if (now == wifi_woken) {
+            wifi_step();
+            return;
+        }
+        air = AIR_REST;                     /* it is gone, or came back anew */
+    }
+    /* just started, with both adapters and neither preferred: the cable goes first, if it turns out to be in */
+    if (!wifi_woken && at < cable_by && !scan_asked && ecm_h6_present() && ecm_h6_link() != 1)
+        return;
     if (!now || now == wifi_woken || (stay_off && !scan_asked)) {
         scan_asked = 0;
         return;
@@ -1011,10 +1129,12 @@ void h6_wifi_again(void)
     }
     wakes_in_a_row++;
     wifi_said = "Not connected.";
-    kprintf("[WIFI] waking the adapter again\n");
+    kprintf("[WIFI] waking the adapter\n");
     wifi_wake();
-    scan_asked = 0;                             /* also when it did not get as far as listening */
+    if (air != AIR_LISTENS)
+        scan_asked = 0;                         /* it did not get as far as listening */
     last = counter_now(&hz);
+    kprintf("[WIFI] that took %u ms\n", (unsigned)((last - at) * 1000 / hz));
     if (!net_present())
         network_start();
 }
@@ -1024,7 +1144,7 @@ void h6_wifi_join_now(void)
     uint64_t hz, at = counter_now(&hz);
 
     stay_off = 0;
-    wifi_said = "Joining. The Amiga waits a few seconds...";
+    wifi_said = "Joining...";
     join_at = at + hz / 2;
 }
 
@@ -1051,6 +1171,8 @@ void h6_wifi_disconnect(void)
 {
     stay_off = 1;
     join_at = 0;
+    air = AIR_REST;
+    scan_asked = 0;
     h6_wifi_leave();
     wifi_said = "Disconnected.";
     kprintf("[WIFI] disconnected from the settings screen\n");
@@ -1128,30 +1250,52 @@ void h6_network_renamed(void)
 }
 
 /*
- * The time zone, and then the time: Kickstart looks for the clock only as it starts, so with a network adapter the
- * Amiga waits for it, 12 seconds at most, or 6 with no link: from a cold start an adapter can need more than 3 to
- * find the other end.
+ * The time zone, and the time when trapdoor has left it
  */
+static h6_access_t settings;
+
 static void clock_start(void)
 {
     static char text[H6_NET_ROOM];
-    static h6_access_t settings;
     int size;
 
     if (usb_h6_disk_sectors() && !share_open(h6_setup_raw) && (size = h6_netfile_read(text)) >= 0) {
         h6_access_parse(&settings, text, (uint32_t)size, 0);
         h6_clock_zone_set(settings.zone);
     }
-    if ((!ecm_h6_present() && !h6_wifi_joining()) || settings.ntp[0] == '-')
+    if (time_left) {
+        uint64_t hz, now = counter_now(&hz);
+        h6_clock_start(time_left + (uint32_t)((now - time_left_at) / hz));
+        kprintf("[H6] clock set from trapdoor\n");
+    }
+}
+
+/*
+ * As the Amiga is about to start: Kickstart looks for the clock only then, so with a network adapter and no time from
+ * trapdoor the Amiga waits for it, 12 seconds at most, or 6 with no link: from a cold start an adapter can need more
+ * than 3 to find the other end. Listening for a Wi-Fi network comes on top.
+ */
+static void clock_wait(void)
+{
+    if (h6_clock_known())
         return;
-    uint64_t hz, start = counter_now(&hz);
+    if (!net_present() || settings.ntp[0] == '-')
+        return;
+    stage("Getting the time from the network", 75);
+    uint64_t hz, start = counter_now(&hz), late = 0;
     while (!h6_clock_known()) {
         uint64_t waited = counter_now(&hz) - start;
+        if (waited >= 30 * hz)
+            break;
+        if (air != AIR_REST)                    /* Wi-Fi is being listened for or joined, which ends by itself */
+            late = waited;
+        waited -= late;
         if (waited >= 12 * hz || (waited >= 6 * hz && !net_eth_link_now()))
             break;
         usb_h6_poll();
         usb_h6_service_ports();
         usb_h6_service_hubs();
+        h6_wifi_again();
         net_poll();
         h6_clock_poll();
     }
@@ -1182,6 +1326,7 @@ static void home_folder(void)
 
 void platform_post_init()
 {
+    stage("Starting", 5);
     home_folder();
     if (!chip_phys)
         return;
@@ -1201,6 +1346,7 @@ void platform_post_init()
     map_device(gicc);
     h6_irq_init(gicd, gicc);
 
+    stage("Looking for the USB stick, keyboard and mouse", 10);
     if (qemu) {
         usb_start_qemu();
     } else {
@@ -1226,16 +1372,18 @@ void platform_post_init()
         h6_write_seed(seed ^ counter_now(&hz));
     }
     h6_cp_init(stick_raw, files_raw, usb_h6_disk_flush);
-    int link = h6_menu_link();
-    if ((!link || (link == 2 && !usb_h6_wifi_present())) && ecm_h6_present()) { /* a moment for the cable to show */
-        uint64_t hz, start = counter_now(&hz);
-        while (ecm_h6_link() != 1 && counter_now(&hz) - start < 6 * hz) {
-            usb_h6_poll();
-            usb_h6_service_ports();
-            usb_h6_service_hubs();
-        }
+    /* a stick that was slow to show itself: everything is on it */
+    uint64_t hz, slow = counter_now(&hz);
+    while (!usb_h6_disk_sectors() && counter_now(&hz) - slow < 2 * hz) {
+        usb_h6_poll();
+        usb_h6_service_ports();
+        usb_h6_service_hubs();
     }
-    wifi_wake();
+    stage("Starting the network", 60);
+    /* nothing here waits for a cable, a Wi-Fi network or an address: that goes on once the Amiga runs */
+    if (!h6_menu_link())
+        cable_by = counter_now(&hz) + 6 * hz;
+    h6_wifi_again();
     network_start();
     h6_menu_access_convert();
     h6_api_start();
@@ -1429,13 +1577,8 @@ static void setup_devices(void)
     h6_audio_sounds(config->floppyclick, config->hardsound);
     h6_chip_ports(config->port0, config->port1);
 
-    /* the folder's name as the stick has it (Latin-1): the file is UTF-8 */
-    folder[0] = 0;
-    if (h6_setup_active() && config->shared[0] && !share_full(config->shared, folder, sizeof folder))
-        folder[0] = 0;
-    h6_dosdir_folder(folder);
-    h6_dosdir_boot(folder[0] && config->sharedboot != -128, config->sharedboot);
-    h6_dosdir_read_only(config->sharedreadonly);
+    h6_dosdir_folder("");               /* no Shared: of its own */
+    /* a folder's name as the stick has it (Latin-1): the file is UTF-8 */
     folder[0] = 0;
     if (h6_setup_active() && config->cd[0] && !share_full(config->cd, folder, sizeof folder))
         folder[0] = 0;
@@ -1553,6 +1696,12 @@ int h6_rom_install(const void *image, uint32_t size)
     /* this runs after the USB has started */
     h6_setup_boot();
     int stopping = h6_setup_waiting() || (none && !h6_setup_active());
+    if (!stopping) {
+        clock_wait();
+        stage("Loading the Kickstart", 90);
+    } else if (splash_on) {
+        h6_menu_splash((volatile uint32_t *)framebuffer, 0, 0);
+    }
     if (stopping) {
         h6_machine_stop();          /* nothing to run yet: wait for a configuration to be chosen and started */
         h6_menu_open();              /* and show that, rather than making it be asked for */
@@ -1572,8 +1721,10 @@ int h6_rom_install(const void *image, uint32_t size)
     /* a configuration says what the machine has, whatever the initial ROM held, or its absence */
     if (h6_setup_active()) {
         setup_apply();
-        if (!stopping)
+        if (!stopping) {
+            stage("Starting the Amiga", 100);
             h6_machine_start();
+        }
         return 1;
     }
     if (none)
@@ -1587,7 +1738,9 @@ int h6_rom_install(const void *image, uint32_t size)
         drive_from_stick();
     if (!adf)
         h6_floppy_boot();
-    if (!stopping)
+    if (!stopping) {
+        stage("Starting the Amiga", 100);
         h6_machine_start();
+    }
     return 1;
 }

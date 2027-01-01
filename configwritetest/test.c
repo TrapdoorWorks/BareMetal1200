@@ -198,20 +198,20 @@ static int uboot_get(const void *text, size_t size, const char *want, char *out,
 static int identical(const h6_config_t *a, const h6_config_t *b)
 {
     return !strcmp(a->kickstart, b->kickstart) && !strcmp(a->extrom, b->extrom) && !strcmp(a->cd, b->cd) && !strcmp(a->harddrive, b->harddrive) && !strcmp(a->df0, b->df0) &&
-           !strcmp(a->df1, b->df1) && !strcmp(a->df2, b->df2) && !strcmp(a->harddrive1, b->harddrive1) && !strcmp(a->df3, b->df3) && a->floppydrives == b->floppydrives && a->ntsc == b->ntsc && !strcmp(a->shared, b->shared) && a->graphicscard == b->graphicscard &&
+           !strcmp(a->df1, b->df1) && !strcmp(a->df2, b->df2) && !strcmp(a->harddrive1, b->harddrive1) && !strcmp(a->df3, b->df3) && a->floppydrives == b->floppydrives && a->ntsc == b->ntsc && a->graphicscard == b->graphicscard &&
            a->chipmem == b->chipmem && a->fastmem == b->fastmem && a->z3mem == b->z3mem && a->rtgmem == b->rtgmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1 &&
-           a->cpuspeed == b->cpuspeed && a->floppyspeed == b->floppyspeed && a->sharedreadonly == b->sharedreadonly && a->network == b->network;
+           a->cpuspeed == b->cpuspeed && a->floppyspeed == b->floppyspeed && a->network == b->network;
 }
 
 /* every key as U-Boot reads it */
 static void uboot_agrees(const char *text, size_t size, const h6_config_t *c)
 {
-    static const char *const keys[] = { "kickstart", "harddrive", "harddrive1", "df0", "df1", "shared", "extrom", "cd" };
-    const char *paths[] = { c->kickstart, c->harddrive, c->harddrive1, c->df0, c->df1, c->shared, c->extrom, c->cd };
+    static const char *const keys[] = { "kickstart", "harddrive", "harddrive1", "df0", "df1", "extrom", "cd" };
+    const char *paths[] = { c->kickstart, c->harddrive, c->harddrive1, c->df0, c->df1, c->extrom, c->cd };
     static const char *const ports[] = { "none", "mouse", "joystick" };
     char value[H6_CONFIG_FILE_MAX + 1], want[16];
 
-    for (int k = 0; k < 8; k++) {
+    for (int k = 0; k < 7; k++) {
         int set = uboot_get(text, size, keys[k], value, sizeof value);
         CHECK(set == (paths[k][0] != 0));
         if (set)
@@ -231,8 +231,6 @@ static void uboot_agrees(const char *text, size_t size, const h6_config_t *c)
     if (slowed)
         CHECK(!strcmp(value, speeds[c->cpuspeed]));
     snprintf(want, sizeof want, "%u", c->floppyspeed);
-    int locked = uboot_get(text, size, "sharedreadonly", value, sizeof value);
-    CHECK(locked == (c->sharedreadonly != 0) && (!locked || !strcmp(value, "on")));
     int faster = uboot_get(text, size, "floppyspeed", value, sizeof value);
     CHECK(faster == (c->floppyspeed != 1));
     if (faster)
@@ -275,11 +273,11 @@ static int plain_comes_back(const h6_config_t *c)
     if (c->ntsc > 1 || c->floppydrives < 1 || c->floppydrives > 4 || c->graphicscard > 1 || c->network > 1 || c->port0 > 2 || c->port1 > 2 || c->cpuspeed > 2)
         return 0;
     int n = snprintf(text, sizeof text,
-                     "kickstart=%s\nharddrive=%s\nharddrive1=%s\ndf0=%s\ndf1=%s\ndf2=%s\ndf3=%s\nfloppydrives=%u\nvideo=%s\nshared=%s\ngraphicscard=%s\nfastmem=%u\nstereo=%u\n"
-                     "port0=%s\nport1=%s\ncpuspeed=%s\nnetwork=%s\nextrom=%s\nfloppyspeed=%u\nsharedreadonly=%s\ncd=%s\nrtgmem=%u\nchipmem=%u\nz3mem=%u\n", c->kickstart, c->harddrive, c->harddrive1, c->df0, c->df1, c->df2,
-                     c->df3, c->floppydrives, c->ntsc ? "ntsc" : "pal", c->shared,
+                     "kickstart=%s\nharddrive=%s\nharddrive1=%s\ndf0=%s\ndf1=%s\ndf2=%s\ndf3=%s\nfloppydrives=%u\nvideo=%s\ngraphicscard=%s\nfastmem=%u\nstereo=%u\n"
+                     "port0=%s\nport1=%s\ncpuspeed=%s\nnetwork=%s\nextrom=%s\nfloppyspeed=%u\ncd=%s\nrtgmem=%u\nchipmem=%u\nz3mem=%u\n", c->kickstart, c->harddrive, c->harddrive1, c->df0, c->df1, c->df2,
+                     c->df3, c->floppydrives, c->ntsc ? "ntsc" : "pal",
                      c->graphicscard ? "on" : "off", c->fastmem, c->stereo, ports[c->port0], ports[c->port1],
-                     c->cpuspeed == 2 ? "a500" : c->cpuspeed == 1 ? "a1200" : "full", c->network ? "on" : "off", c->extrom, c->floppyspeed, c->sharedreadonly ? "on" : "off", c->cd, c->rtgmem, c->chipmem, c->z3mem);
+                     c->cpuspeed == 2 ? "a500" : c->cpuspeed == 1 ? "a1200" : "full", c->network ? "on" : "off", c->extrom, c->floppyspeed, c->cd, c->rtgmem, c->chipmem, c->z3mem);
     return !h6_config_parse(&back, text, (uint32_t)n, err, sizeof err) && identical(c, &back);
 }
 
@@ -297,8 +295,8 @@ static void configurations(void)
 
     h6_config_defaults(&c);
     CHECK(round_trip(&c));
-    for (int field = 0; field < 7; field++) {
-        char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.shared, c.extrom, c.cd };
+    for (int field = 0; field < 6; field++) {
+        char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.extrom, c.cd };
         for (size_t i = 0; i < sizeof good / sizeof *good; i++) {
             h6_config_defaults(&c);
             strcpy(fields[field], good[i]);
@@ -316,8 +314,8 @@ static void configurations(void)
 
     /* the longest there can be */
     h6_config_defaults(&c);
-    char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.shared, c.extrom, c.cd };
-    for (int field = 0; field < 7; field++) {
+    char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.extrom, c.cd };
+    for (int field = 0; field < 6; field++) {
         memset(fields[field], 'a', H6_CONFIG_PATH_MAX);
         fields[field][H6_CONFIG_PATH_MAX] = 0;
     }
@@ -340,7 +338,7 @@ static void configurations(void)
         CHECK(round_trip(&c) == (v <= 100));
         h6_config_defaults(&c);
         c.fastmem = (uint8_t)v;
-        CHECK(round_trip(&c) == (v == 0 || v == 8));
+        CHECK(round_trip(&c) == (v == 0 || v == 1 || v == 2 || v == 4 || v == 8));
         h6_config_defaults(&c);
         c.rtgmem = (uint8_t)v;
         CHECK(round_trip(&c) == (v == 4 || v == 8 || v == 16));
@@ -359,9 +357,6 @@ static void configurations(void)
         h6_config_defaults(&c);
         c.cpuspeed = (uint8_t)v;
         CHECK(round_trip(&c) == (v <= 2));
-        h6_config_defaults(&c);
-        c.sharedreadonly = (uint8_t)v;
-        CHECK(round_trip(&c) == (v <= 1));
         h6_config_defaults(&c);
         c.floppyspeed = (uint8_t)v;
         CHECK(round_trip(&c) == (v == 1 || v == 2 || v == 4 || v == 8));
@@ -408,12 +403,12 @@ static void fuzz_configurations(long rounds)
 
     for (long i = 0; i < rounds && failures < 20; i++) {
         h6_config_defaults(&c);
-        char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.shared, c.extrom, c.cd };
+        char *fields[] = { c.kickstart, c.harddrive, c.df0, c.df1, c.extrom, c.cd };
         awkward(fields[rand() % 5], H6_CONFIG_PATH_MAX);
         if (rand() & 1)
             awkward(fields[rand() % 5], H6_CONFIG_PATH_MAX);
         c.stereo = (uint8_t)(rand() % 103);
-        c.fastmem = rand() & 1 ? 8 : 0;
+        c.fastmem = (uint8_t)((1 << rand() % 5) >> 1);
         c.rtgmem = (uint8_t)(4 << rand() % 3);
         c.chipmem = (uint16_t)(512 << rand() % 3);
         c.z3mem = (uint8_t)((1 << rand() % 9) >> 1);
@@ -423,7 +418,6 @@ static void fuzz_configurations(long rounds)
         c.port1 = (uint8_t)(rand() % 3);
         c.cpuspeed = (uint8_t)(rand() % 3);
         c.floppyspeed = (uint8_t)(1 << rand() % 4);
-        c.sharedreadonly = (uint8_t)(rand() & 1);
         if (round_trip(&c))
             written++;
         else
@@ -540,7 +534,6 @@ static void defaults(long rounds)
 
     h6_config_defaults(&c);
     strcpy(c.kickstart, "roms/k\xc3\xa9.rom");
-    strcpy(c.shared, "shared");
     c.stereo = 40;
     CHECK(h6_config_format(&c, file_text, sizeof file_text) > 0);
     text_file(&cfg, "Zo\xeb.cfg", file_text);

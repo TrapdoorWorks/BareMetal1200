@@ -8,10 +8,10 @@ Everything is in the app folder, `trapdoor\apps\baremetal1200\` on the USB stick
     harddrives/      hard drive images (.hdf, fixed .vhd), or folders used as drives
     floppies/        floppy disk images (.adf)
     configs/         named configurations (NAME.cfg) and default.txt
-    shared/          the folder the Amiga sees as Shared:
+    shared/          files for the Amiga: can be Device 0 or 1
     cdroms/          CD images, .iso
 
-Make the folders you need. A configuration's paths (`kickstart=`, `harddrive=`, `df0=`, `shared=`, and so on) are
+Make the folders you need. A configuration's paths (`kickstart=`, `harddrive=`, `df0=`, and so on) are
 relative to the app folder. A path that starts with `/` is from the top of the stick instead.
 
 ## Files shared with Linux and the stock system
@@ -73,10 +73,14 @@ not load, set it back to 1x. It takes effect at the next start.
 
 ## A folder as a drive
 
-A configuration's Device 0 or Device 1 can be a folder directly in `harddrives` (one with no `.vhd` or `.hdf` in it).
-The Amiga sees it as `DH0:` or `DH1:`, named after the folder, and boots from it if it has `S/Startup-Sequence`. The
-protection flags and comments the stick cannot hold are kept in `NAME.uaem` files beside the files, as FS-UAE writes
-them.
+Device 0 or Device 1 on the Drives tab of Settings can be a folder instead of a file. In its list, open the folder and choose
+**use this folder as the drive**. Offered are the folders in `harddrives` and `shared`, those of the same names in
+`Amiga`, and, at the list's top, `/ (the whole stick)`.
+
+The Amiga sees it as `DH0:` or `DH1:`, named after the folder, and boots from it if it has `S/Startup-Sequence`. It reads
+and writes the real files on the stick, so keep copies of what matters. The protection flags and comments the stick cannot
+hold are kept in `NAME.uaem` files beside the files, as FS-UAE writes them. A drive image that the Amiga is using cannot be
+changed through a folder it lies in, and the folders that hold the network's passwords are not shown.
 
 ## Checkpoints
 
@@ -100,14 +104,5 @@ for programs that want a SCSI device. A `.bin`/`.cue` image has to be converted 
 
 ## The Shared: volume
 
-A folder on the stick, named by a configuration's `shared=` key (by default `shared`), is exposed to the Amiga as the
-AmigaDOS volume `Shared:`. The Amiga can read and write it: it changes the real files on the stick, so keep copies of
-what matters. With `shared=/` it is the whole stick, except that the app folder and `trapdoor/config` are not shown (they hold
-the network's passwords), and `THEA1200` and `trapdoor/boot` cannot be changed.
-
-To let the Amiga read but not change it, set **Shared access** on the Drives tab of Settings to **read only**
-(`sharedreadonly=on`): AmigaDOS then says the volume is write protected. With no shared folder chosen, this and **Boot from Shared** cannot be changed. It is for `Shared:` alone: hard drives, floppies
-and a folder used as Device 0 or 1 are still written, also when they lie in the shared folder. It takes effect at the
-next start.
-
-`sharedboot` sets its priority as a boot device; by default it cannot be booted from.
+There is none any more: to give the Amiga a folder of the stick, choose it as Device 0 or Device 1 (above). `shared=`,
+`sharedreadonly=` and `sharedboot=` in an older configuration file are passed over, and go when it is next saved.

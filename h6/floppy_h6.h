@@ -10,6 +10,9 @@ struct aga;
 /* at power on: baremetal/df0.adf and df1.adf on the stick, if there, go into those drives */
 void h6_floppy_boot(void);
 void h6_menu_open(void);
+
+/* while it all starts: the name, what is going on, and a bar of so many percent. 0 percent or less: nothing but black */
+void h6_menu_splash(volatile uint32_t *tv, const char *step, int percent);
 /* open it, or close it if it is open: 0, or -1 while the Amiga is off and it has to stay */
 int h6_menu_toggle(void);
 int h6_menu_showing(void);

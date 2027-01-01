@@ -117,7 +117,7 @@ static uintptr_t dma_next, dma_end;
 static uintptr_t dcbaa, input, data;
 static struct ring cmd, events;
 static int context_size;
-static int max_ports;
+static int max_ports, begun;           /* begun: the xHCI controller runs */
 
 static struct device devices[SLOTS + 1];
 static struct hid hids[MAX_HID];
@@ -140,6 +140,10 @@ static struct stick {
     volatile int code;                  /* of the bulk transfer waited for */
     uint32_t left;
     uint32_t missing;                   /* of the last command's data */
+    int interface, config;              /* their numbers, to start it again after a failure */
+    int in_packet, out_packet;
+    int hurried;                        /* being brought back: it is not waited for as long */
+    int broke;                          /* the endpoint whose transfer failed last, 0: none did */
 } stick;
 
 /* the Ethernet adapter's endpoints; slot 0: none */
@@ -835,6 +839,7 @@ static void hub(struct device *d)
     d->is_hub = 1;
     d->hub_ports = ports;
     for (int p = 1; p <= ports; p++) {
+        usb_h6_found();
         /* a device may take a while to appear; do not wait long for an empty socket */
         if (control(d, 0xa3, 0, 0, p, 4) != 4 || !(data8(0) & 1))
             continue;
@@ -1002,31 +1007,37 @@ static void bulk_recover(struct device *d, int dci, struct ring *r, int address)
     control(d, 0x02, 1, 0, address, 0);             /* CLEAR_FEATURE(ENDPOINT_HALT) */
 }
 
+#ifdef USB_FAULTS
+int usb_h6_fault(int reset);                    /* usbtest/main.c: is this one to fail? */
+#else
+#define usb_h6_fault(reset) 0
+#endif
+
 /* one transfer on a bulk endpoint; returns the completion code, 0 for none */
 static int bulk(int dci, struct ring *r, uintptr_t buffer, uint32_t length)
 {
     stick.code = 0;
     stick.left = 0;
+    if (usb_h6_fault(0))
+        return stick.code = 4;
     give(stick.slot, dci, r, buffer, length, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
     doorbell(stick.slot, dci);
 
-    uint64_t end = now_us() + 30000000;     /* a stick may sit on a write for many seconds */
+    uint64_t end = now_us() + (stick.hurried ? 3000000 : 30000000);     /* a stick may sit on a write for many seconds */
     while (!stick.code && now_us() < end)
         usb_h6_poll();
     return stick.code;
 }
 
 /*
- * A SCSI command to the stick, with its data in stick.buffer. Returns 0 when the stick says it did it, 1 when it says
- * it failed, -1 when the exchange itself broke: the stick is then given up.
+ * One try at a SCSI command to the stick, with its data in stick.buffer. Returns 0 when the stick says it did it, 1 when
+ * it says it failed, -1 when the exchange itself broke
  */
-static int scsi(const uint8_t *cdb, int cdb_length, uint32_t length, int in)
+static int exchange(const uint8_t *cdb, int cdb_length, uint32_t length, int in)
 {
     struct device *d = &devices[stick.slot];
     uint32_t tag = ++stick.tag;
-
-    if (!stick.slot)
-        return -1;
+    int code;
 
     wr32le(stick.wrapper, 0x43425355);              /* "USBC" */
     wr32le(stick.wrapper + 4, tag);
@@ -1040,7 +1051,9 @@ static int scsi(const uint8_t *cdb, int cdb_length, uint32_t length, int in)
         w[15 + i] = cdb[i];
     barrier();
 
-    if (bulk(stick.out, &stick.out_ring, stick.wrapper, 31) != CC_SUCCESS)
+    stick.broke = stick.out;
+    code = bulk(stick.out, &stick.out_ring, stick.wrapper, 31);
+    if (code != CC_SUCCESS)
         goto broken;
 
     uint32_t short_by = 0;
@@ -1048,7 +1061,8 @@ static int scsi(const uint8_t *cdb, int cdb_length, uint32_t length, int in)
     if (length) {
         int dci = in ? stick.in : stick.out;
         struct ring *r = in ? &stick.in_ring : &stick.out_ring;
-        int code = bulk(dci, r, stick.buffer, length);
+        stick.broke = dci;
+        code = bulk(dci, r, stick.buffer, length);
         short_by = code == CC_STALL ? length : stick.left;
         if (code == CC_STALL)
             bulk_recover(d, dci, r, (dci >> 1) | (dci & 1 ? 0x80 : 0));
@@ -1058,12 +1072,16 @@ static int scsi(const uint8_t *cdb, int cdb_length, uint32_t length, int in)
 
     uintptr_t status = stick.wrapper + 64;
     wr32le(status, 0);
-    int code = bulk(stick.in, &stick.in_ring, status, 13);
+    stick.broke = stick.in;
+    code = bulk(stick.in, &stick.in_ring, status, 13);
     if (code == CC_STALL) {
         bulk_recover(d, stick.in, &stick.in_ring, (stick.in >> 1) | 0x80);
         code = bulk(stick.in, &stick.in_ring, status, 13);
     }
-    if (code != CC_SUCCESS || stick.left || rd32le(status) != 0x53425355 || rd32le(status + 4) != tag)
+    if (code != CC_SUCCESS)
+        goto broken;
+    stick.broke = 0;
+    if (stick.left || rd32le(status) != 0x53425355 || rd32le(status + 4) != tag)
         goto broken;
     int result = ((volatile uint8_t *)status)[12];
     if (result > 1)
@@ -1072,6 +1090,121 @@ static int scsi(const uint8_t *cdb, int cdb_length, uint32_t length, int in)
     return result;
 
 broken:
+    kprintf("[USB] the stick failed: command %02x, %d bytes, pipe %d, code %d\n", cdb[0], (int)length, stick.broke, code);
+    return -1;
+}
+
+/* the stick's socket, when it is straight in an EHCI one */
+static int stick_socket(const struct device *d, int *bus, int *port)
+{
+    if (!ON_EHCI(d->slot) || d->depth)
+        return 0;
+    *bus = (d->root_port - EHCI_ROOT) / 16;
+    *port = (d->root_port - EHCI_ROOT) % 16;
+    return *bus < OHCI_BUS;
+}
+
+/* has it been pulled out, or out and back in? Then it may be another one, and is not to be gone on with */
+static int stick_left(const struct device *d)
+{
+    int bus, port;
+
+    return stick_socket(d, &bus, &port) &&
+           (!ehci_h6_port_connected(bus, port) || (ehci_pending[bus] & (1 << (port - 1))));
+}
+
+/* the transport's own reset, which has the stick wait for a new command: 1 when it took it */
+static int stick_soft_reset(struct device *d)
+{
+    if (usb_h6_fault(1) || control(d, 0x21, 0xff, 0, stick.interface, 0) < 0)
+        return 0;
+    if (ON_EHCI(d->slot)) {                         /* both pipes start afresh here, so they do there */
+        bulk_recover(d, stick.in, &stick.in_ring, (stick.in >> 1) | 0x80);
+        bulk_recover(d, stick.out, &stick.out_ring, stick.out >> 1);
+    } else if (stick.broke) {
+        bulk_recover(d, stick.broke, stick.broke == stick.in ? &stick.in_ring : &stick.out_ring,
+                     (stick.broke >> 1) | (stick.broke & 1 ? 0x80 : 0));
+    }
+    return 1;
+}
+
+/* its socket's reset, after which it has to be given its address and set up again */
+static int stick_hard_reset(struct device *d)
+{
+    int bus, port, dev = EHCI_DEV(d->slot);
+
+    if (!stick_socket(d, &bus, &port))
+        return 0;
+    ehci_h6_reset_pipe(dev, stick.in);
+    ehci_h6_reset_pipe(dev, stick.out);
+    if (ehci_h6_port_reset(bus, port) != SPEED_HIGH)
+        return 0;
+    if (!ehci_h6_device(dev, bus, 0, d->speed, 64, 0, 0) || control(d, 0x00, 5, dev + 1, 0, 0) < 0)
+        return 0;
+    delay_ms(10);
+    return ehci_h6_device(dev, bus, dev + 1, d->speed, 64, 0, 0) && control(d, 0x00, 9, stick.config, 0, 0) >= 0 &&
+           ehci_h6_open(dev, stick.in, stick.in_packet, 0) && ehci_h6_open(dev, stick.out, stick.out_packet, 0);
+}
+
+#define SENSE       18
+
+/* after a reset a stick first says that there was one */
+static int stick_settle(void)
+{
+    static const uint8_t ready[6] = { 0x00 }, sense[6] = { 0x03, 0, 0, 0, SENSE, 0 };
+
+    for (int i = 0; i < 30; i++) {
+        int result = exchange(ready, 6, 0, 0);
+        if (result <= 0)
+            return !result;
+        if (exchange(sense, 6, SENSE, 1) < 0)
+            return 0;
+        delay_ms(50);
+    }
+    return 0;
+}
+
+/*
+ * A SCSI command to the stick. When the exchange breaks, the stick is reset and asked again: reading or writing the same
+ * sectors twice does no harm. Only when that does not help either is it given up, until it is plugged in again.
+ * 0 and 1 as for exchange(), -1: given up
+ */
+#define STICK_TRIES 4
+
+static int scsi(const uint8_t *cdb, int cdb_length, uint32_t length, int in)
+{
+    struct device *d = &devices[stick.slot];
+    int bus, port;
+
+    if (!stick.slot)
+        return -1;
+    for (int try = 1; ; try++) {
+        int result = exchange(cdb, cdb_length, length, in);
+        if (result >= 0)
+            return result;
+        /* a transfer that never ended cannot be taken back from the xHCI controller here */
+        int lost = !ON_EHCI(d->slot) && stick.broke && !stick.code;
+        int back = 0;
+        uint8_t kept[SENSE];                        /* of what is to be written: the sense data goes there too */
+
+        if (stick_socket(d, &bus, &port))
+            kprintf("[USB] socket %d: port %08x, controller %08x\n", bus % 2 + 1, ehci_h6_port_status(bus, port),
+                    ehci_h6_state(bus));
+        for (int i = 0; i < SENSE; i++)
+            kept[i] = ((volatile uint8_t *)stick.buffer)[i];
+        stick.hurried = 1;
+        if (!lost && try < STICK_TRIES && !stick_left(d)) {
+            back = try == 1 && stick_soft_reset(d) && stick_settle();
+            if (!back && !stick_left(d))
+                back = (stick_hard_reset(d) || (!ON_EHCI(d->slot) && stick_soft_reset(d))) && stick_settle();
+        }
+        stick.hurried = 0;
+        if (!back || stick_left(d))
+            break;
+        kprintf("[USB] the stick is back\n");
+        for (int i = 0; i < SENSE; i++)
+            ((volatile uint8_t *)stick.buffer)[i] = kept[i];
+    }
     kprintf("[USB] the stick stopped answering\n");
     stick.slot = 0;
     return -1;
@@ -1114,7 +1247,8 @@ static void stick_ready(void)
 static int write_now(uint32_t lba, uint32_t count, void *data);
 static int flush_now(void);
 
-static void stick_start(struct device *d, int in_address, int in_packet, int out_address, int out_packet)
+static void stick_start(struct device *d, int in_address, int in_packet, int out_address, int out_packet, int interface,
+                        int config)
 {
     int in = 2 * (in_address & 15) + 1, out = 2 * (out_address & 15);
 
@@ -1141,6 +1275,10 @@ static void stick_start(struct device *d, int in_address, int in_packet, int out
     stick.slot = d->slot;
     stick.in = in;
     stick.out = out;
+    stick.in_packet = in_packet;
+    stick.out_packet = out_packet;
+    stick.interface = interface;
+    stick.config = config;
     stick_ready();
 }
 
@@ -1769,7 +1907,7 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
     }
 
     /* a stick: mass storage, SCSI commands, bulk-only transport, with one bulk endpoint each way */
-    int storage = 0, in = 0, out = 0, in_packet = 0, out_packet = 0;
+    int storage = 0, in = 0, out = 0, in_packet = 0, out_packet = 0, number = 0;
 
     for (int i = 0; i + 2 <= total && data8(i) >= 2; i += data8(i)) {
         if (data8(i + 1) == 4) {
@@ -1777,6 +1915,7 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
                 break;
             storage = data8(i + 5) == 8 && data8(i + 6) == 6 && data8(i + 7) == 0x50 && data8(i + 3) == 0;
             in = out = 0;
+            number = data8(i + 2);
         } else if (data8(i + 1) == 5 && storage && (data8(i + 3) & 3) == 2) {
             int packet = data8(i + 4) | ((data8(i + 5) & 7) << 8);
             if (data8(i + 2) & 0x80) {
@@ -1793,7 +1932,7 @@ static void enumerate(int root_port, int speed, uint32_t route, int depth, int t
         interface_start(d, &found[i], vendor, product);
 
     if (storage && in && out && !stick.slot)
-        stick_start(d, in, in_packet, out, out_packet);
+        stick_start(d, in, in_packet, out, out_packet, number, config);
 
     /* an adapter with CDC-ECM as its only configuration; last, as starting it reuses the buffer just read */
     if (!storage && !n) {
@@ -1930,20 +2069,30 @@ void usb_h6_ohci(uintptr_t regs)
         scan(bus);
 }
 
-static void scan(int bus)
+static void scan_now(int bus)
 {
-    delay_ms(500);
     for (int p = 1; p <= ehci_h6_ports(bus); p++) {
         ehci_h6_port_changed(bus, p);       /* what is there now is not news */
         ehci_pending[bus] &= ~(1 << (p - 1));
         if (ehci_h6_port_connected(bus, p)) {
             kprintf("[USB] %s socket %d, something in it\n", bus < OHCI_BUS ? "EHCI" : "OHCI", bus % 2 + 1);
             ehci_changed(bus, p);
+            usb_h6_found();
         }
     }
 }
 
-int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
+static void scan(int bus)
+{
+    delay_ms(500);
+    scan_now(bus);
+}
+
+__attribute__((weak)) void usb_h6_found(void)
+{
+}
+
+int usb_h6_begin(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
 {
     uint32_t caplength = rd32le(xhci) & 0xff;
     uint32_t params1 = rd32le(xhci + 0x04);
@@ -1956,6 +2105,7 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
     max_ports = params1 >> 24;
     dma_next = dma;
     dma_end = dma + dma_size;
+    begun = 0;
     events.base = 0;
     hid_count = 0;
     pad_count = 0;
@@ -2020,13 +2170,42 @@ int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
 
     for (int p = 1; p <= max_ports; p++)
         wr32le(op + PORTSC(p), PORT_PP);
-    delay_ms(500);
+    begun = 1;
+    return 1;
+}
 
-    for (int p = 1; p <= max_ports; p++) {
-        if (rd32le(op + PORTSC(p)) & PORT_CCS)
+void usb_h6_add(uintptr_t ehci, uintptr_t ohci)
+{
+    if (ehci)
+        ehci_h6_add(ehci);
+    if (ohci)
+        ehci_h6_add_companion(ohci);
+}
+
+int usb_h6_scan(void)
+{
+    int handed = 0;
+
+    delay_ms(500);
+    usb_h6_found();
+    for (int p = 1; begun && p <= max_ports; p++)
+        if (rd32le(op + PORTSC(p)) & PORT_CCS) {
             port_connected(p);
+            usb_h6_found();
+        }
+    for (int bus = 0; bus < EHCI_BUSES; bus++) {
+        if (bus == OHCI_BUS && handed)
+            delay_ms(200);                  /* a slower device shows itself to the other controller first */
+        for (int p = 1; bus < OHCI_BUS && p <= ehci_h6_ports(bus); p++)
+            handed |= ehci_h6_port_connected(bus, p) != 0;
+        scan_now(bus);
     }
     return hid_count;
+}
+
+int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size)
+{
+    return usb_h6_begin(xhci, dma, dma_size) ? usb_h6_scan() : 0;
 }
 
 /* ---- the H6 ---------------------------------------------------------------------------------------------------- */
@@ -2094,7 +2273,6 @@ void usb_h6_power_on_ehci(void)
     set_bits(H6_PHY0, 0xf000, (1u << 16) | (1u << 17) | (2u << 14) | (3u << 12));
     set_bits(H6_PHY0 + 0x20, 1, 0);
     set_bits(H6_PMU3, 0, 0x701);
-    delay_ms(100);
 }
 
 /* ---- the Wi-Fi adapter: what wifi_h6.c needs of the controller -------------------------------------------------------- */

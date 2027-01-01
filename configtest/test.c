@@ -266,10 +266,8 @@ static void parser(void)
     CHECK(!parse("cpuspeed=a500\n", &c) && c.cpuspeed == H6_CPU_A500);
     CHECK(!parse("cpuspeed=full\n", &c) && c.cpuspeed == H6_CPU_FULL);
     CHECK(!parse("cpuspeed=\n", &c) && c.cpuspeed == H6_CPU_FULL);
-    CHECK(!parse("", &c) && !c.sharedreadonly);
-    CHECK(!parse("sharedreadonly=on\n", &c) && c.sharedreadonly == 1);
-    CHECK(!parse("sharedreadonly=off\n", &c) && !c.sharedreadonly);
-    refused("sharedreadonly=1\n", "on or off");
+    /* Shared: is no more: what an old file says of it is passed over, whatever it is */
+    CHECK(!parse("shared=/no/such/folder\nsharedreadonly=1\nsharedboot=high\nstereo=40\n", &c) && c.stereo == 40);
     CHECK(!parse("cd=/Amiga/cdroms/a.iso\n", &c) && !strcmp(c.cd, "/Amiga/cdroms/a.iso"));
     refused("cd=../a.iso\n", ". or ..");
     CHECK(!parse("", &c) && c.floppyspeed == 1 && !c.cd[0]);
@@ -317,8 +315,15 @@ static void parser(void)
     refused("df0=\xe9.adf\n", "Latin-1");
     CHECK(!parse("df0=..a/b../...\n", &c));
     refused("graphicscard=yes\n", "on or off");
-    refused("fastmem=4\n", "0 or 8");
-    refused("fastmem=8MB\n", "0 or 8");
+    CHECK(!parse("fastmem=1\n", &c) && c.fastmem == 1);
+    CHECK(!parse("fastmem=2\n", &c) && c.fastmem == 2);
+    CHECK(!parse("fastmem=4\n", &c) && c.fastmem == 4);
+    CHECK(!parse("fastmem=8\n", &c) && c.fastmem == 8);
+    CHECK(!parse("fastmem=\n", &c) && c.fastmem == 8);
+    refused("fastmem=3\n", "0, 1, 2, 4 or 8");
+    refused("fastmem=16\n", "0, 1, 2, 4 or 8");
+    refused("fastmem=257\n", "0, 1, 2, 4 or 8");
+    refused("fastmem=8MB\n", "0, 1, 2, 4 or 8");
     CHECK(!parse("", &c) && c.chipmem == 2048);
     CHECK(!parse("chipmem=512\n", &c) && c.chipmem == 512);
     CHECK(!parse("chipmem=1024\n", &c) && c.chipmem == 1024);
@@ -519,10 +524,10 @@ static void stick(void)
     CHECK(!share_open(raw));
 
     /* from the top of the stick, and what is in our folder has one name */
-    valid("kickstart=/thea1200/kickstarts/A1200.ROM\nshared=/\n");
-    CHECK(!parse("kickstart=/BareMetal//roms/kick13.rom\nshared=/THEA1200\n", &c));
-    CHECK(!strcmp(c.kickstart, "roms/kick13.rom") && !strcmp(c.shared, "/THEA1200"));
-    refused("shared=/baremetal/\n", "own folder");
+    valid("kickstart=/thea1200/kickstarts/A1200.ROM\nshared=/gone\n");
+    CHECK(!parse("kickstart=/BareMetal//roms/kick13.rom\ncd=/THEA1200\n", &c));
+    CHECK(!strcmp(c.kickstart, "roms/kick13.rom") && !strcmp(c.cd, "/THEA1200"));
+    refused("harddrive=/baremetal/\n", "own folder");
     refused("kickstart=/THEA1200/../x\n", ". or ..");
     invalid("kickstart=/roms/kick13.rom\n", "kickstart: /roms/kick13.rom is not on");
     invalid("kickstart=/\n", "is a folder");

@@ -800,27 +800,55 @@ void h6_wifi_heard(const uint8_t *data, int length, int channel, h6_wifi_network
         announce(p.frame, p.length, channel, p.signal, found, count, most);
 }
 
-int h6_wifi_scan(h6_wifi_network_t *found, int most)
-{
-    int count = 0;
+static int scan_channel;                /* 1 to 13 while listening */
+static uint64_t scan_until;
+static int joining;
 
+static void scan_tune(int channel)
+{
+    scan_channel = channel;
+    tune(channel);
+    scan_until = bus->now_us(bus->ctx) + 250000;    /* beacons are about 100 ms apart */
+}
+
+void h6_wifi_scan_start(void)
+{
     broken = 0;
-    for (int channel = 1; channel <= 13 && !broken; channel++) {
-        tune(channel);
-        uint64_t until_us = bus->now_us(bus->ctx) + 250000;    /* beacons are about 100 ms apart */
-        while (bus->now_us(bus->ctx) < until_us) {
-            const uint8_t *data;
-            int got = bus->receive(bus->ctx, &data, 20000);
-            if (got > 0)
-                h6_wifi_heard(data, got, channel, found, &count, most);
-        }
+    joining = 0;                        /* what is received is for the list now */
+    scan_tune(1);
+}
+
+int h6_wifi_scan_step(h6_wifi_network_t *found, int *count, int most, uint32_t wait_us)
+{
+    for (int n = 0; n < 8; n++) {
+        const uint8_t *data;
+        int got = bus->receive(bus->ctx, &data, wait_us);
+        if (got <= 0)
+            break;
+        h6_wifi_heard(data, got, scan_channel, found, count, most);
     }
-    for (int i = 1; i < count; i++)
+    if (!broken && bus->now_us(bus->ctx) < scan_until)
+        return 1;
+    if (!broken && scan_channel < 13) {
+        scan_tune(scan_channel + 1);
+        return 1;
+    }
+    for (int i = 1; i < *count; i++)
         for (int k = i; k > 0 && found[k].signal > found[k - 1].signal; k--) {
             h6_wifi_network_t t = found[k];
             found[k] = found[k - 1];
             found[k - 1] = t;
         }
+    return 0;
+}
+
+int h6_wifi_scan(h6_wifi_network_t *found, int most)
+{
+    int count = 0;
+
+    h6_wifi_scan_start();
+    while (h6_wifi_scan_step(found, &count, most, 20000))
+        ;
     return count;
 }
 
@@ -829,7 +857,7 @@ int h6_wifi_scan(h6_wifi_network_t *found, int most)
 #define DESCRIPTOR      32
 
 static h6_sta_t sta;
-static int joining, data_rate;
+static int data_rate;
 static const uint8_t *waiting;          /* packets of the last transfer not yet looked at */
 static int waiting_length;
 

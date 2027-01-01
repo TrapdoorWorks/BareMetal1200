@@ -25,6 +25,28 @@ rm -f "$out/serial.txt"
     -device usb-kbd,bus=x.0,port=1.2 -device usb-mouse,bus=x.0,port=1.3 > "$out/monitor.txt" 2>&1 || true
 cat "$out/serial.txt"
 
+# a stick whose transfers fail now and then, in an EHCI socket and on the xHCI controller: nothing is to be lost
+aarch64-linux-gnu-gcc -DUSB_FAULTS -mbig-endian -mgeneral-regs-only -mstrict-align -ffreestanding -nostdlib -static -O2 -Wall -Wextra \
+    -I"$here" -I"$here/../h6" -Wl,-Ttext=0x40080000 -Wl,--build-id=none \
+    "$here/start.S" "$here/main.c" "$here/../h6/usb_h6.c" "$here/../h6/ehci_h6.c" "$here/../h6/ohci_h6.c" "$here/../h6/queue_h6.c" "$here/../h6/kept_h6.c" "$here/../h6/perf_h6.c" "$here/../h6/ecm_h6.c" "$here/../h6/pad_h6.c" -o "$out/faults.elf"
+faults() { # name, the stick's bus
+    truncate -s 64M "$out/faults-$1.img"
+    rm -f "$out/faults-$1.txt"
+    { sleep 25; echo quit; } | timeout -s KILL 40 qemu-system-aarch64 -machine virt,highmem=off -cpu cortex-a53 -m 256 \
+        -display none -kernel "$out/faults.elf" -serial "file:$out/faults-$1.txt" -monitor stdio \
+        -drive "if=none,id=d,format=raw,file=$out/faults-$1.img" -device qemu-xhci,id=x -device usb-ehci,id=e \
+        -device usb-storage,bus=$2.0,port=1,drive=d > "$out/monitor-$1.txt" 2>&1 || true
+}
+faults ehci e & faults xhci x & wait
+for bus in ehci xhci; do
+    echo "--- failing transfers, $bus"
+    sed 's/[0-9a-f]\{8\}/N/g; s/ [0-9]* bytes/ N bytes/' "$out/faults-$bus.txt" | sort | uniq -c | sort -rn | head -20
+    if ! grep -q "sectors, 0 bad" "$out/faults-$bus.txt" || grep -q "stopped answering\|stick gone" "$out/faults-$bus.txt"; then
+        echo "the stick was lost or its data wrong"
+        exit 1
+    fi
+done
+
 # the EHCI sockets: a stick and a mouse on QEMU's usb-ehci, then both pulled out and put back
 truncate -s 64M "$out/stick.img"
 rm -f "$out/ehci.txt"

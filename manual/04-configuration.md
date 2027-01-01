@@ -17,13 +17,11 @@ of the stick if they start with `/` (see Storage).
     floppydrives=2
     floppyspeed=1                    1, 2, 4, 8: how many times a real drive's speed floppies are read at
     video=pal
-    shared=shared                    a folder, the volume Shared: in AmigaDOS; / is the whole stick
-    sharedreadonly=off               on: the Amiga cannot change what is in Shared:
     cd=cdroms/disc.iso               a CD image, read-only as CD0:; leave it out for no CD drive
     graphicscard=on                  on, off
     chipmem=2048                     512, 1024, 2048: chip memory, in KB
-    fastmem=8                        0, 8
-    z3mem=0                          0, 1, 2, 4, 8, 16, 32, 64, 128: Zorro III fast memory as well, in MB
+    fastmem=8                        0, 1, 2, 4, 8: fast memory, in MB
+    z3mem=0                          0, 1, 2, 4, 8, 16, 32, 64, 128: Zorro III fast memory as well, in MB (the screen offers 16 and up)
     rtgmem=8                         4, 8, 16: the graphics card's memory, in MB
     stereo=100                       0 to 100
     port0=mouse                      mouse, joystick, none
@@ -62,8 +60,12 @@ Across its top are five tabs:
 | Network | the adapter, the Wi-Fi network and the address (see Networking) |
 | Machine | the clock's time zone, the machine's name on the network, remote access (web, API, FTP) and its password |
 
-**Exit to trapdoor**, at the lower right of every tab, leaves BareMetal1200 for trapdoor's menu. It asks for a second
-press, as what the Amiga has not saved is lost. From the keyboard it is the last item of the Machine tab.
+The **X** at the upper right, or Esc, goes back to the running Amiga. With no Amiga running it asks whether to return to
+trapdoor's menu.
+
+Holding the side button for two seconds goes to trapdoor from anywhere, also while an Amiga runs, with no question: what
+the Amiga has not saved is lost. It waits for
+writes to the stick to finish, and does nothing while a file is being copied or made in the Storage or Floppies tab.
 
 The Configs tab lists the configurations found on the stick, with these buttons:
 
@@ -77,13 +79,12 @@ The Configs tab lists the configurations found on the stick, with these buttons:
 | Rename... | renames it |
 | Delete... | removes it (the stick's `.cfg` file) |
 | New... | creates a new, empty configuration |
-| Close | dismisses the menu and returns to the running Amiga |
 
 A button is greyed out, with an explanatory message, when the action genuinely cannot be done right now — for
 example, most actions need the USB stick to be present and read, so they are disabled with a "plug in USB" message
 if it isn't.
 
-On-screen help: "0 to 3 change a floppy; Return opens Settings; the side button twice goes straight to DF0."
+On-screen help: "0 to 3 change a floppy; Return opens Settings; hold the side button to exit to trapdoor."
 
 ### Settings tabs
 
@@ -91,8 +92,8 @@ Opening Settings... for a configuration shows four tabs:
 
 | Tab | Covers |
 |---|---|
-| System | Amiga type (one for now), CPU speed, Kickstart, extended ROM, chip memory, fast memory, Zorro III fast memory, RTG memory (the graphics card's), graphics card, PAL/NTSC, port 0/port 1 assignment |
-| Drives | hard drives (Device 0 and 1), the `Shared:` folder, its access and boot priority, the CD in CD0, floppy drive count, floppy speed, floppies DF0-DF3 |
+| System | Amiga type (one for now), CPU speed, Kickstart, extended ROM, chip memory, fast memory, Zorro III fast memory, PAL/NTSC, graphics card, RTG memory (the graphics card's), port 0/port 1 assignment |
+| Drives | hard drives (Device 0 and 1), each a hard drive image or a folder, the CD in CD0, floppy drive count, floppy speed, floppies DF0-DF3 |
 | Sound | stereo separation, floppy and hard drive sound effect volumes |
 | Network | the `network` on/off toggle, with a live status line for whatever Ethernet adapter is attached (see Networking) |
 

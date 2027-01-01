@@ -65,7 +65,7 @@
 #define BOX_X       ((TV_W - BOX_W) / 2)
 #define BOX_Y       ((TV_H - BOX_H) / 2)
 #define TITLE_H     40
-#define FOOT_W      (BOX_W - 48 - SIDE_W - 16)  /* the bottom line, beside Exit to trapdoor */
+#define FOOT_W      (BOX_W - 48)                /* the bottom line */
 #define ROW_H       22
 
 /* 0x00RRGGBB */
@@ -104,6 +104,8 @@ static volatile int want_hf_name;
 static volatile int want_hf_scan;
 static void hf_enter(int to);           /* to the Hard files page (0) or the Floppies page (3) */
 static void list_configs(const char *mark);     /* the configurations on the stick, mark's kept chosen if still there */
+static uint64_t side_since;             /* when the side button went down; 0: it is up, or its hold has been acted on */
+static int leaving;                     /* it was held: for trapdoor, as soon as the stick is at rest */
 static volatile int want_pick;           /* 1 to 4: the picker for DF0 to DF3, straight from the running Amiga */
 static volatile int want_swap;           /* the settings' disks go into the running Amiga and are saved */
 static int quick_return;                 /* and then back to the Amiga */
@@ -118,6 +120,7 @@ static uint32_t stick_sectors;          /* usb_h6_disk_sectors(), to notice when
 static char default_name[H6_CONFIG_NAME_MAX + 1];
 static int detail;                      /* the tab of the details that is open */
 static int asking;                      /* 1 while Delete wants a yes */
+static int exit_asking;                 /* 1 while the X, with no Amiga to go back to, wants a yes */
 static int setup_asking;                /* 1 while "set up this stick?" wants a yes */
 static int drop = -1;                   /* the setting whose list is down, or -1 */
 static int drop_at, drop_top;           /* the option marked in it, and the first one shown */
@@ -136,25 +139,25 @@ enum { NAME_NEW = 1, NAME_COPY, NAME_RENAME };
 static int want_zone;                   /* the time zone to be moved by so many half hours, and saved */
 static char typed[H6_WIFI_PASS_MOST + 1];       /* the longest thing typed here */
 static int typed_length;
-enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SET_NETWORK, SET_EXTROM, SET_SPEED, SET_ACCESS, SET_CD, SET_TYPE, SET_RTGMEM, SET_CHIPMEM, SET_Z3MEM, SETTINGS };
+enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_CPU, SET_NETWORK, SET_EXTROM, SET_SPEED, SET_CD, SET_TYPE, SET_RTGMEM, SET_CHIPMEM, SET_Z3MEM, SETTINGS };
 enum { TAB_SYSTEM, TAB_DRIVES, TAB_SOUND, TAB_NETWORK, DETAILS };
 static const char *const detail_names[DETAILS] = { "System", "Drives", "Sound", "Network" };
-enum { ACT_START, ACT_STOP, ACT_SETTINGS, ACT_DEFAULT, ACT_COPY, ACT_RENAME, ACT_DELETE, ACT_NEW, ACT_CLOSE, ACTIONS };
+enum { ACT_START, ACT_STOP, ACT_SETTINGS, ACT_DEFAULT, ACT_COPY, ACT_RENAME, ACT_DELETE, ACT_NEW, ACTIONS };
 static const uint8_t detail_rows[DETAILS][12] = {
-    { SET_TYPE, SET_CPU, SET_KICKSTART, SET_EXTROM, SET_CHIPMEM, SET_FASTMEM, SET_Z3MEM, SET_RTGMEM, SET_GRAPHICS, SET_VIDEO, SET_PORT0, SET_PORT1 },
-    { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_ACCESS, SET_BOOT, SET_CD, SET_DRIVES, SET_SPEED, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
+    { SET_TYPE, SET_CPU, SET_KICKSTART, SET_EXTROM, SET_CHIPMEM, SET_FASTMEM, SET_Z3MEM, SET_VIDEO, SET_GRAPHICS, SET_RTGMEM, SET_PORT0, SET_PORT1 },
+    { SET_HARDDRIVE, SET_HARDDRIVE1, SET_CD, SET_DRIVES, SET_SPEED, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
     { SET_STEREO, SET_CLICK, SET_HDSOUND },
     { SET_NETWORK },
 };
-static const int detail_count[DETAILS] = { 12, 8, 3, 1 };      /* plus the floppy drives there are */
+static const int detail_count[DETAILS] = { 12, 5, 3, 1 };      /* plus the floppy drives there are */
 /* where each of them is: its line, and whether it has the whole of it or shares it with another */
 enum { WHOLE, LEFT_HALF, RIGHT_HALF };
 #define AT(line, side) ((line) * 4 + (side))
 static const uint8_t detail_places[DETAILS][12] = {
     { AT(0, LEFT_HALF), AT(0, RIGHT_HALF), AT(1, LEFT_HALF), AT(1, RIGHT_HALF), AT(2, LEFT_HALF), AT(2, RIGHT_HALF),
       AT(3, LEFT_HALF), AT(3, RIGHT_HALF), AT(4, LEFT_HALF), AT(4, RIGHT_HALF), AT(5, LEFT_HALF), AT(5, RIGHT_HALF) },
-    { AT(0, WHOLE), AT(1, WHOLE), AT(2, WHOLE), AT(3, WHOLE), AT(4, WHOLE), AT(5, WHOLE), AT(6, LEFT_HALF),
-      AT(6, RIGHT_HALF), AT(7, WHOLE), AT(8, WHOLE), AT(9, WHOLE), AT(10, WHOLE) },
+    { AT(0, WHOLE), AT(1, WHOLE), AT(2, WHOLE), AT(3, LEFT_HALF), AT(3, RIGHT_HALF), AT(4, WHOLE), AT(5, WHOLE), AT(6, WHOLE),
+      AT(7, WHOLE) },
     { AT(0, WHOLE), AT(1, WHOLE), AT(2, WHOLE) },
     { AT(0, WHOLE) },
 };
@@ -163,7 +166,7 @@ typedef struct {
     char path[CHOICES][H6_CONFIG_PATH_MAX + 1];         /* below baremetal/, UTF-8, as a configuration has it */
     int count;
 } choices_t;
-static choices_t roms, exts, drives, floppies, folders, discs;
+static choices_t roms, exts, drives, floppies, folders, discs, homes;    /* homes: the folders a drive can be */
 static int units = 2;                   /* the floppy drives the running machine has */
 static char in_path[DRIVES][H6_CONFIG_PATH_MAX + 1];    /* of the disks in the drives, likewise */
 static int up, page;
@@ -176,7 +179,7 @@ static int fresh;                       /* just opened: the picture behind is st
 
 /* what can be clicked, as the popup was last drawn */
 enum { PAGE, CLOSE, CONFIG, ROW,
-       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, HF_READY, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER, ZONE, MACHINE, CP_SIZE, EXIT };
+       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, HF_READY, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER, ZONE, MACHINE, CP_SIZE };
 static struct spot { int16_t x, y, w, h, what, which; } spots[96];
 static int spot_count;
 
@@ -289,53 +292,35 @@ static const uint8_t stereo_steps[] = { 100, 75, 50, 25, 0 };
 /* what can be in a port, as H6_PORT_* */
 static const char *const port_names[] = { "none", "mouse", "joystick" };
 static int is_port(int setting) { return setting == SET_PORT0 || setting == SET_PORT1; }
-/* Shared: as a drive to start from; a priority a file gives that is not among these is shown as the nearest below */
-static const int8_t boot_steps[] = { -128, -5, 0, 5, 10 };
-static const char *const boot_names[] = { "no", "yes, priority -5", "yes, priority 0", "yes, priority 5", "yes, priority 10" };
-static int boot_step(int8_t priority)
-{
-    int at = 0;
-    for (int i = 1; i < (int)sizeof boot_steps; i++)
-        if (priority >= boot_steps[i] || (i == 1 && priority != -128))
-            at = i;
-    return at;
-}
-
 static const choices_t *files_of(int setting)
 {
     return setting == SET_KICKSTART ? &roms : setting == SET_EXTROM ? &exts : setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1 ? &drives :
-           is_disk(setting) ? &floppies : setting == SET_SHARED ? &folders : setting == SET_CD ? &discs : 0;
+           is_disk(setting) ? &floppies : setting == SET_CD ? &discs : 0;
 }
 
 static char *path_of(int setting)
 {
     return setting == SET_KICKSTART ? edit.kickstart : setting == SET_EXTROM ? edit.extrom : setting == SET_HARDDRIVE ? edit.harddrive :
            setting == SET_HARDDRIVE1 ? edit.harddrive1 :
-           is_disk(setting) ? disk_of(&edit, setting - SET_DF0) : setting == SET_CD ? edit.cd : edit.shared;
+           is_disk(setting) ? disk_of(&edit, setting - SET_DF0) : edit.cd;
 }
 
 /* the settings chosen from the stick, in the picker */
 static int picked(int setting)
 {
-    return is_disk(setting) || setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1 || setting == SET_SHARED || setting == SET_CD;
+    return is_disk(setting) || setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1 || setting == SET_CD;
 }
 
 /* ---- the picker: one folder of the choices at a time, made from the paths already read from the stick ---- */
 
 enum { ITEM_UP, ITEM_FOLDER, ITEM_AWAY, ITEM_HERE, ITEM_FILE, ITEM_NONE };   /* AWAY: the like folder in /Amiga */
-static struct { uint8_t kind; uint16_t at; } view[2 * CHOICES + 3];
+static struct { uint8_t kind; uint16_t at; } view[2 * CHOICES + 7];
 static int view_count;
 static char pick_dir[H6_CONFIG_PATH_MAX + 2];          /* ends in '/' */
 
 static const char *pick_root(int setting)
 {
-    return is_disk(setting) ? "floppies/" : setting == SET_SHARED ? "shared/" : setting == SET_CD ? "cdroms/" : "harddrives/";
-}
-
-/* the folder for the same in /Amiga at the top of the stick, which Linux uses too: offered at the picker's top */
-static const char *pick_away(int setting)
-{
-    return is_disk(setting) ? AMIGA "floppies/" : setting == SET_SHARED ? AMIGA "shared/" : setting == SET_CD ? AMIGA "cdroms/" : AMIGA "harddrives/";
+    return is_disk(setting) ? "floppies/" : setting == SET_CD ? "cdroms/" : "harddrives/";
 }
 
 /* the length of dir if path lies in it, else 0 */
@@ -368,70 +353,106 @@ static void view_add(int kind, int at)
     view[view_count++].at = (uint16_t)at;
 }
 
-/* is there anything to choose in /Amiga? */
-static int away_any(int setting)
-{
-    const choices_t *from = files_of(setting);
+static int ends(const char *name, const char *suffix);
+static int is_drive(int setting) { return setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1; }
 
-    for (int i = 0; i < from->count; i++)
-        if (inside(from->path[i], pick_away(setting)) || is_folder(from->path[i], pick_away(setting)))
+/*
+ * The other places for the same, offered at the picker's top: the folder for it in /Amiga at the top of the stick, which
+ * Linux uses too, and for a drive the folders for files that are shared. 0 after the last
+ */
+static const char *pick_away(int setting, int i)
+{
+    static const char *const shares[] = { "shared/", AMIGA "shared/" };
+
+    if (!i)
+        return is_disk(setting) ? AMIGA "floppies/" : setting == SET_CD ? AMIGA "cdroms/" : AMIGA "harddrives/";
+    return is_drive(setting) && i <= 2 ? shares[i - 1] : 0;
+}
+
+/* which of them path lies in, or -1 */
+static int away_at(int setting, const char *path)
+{
+    for (int i = 0; pick_away(setting, i); i++)
+        if (inside(path, pick_away(setting, i)))
+            return i;
+    return -1;
+}
+
+/* what an item stands for: one of the files, or, counted on after those, of the folders a drive can be */
+static const char *item_path(const choices_t *from, int at)
+{
+    return at < CHOICES ? from->path[at] : homes.path[at - CHOICES];
+}
+
+/* the next of both after at (begin with -1), or -1; homes are only for a drive */
+static int item_next(int setting, int at)
+{
+    at++;
+    if (at < CHOICES && at >= files_of(setting)->count)
+        at = CHOICES;
+    return at < CHOICES || (is_drive(setting) && at - CHOICES < homes.count) ? at : -1;
+}
+
+/* is there anything to choose in that place? */
+static int away_any(int setting, int place)
+{
+    for (int i = -1; (i = item_next(setting, i)) >= 0; ) {
+        const char *path = item_path(files_of(setting), i);
+        if (inside(path, pick_away(setting, place)) || is_folder(path, pick_away(setting, place)))
             return 1;
+    }
     return 0;
+}
+
+static int deeper(const char *path)
+{
+    while (*path && *path != '/')
+        path++;
+    return *path == '/';
 }
 
 static void view_build(int setting)
 {
     const choices_t *from = files_of(setting);
-    int folders_only = setting == SET_SHARED, at_top = same_text(pick_dir, pick_root(setting));
+    int at_top = same_text(pick_dir, pick_root(setting));
 
     view_count = 0;
     if (!at_top)
         view_add(ITEM_UP, 0);
-    for (int i = 0; folders_only && i < from->count; i++)
-        if (is_folder(from->path[i], pick_dir))
+    for (int i = 0; is_drive(setting) && i < homes.count; i++)
+        if (is_folder(homes.path[i], pick_dir)) {
             view_add(ITEM_HERE, 0);
+            break;
+        }
     int first = view_count;
-    for (int i = 0; i < from->count; i++) {
-        int n = inside(from->path[i], pick_dir), slash = 0;
-        if (!n)
-            continue;
-        for (int k = n; from->path[i][k]; k++)
-            if (from->path[i][k] == '/')
-                slash = 1;
-        if (!slash && !folders_only)
+    for (int i = -1; (i = item_next(setting, i)) >= 0; ) {
+        const char *path = item_path(from, i);
+        int n = inside(path, pick_dir), seen = 0;
+        if (!n || (i < CHOICES && !deeper(path + n)))
             continue;                   /* a file: after the folders */
-        int seen = 0;
         for (int v = first; v < view_count; v++)
-            if (same_part(from->path[view[v].at] + n, from->path[i] + n))
+            if (same_part(item_path(from, view[v].at) + n, path + n))
                 seen = 1;
         if (!seen)
             view_add(ITEM_FOLDER, i);
     }
-    if (at_top && away_any(setting))
+    if (at_top && away_any(setting, 0))
         view_add(ITEM_AWAY, 0);
-    for (int i = 0; folders_only && at_top && i < from->count; i++)
-        if (same_text(from->path[i], "/"))
+    for (int i = 0; i < from->count; i++) {
+        const char *path = from->path[i];
+        int n = inside(path, pick_dir);
+        if (is_drive(setting) && !ends(path, ".vhd") && !ends(path, ".hdf"))
+            continue;                   /* a folder: it is among those */
+        /* a drive or a CD may also lie in baremetal/ itself or at the top of the stick: shown at the top */
+        if (n ? !deeper(path + n) : at_top && !is_disk(setting) && path[0] && !deeper(path + 1))
             view_add(ITEM_FILE, i);
-    if (!folders_only)
-        for (int i = 0; i < from->count; i++) {
-            int n = inside(from->path[i], pick_dir), slash = 0;
-            /* a drive or a CD may also lie in baremetal/ itself or at the top of the stick: shown at the top */
-            if (!n && at_top && !is_disk(setting)) {
-                for (int k = 1; from->path[i][0] && from->path[i][k]; k++)
-                    if (from->path[i][k] == '/')
-                        slash = 1;
-                if (!slash)
-                    view_add(ITEM_FILE, i);
-                continue;
-            }
-            if (!n)
-                continue;
-            for (int k = n; from->path[i][k]; k++)
-                if (from->path[i][k] == '/')
-                    slash = 1;
-            if (!slash)
-                view_add(ITEM_FILE, i);
-        }
+    }
+    for (int place = 1; at_top && pick_away(setting, place); place++)
+        if (away_any(setting, place))
+            view_add(ITEM_AWAY, place);
+    for (int i = 0; at_top && is_drive(setting) && i < homes.count; i++)
+        if (same_text(homes.path[i], "/"))
+            view_add(ITEM_FILE, CHOICES + i);
     view_add(ITEM_NONE, 0);
 }
 
@@ -440,8 +461,8 @@ static void item_name(int i, char *to, int room)
 {
     const choices_t *from = files_of(drop);
     int kind = view[i].kind, k = 0;
-    const char *p = kind == ITEM_UP ? ".. (up a folder)" : kind == ITEM_AWAY ? pick_away(drop) :
-                    kind == ITEM_HERE ? "use this folder" : kind == ITEM_NONE ? "none" : from->path[view[i].at];
+    const char *p = kind == ITEM_UP ? ".. (up a folder)" : kind == ITEM_AWAY ? pick_away(drop, view[i].at) :
+                    kind == ITEM_HERE ? "use this folder as the drive" : kind == ITEM_NONE ? "none" : item_path(from, view[i].at);
 
     if (kind == ITEM_FOLDER || kind == ITEM_FILE)
         p += inside(p, pick_dir);
@@ -462,16 +483,18 @@ static void pick_go(const char *dir)
         pick_dir[n] = dir[n];
     pick_dir[n] = 0;
     view_build(drop);
-    drop_at = drop_top = 0;
+    drop_top = 0;
+    drop_at = view_count > 1 && view[1].kind == ITEM_HERE;
 }
 
 static void pick_up(void)
 {
     int n = 0;
-    if (same_text(pick_dir, pick_away(drop))) {
-        pick_go(pick_root(drop));
-        return;
-    }
+    for (int i = 0; pick_away(drop, i); i++)
+        if (same_text(pick_dir, pick_away(drop, i))) {
+            pick_go(pick_root(drop));
+            return;
+        }
     while (pick_dir[n])
         n++;
     for (n -= 1; n > 0 && pick_dir[n - 1] != '/'; n--)
@@ -491,7 +514,8 @@ static void pick_into(const char *path)
     pick_dir[n] = '/';
     pick_dir[n + 1] = 0;
     view_build(drop);
-    drop_at = drop_top = 0;
+    drop_top = 0;
+    drop_at = view_count > 1 && view[1].kind == ITEM_HERE;
 }
 
 static int pick_at_top(void)
@@ -501,13 +525,23 @@ static int pick_at_top(void)
 
 /* how many there are to choose from: the files, and "none" for all but the Kickstart */
 /* none, 1 MB, 2 MB ... 128 MB: 0 to 8 */
-static int z3_step(int megabytes)
+static int mem_step(int megabytes)
 {
     int step = 0;
 
     for (; megabytes; megabytes /= 2)
         step++;
     return step;
+}
+
+/* the Z3 sizes offered: none, 16, 32, 64, 128 MB. A file may have a smaller one: it is then at the end of the list, to keep */
+#define Z3_OFFERED  5
+
+static int z3_choice(void)
+{
+    int step = mem_step(edit.z3mem);
+
+    return step > 4 ? step - 4 : step ? Z3_OFFERED : 0;
 }
 
 static int options(int setting)
@@ -518,7 +552,7 @@ static int options(int setting)
         return view_count;
     if (from)
         return from->count + (setting != SET_KICKSTART);
-    return setting == SET_Z3MEM ? 9 : setting == SET_STEREO ? (int)sizeof stereo_steps : setting == SET_DRIVES || setting == SET_SPEED ? 4 : is_port(setting) || setting == SET_CPU || setting == SET_RTGMEM || setting == SET_CHIPMEM ? 3 : setting == SET_BOOT ? (int)sizeof boot_steps : setting == SET_TYPE ? 1 : 2;
+    return setting == SET_Z3MEM ? Z3_OFFERED + (z3_choice() == Z3_OFFERED) : setting == SET_FASTMEM ? 5 : setting == SET_STEREO ? (int)sizeof stereo_steps : setting == SET_DRIVES || setting == SET_SPEED ? 4 : is_port(setting) || setting == SET_CPU || setting == SET_RTGMEM || setting == SET_CHIPMEM ? 3 : setting == SET_TYPE ? 1 : 2;
 }
 
 /* 1, 2, 4 or 8 times a real drive's speed: which of the four */
@@ -561,8 +595,6 @@ static const char *setting_off(int setting)
 {
     if (setting == SET_RTGMEM && !edit.graphicscard)
         return "the graphics card is off";
-    if ((setting == SET_ACCESS || setting == SET_BOOT) && !edit.shared[0])
-        return "there is no shared folder";
     return 0;
 }
 
@@ -578,12 +610,12 @@ static void open_list(int setting)
 
     if (picked(setting)) {              /* begin in the folder of what is chosen now; with nothing chosen, in /Amiga */
         const char *value = path_of(setting), *root = pick_root(setting);
-        int n = inside(value, root) || inside(value, pick_away(setting)) ? 0 : -1;
+        int n = inside(value, root) || away_at(setting, value) >= 0 ? 0 : -1;
         if (n == 0)
             for (int i = 0; value[i]; i++)
                 if (value[i] == '/')
                     n = i + 1;
-        const char *dir = n > 0 ? value : !value[0] && away_any(setting) ? pick_away(setting) : root;
+        const char *dir = n > 0 ? value : !value[0] && away_any(setting, 0) ? pick_away(setting, 0) : root;
         int length = 0;
         while (n > 0 ? length < n : dir[length] != 0)
             length++;
@@ -603,7 +635,10 @@ static void open_list(int setting)
     if (picked(setting)) {
         drop_at = view[0].kind == ITEM_UP;      /* what is in the folder, not the way out of it */
         for (int i = 0; i < view_count; i++)
-            if (view[i].kind == ITEM_FILE && same_text(path_of(setting), from->path[view[i].at]))
+            if ((view[i].kind == ITEM_FILE && same_text(path_of(setting), item_path(from, view[i].at))) ||
+                (view[i].kind == ITEM_FOLDER && inside(path_of(setting), pick_dir) &&
+                 same_part(path_of(setting) + inside(path_of(setting), pick_dir), item_path(from, view[i].at) + inside(path_of(setting), pick_dir))) ||
+                (view[i].kind == ITEM_AWAY && path_of(setting)[0] && is_folder(path_of(setting), pick_away(setting, view[i].at))))
                 drop_at = i;
     } else if (from) {
         drop_at = setting != SET_KICKSTART && !path_of(setting)[0] ? from->count : 0;
@@ -616,16 +651,12 @@ static void open_list(int setting)
                 drop_at = i;
     } else if (is_port(setting)) {
         drop_at = setting == SET_PORT0 ? edit.port0 : edit.port1;
-    } else if (setting == SET_BOOT) {
-        drop_at = boot_step(edit.sharedboot);
     } else if (setting == SET_DRIVES) {
         drop_at = edit.floppydrives - 1;
     } else if (setting == SET_VIDEO) {
         drop_at = edit.ntsc;
     } else if (setting == SET_CPU) {
         drop_at = edit.cpuspeed;
-    } else if (setting == SET_ACCESS) {
-        drop_at = edit.sharedreadonly;
     } else if (setting == SET_SPEED) {
         drop_at = speed_step(edit.floppyspeed);
     } else if (setting == SET_NETWORK) {
@@ -635,11 +666,13 @@ static void open_list(int setting)
     } else if (setting == SET_CHIPMEM) {
         drop_at = edit.chipmem / 1024;          /* 512, 1024, 2048 */
     } else if (setting == SET_Z3MEM) {
-        drop_at = z3_step(edit.z3mem);
+        drop_at = z3_choice();
+    } else if (setting == SET_FASTMEM) {
+        drop_at = mem_step(edit.fastmem);
     } else if (setting == SET_RTGMEM) {
         drop_at = edit.rtgmem / 8;              /* 4, 8, 16 */
     } else {
-        drop_at = !(setting == SET_GRAPHICS ? edit.graphicscard : edit.fastmem);
+        drop_at = !edit.graphicscard;
     }
     drop_top = drop_at >= drop_rows() ? drop_at - drop_rows() + 1 : 0;
 }
@@ -657,17 +690,17 @@ static void choose(int i)
             return;
         }
         if (kind == ITEM_FOLDER) {
-            pick_into(from->path[view[i].at]);
+            pick_into(item_path(from, view[i].at));
             return;
         }
         if (kind == ITEM_AWAY) {
-            pick_go(pick_away(drop));
+            pick_go(pick_away(drop, view[i].at));
             return;
         }
         char *value = path_of(drop);
         int k = 0;
         if (kind == ITEM_FILE) {
-            const char *path = from->path[view[i].at];
+            const char *path = item_path(from, view[i].at);
             for (; k < H6_CONFIG_PATH_MAX && path[k]; k++)
                 value[k] = path[k];
         } else if (kind == ITEM_HERE) {
@@ -684,8 +717,6 @@ static void choose(int i)
                     break;
     } else if (drop == SET_STEREO) {
         edit.stereo = stereo_steps[i];
-    } else if (drop == SET_BOOT) {
-        edit.sharedboot = boot_steps[i];
     } else if (drop == SET_PORT0) {
         edit.port0 = (uint8_t)i;
     } else if (drop == SET_PORT1) {
@@ -696,8 +727,6 @@ static void choose(int i)
         edit.ntsc = (uint8_t)i;
     } else if (drop == SET_CPU) {
         edit.cpuspeed = (uint8_t)i;
-    } else if (drop == SET_ACCESS) {
-        edit.sharedreadonly = (uint8_t)i;
     } else if (drop == SET_SPEED) {
         edit.floppyspeed = (uint8_t)(1 << i);
     } else if (drop == SET_GRAPHICS) {
@@ -707,13 +736,14 @@ static void choose(int i)
     } else if (drop == SET_CHIPMEM) {
         edit.chipmem = (uint16_t)(512 << i);
     } else if (drop == SET_Z3MEM) {
-        edit.z3mem = (uint8_t)(i ? 1 << (i - 1) : 0);
+        if (i < Z3_OFFERED)
+            edit.z3mem = (uint8_t)(i ? 8 << i : 0);
     } else if (drop == SET_RTGMEM) {
         edit.rtgmem = (uint8_t)(4 << i);
-    } else if (drop == SET_TYPE) {
-        /* the only one there is */
+    } else if (drop == SET_FASTMEM) {
+        edit.fastmem = (uint8_t)(i ? 1 << (i - 1) : 0);
     } else {
-        edit.fastmem = i ? 0 : 8;
+        /* SET_TYPE: the only one there is */
     }
     if (!settings && (is_disk(drop) || drop == SET_CD))
         want_swap = 1;
@@ -738,15 +768,14 @@ static void walk(int way)
 /* ---- the machine's own settings: its name on the network, and Wi-Fi ---- */
 
 enum { NAME_HOST = 7, NAME_SSID, NAME_PASS, NAME_ACCESS, NAME_IP, NAME_MASK, NAME_GATE, NAME_DNS };  /* naming, after the Hard files page's */
-enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_LINUX, AT_API, AT_FTP, AT_ACCESS, AT_JOIN, AT_LEAVE, AT_ETHER, AT_AIR, AT_DETAILS, AT_SAVE, AT_SHUT,
+enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_API, AT_FTP, AT_ACCESS, AT_JOIN, AT_LEAVE, AT_ETHER, AT_AIR, AT_DETAILS, AT_SAVE, AT_SHUT,
        AT_AUTO, AT_MANUAL, AT_IP, AT_MASK, AT_GATE, AT_DNS,
        AT_SCAN, AT_UNSCAN, AT_LOG, AT_NET };         /* AT_NET and on: the rows of the list */
 #define AT_FORGET   (AT_NET + 100)              /* and on: the Forget beside a row */  /* what is marked, on the Machine or Network page */
 /* each page's, from the top down */
-static const uint8_t machine_rows[] = { AT_ZONE, AT_API, AT_FTP, AT_ACCESS, AT_HOST, AT_LINUX };
+static const uint8_t machine_rows[] = { AT_ZONE, AT_API, AT_FTP, AT_ACCESS, AT_HOST };
 static const uint8_t network_rows[] = { AT_ETHER, AT_AIR, AT_SSID, AT_PASS, AT_SCAN, AT_JOIN, AT_LEAVE, AT_DETAILS,
                                         AT_AUTO, AT_MANUAL, AT_IP, AT_MASK, AT_GATE, AT_DNS };
-static int linux_armed;                         /* pressed once: the next press restarts */
 static int machine_cursor;
 static volatile int want_machine;               /* what has been typed is to be taken */
 static volatile int want_access;                /* AT_API or AT_FTP: to be switched over, and saved */
@@ -1405,14 +1434,7 @@ static void type_machine(uint8_t k, int shift)
     want_draw = 1;
 }
 
-/* leaving loses what the Amiga has not saved, so it takes two presses */
-static void ask_linux(void)
-{
-    if (linux_armed)
-        h6_linux_request();
-    linux_armed = !linux_armed;
-    want_draw = 1;
-}
+static void shut(void);
 
 static int ethernet_found(void)
 {
@@ -1438,14 +1460,10 @@ static int none_marked(void)
 /* a row of the Network page that cannot be chosen just now */
 static int row_off(int which)
 {
-    int supported;
-
     if (which == AT_AIR)
         return !usb_h6_wifi_present();          /* nothing to switch to */
     if (which == AT_ETHER)
         return !ethernet_found();
-    if (which == AT_DETAILS)
-        return !usb_h6_adapter(1, &supported);
     if (which >= AT_AUTO && which <= AT_DNS && none_marked())
         return 1;
     if (which >= AT_IP && which <= AT_DNS)
@@ -1595,7 +1613,6 @@ static void machine_show(int to)
     for (int i = 1; to == 4 && i < (int)sizeof network_rows && row_off(machine_cursor); i++)
         machine_cursor = network_rows[i];
     details = listing = 0;
-    linux_armed = 0;
 }
 
 /* a key on the Machine or the Network page */
@@ -1645,7 +1662,7 @@ static void press_machine(uint8_t k)
         return;
     }
     if (k == KEY_ESCAPE) {
-        want_close = 1;
+        shut();
     } else if (k == KEY_TAB) {
         if (page == 4) {
             machine_show(1);
@@ -1655,11 +1672,8 @@ static void press_machine(uint8_t k)
             list_configs(edit_name);    /* the stick may have changed since this page was last up */
         }
         want_draw = 1;
-    } else if (machine_cursor == AT_LINUX && (k == KEY_RETURN || k == KEY_ENTER)) {
-        ask_linux();                    /* wants no stick */
     } else if (k == KEY_UP || k == KEY_DOWN) {
         at += k == KEY_UP ? -1 : 1;
-        linux_armed = 0;
         at = at < 0 ? 0 : at >= count ? count - 1 : at;
         while (row_off(rows[at])) {             /* greyed or not there: passed over */
             if (k == KEY_DOWN && at == count - 1)
@@ -1757,7 +1771,6 @@ static void open_settings(void)
 
 static void shut_settings(int keep)
 {
-    linux_armed = 0;
     if (!keep) {
         if (!h6_config_same(&edit, &saved))
             say_note("Not saved.");
@@ -1773,12 +1786,10 @@ static void shut_settings(int keep)
 }
 
 /* whether an action can be used now: with no configuration there is little to do, and a stopped Amiga has nothing to
- * stop or to go back to */
+ * stop */
 static int can(int what)
 {
     if (what == ACT_STOP)
-        return !h6_machine_stopped();
-    if (what == ACT_CLOSE)
         return !h6_machine_stopped();
     if (what == ACT_NEW)
         return usb_h6_disk_sectors() != 0;
@@ -1798,8 +1809,6 @@ static void act(int what)
 {
     if (what == ACT_NEW)
         ask_name(NAME_NEW);
-    else if (what == ACT_CLOSE)
-        want_close = 1;
     else if (what == ACT_STOP)
         want_stop = 1;
     else if (!config_count)
@@ -2015,7 +2024,7 @@ static void press_configs(uint8_t k)
     } else if (settings) {
         press_settings(k);
     } else if (k == KEY_ESCAPE) {
-        want_close = 1;
+        shut();
     } else if (k == KEY_TAB) {
         hf_enter(0);
         cursor = 0;
@@ -2515,7 +2524,7 @@ static void press_hardfiles(uint8_t k)
         else if (k == KEY_ESCAPE)
             hf_asking = 0;
     } else if (k == KEY_ESCAPE) {
-        want_close = 1;
+        shut();
     } else if (k == KEY_TAB) {
         if (hf_adf)
             machine_show(4);
@@ -3144,11 +3153,32 @@ static void hf_work(void)
     }
 }
 
+/* the X and Esc: back to the Amiga, or with none running back to trapdoor, which is asked first */
+static void shut(void)
+{
+    if (!h6_machine_stopped())
+        want_close = 1;
+    else if (!job_on)
+        exit_asking = 1;
+    want_draw = 1;
+}
+
+static void leave_now(void)
+{
+    exit_asking = 0;
+    leaving = 1;
+    h6_linux_request();
+}
+
 static void press(uint8_t k, int shift)
 {
-    if (page != 1 && linux_armed) {
-        linux_armed = 0;
+    if (exit_asking) {
+        if (k == KEY_RETURN || k == KEY_ENTER)
+            leave_now();
+        else if (k == KEY_ESCAPE)
+            exit_asking = 0;
         want_draw = 1;
+        return;
     }
     if (naming && (page == 1 || page == 4)) {
         type_machine(k, shift);
@@ -3193,6 +3223,8 @@ int h6_menu_keyboard(const uint8_t report[8])
             static uint64_t opened;
             uint64_t now, hz;
             ticks(&now, &hz);
+            if (k == KEY_HOME)
+                side_since = now;
             if (opened && now - opened < hz / 2) {
                 want_pick = 1;              /* twice: DF0's picker */
                 quick_return = 1;
@@ -3209,6 +3241,8 @@ int h6_menu_keyboard(const uint8_t report[8])
     }
     for (int i = 0; i < 8; i++)
         last[i] = report[i];
+    if (!has(last, KEY_HOME))
+        side_since = 0;
 
     if (up || want_open)
         swallow = 1;
@@ -3581,9 +3615,20 @@ static void offer_all(choices_t *to, const char *prefix)
         offer_drives(to, &folder, prefix);
 }
 
+/* the folders in both harddrives/, so many levels down: the nearest first, as there can be more than are kept */
+static void offer_homes(int depth)
+{
+    static const char *const in[] = { "harddrives/", AMIGA "harddrives/" };
+    share_entry_t folder;
+
+    for (int i = 0; i < 2; i++)
+        if (share_lookup(0, stick_path(in[i]), &folder) == 1 && folder.directory)
+            offer_folders(&homes, &folder, in[i], depth);
+}
+
 static void scan_choices(void)
 {
-    roms.count = exts.count = drives.count = floppies.count = folders.count = discs.count = 0;
+    roms.count = exts.count = drives.count = floppies.count = folders.count = discs.count = homes.count = 0;
     if (!usb_h6_disk_sectors() || share_open(raw_read))
         return;
     offer(&roms, "roms/", 1);
@@ -3604,6 +3649,10 @@ static void scan_choices(void)
     offer_all(&folders, AMIGA "shared/");
     if (folders.count < CHOICES)
         utf8_path(folders.path[folders.count++], "", "/");
+    offer_homes(0);
+    for (int i = 0; i < folders.count && homes.count < CHOICES; i++)
+        utf8_path(homes.path[homes.count++], folders.path[i], "");
+    offer_homes(1);
 }
 
 static void name_edit(const char *name)
@@ -4133,6 +4182,40 @@ static void text(volatile uint32_t *tv, int x, int y, int wide, const char *t, i
     }
 }
 
+#define SPLASH_W    520
+#define SPLASH_X    ((TV_W - SPLASH_W) / 2)
+#define SPLASH_Y    300
+
+void h6_menu_splash(volatile uint32_t *tv, const char *step, int percent)
+{
+    static int there, done;
+    static const char name[] = "BareMetal1200";
+
+    if (percent <= 0) {
+        fill(tv, 0, 0, TV_W, TV_H, 0);
+        there = 0;
+        return;
+    }
+    if (!there) {
+        fill(tv, 0, 0, TV_W, TV_H, 0);
+        text(tv, (TV_W - width(name, 1)) / 2, SPLASH_Y, SPLASH_W, name, 1, INK, 0);
+        fill(tv, SPLASH_X, SPLASH_Y + 50, SPLASH_W, 8, PANEL);
+        there = 1;
+        done = 0;
+    }
+    if (percent > 100)
+        percent = 100;
+    if (percent > done) {
+        int from = SPLASH_W * done / 100, to = SPLASH_W * percent / 100;
+        fill(tv, SPLASH_X + from, SPLASH_Y + 50, to - from, 8, ACCENT);
+        done = percent;
+    }
+    if (step) {
+        fill(tv, SPLASH_X, SPLASH_Y + 76, SPLASH_W, GUI_HIGH, 0);
+        text(tv, (TV_W - width(step, 0)) / 2, SPLASH_Y + 76, SPLASH_W, step, 0, FAINT, 0);
+    }
+}
+
 static void spot(int x, int y, int w, int h, int what, int which)
 {
     if (spot_count < (int)(sizeof spots / sizeof spots[0]))
@@ -4163,10 +4246,9 @@ static void tab(volatile uint32_t *tv, int x, const char *label, int which)
 static const char *const cpu_names[] = { "full speed", "apx A1200 (14 MHz)", "apx A500 (7 MHz)" };
 static const char *const type_names[] = { "A1200 68040+JIT" };
 static const char *const chipmem_names[] = { "512 KB", "1 MB", "2 MB" };
-static const char *const z3mem_names[] = { "none", "1 MB", "2 MB", "4 MB", "8 MB", "16 MB", "32 MB", "64 MB", "128 MB" };
+static const char *const mem_names[] = { "none", "1 MB", "2 MB", "4 MB", "8 MB", "16 MB", "32 MB", "64 MB", "128 MB" };
 static const char *const rtgmem_names[] = { "4 MB", "8 MB", "16 MB" };
 static const char *const speed_names[] = { "1x, as a real drive", "2x", "4x", "8x" };
-static const char *const access_names[] = { "read and write", "read only" };
 
 /* a setting's value as the screen can show it */
 static const char *value_of(int setting)
@@ -4175,8 +4257,6 @@ static const char *value_of(int setting)
     const char *value = "";
     int n = 0;
 
-    if (setting == SET_BOOT)
-        return boot_names[boot_step(edit.sharedboot)];
     if (setting == SET_VIDEO)
         return edit.ntsc ? "NTSC, 60 Hz" : "PAL, 50 Hz";
     if (is_port(setting))
@@ -4190,11 +4270,9 @@ static const char *value_of(int setting)
     if (setting == SET_CHIPMEM)
         return chipmem_names[edit.chipmem / 1024];
     if (setting == SET_Z3MEM)
-        return z3mem_names[z3_step(edit.z3mem)];
+        return mem_names[mem_step(edit.z3mem)];
     if (setting == SET_RTGMEM)
         return rtgmem_names[edit.rtgmem / 8];
-    if (setting == SET_ACCESS)
-        return access_names[edit.sharedreadonly != 0];
     if (setting == SET_SPEED)
         return speed_names[speed_step(edit.floppyspeed)];
     if (files_of(setting))
@@ -4205,7 +4283,7 @@ static const char *value_of(int setting)
     if (setting == SET_NETWORK)
         return edit.network ? "on" : "off";
     if (setting == SET_FASTMEM)
-        return edit.fastmem ? "8 MB" : "none";
+        return mem_names[mem_step(edit.fastmem)];
     if (setting == SET_STEREO) {
         int v = edit.stereo;
         if (v >= 100)
@@ -4226,8 +4304,8 @@ static const char *value_of(int setting)
 
 /* the labels of the settings */
 static const char *const labels[SETTINGS] = {
-    "Kickstart", "Device 0", "Device 1", "Shared folder", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
-    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "Boot from Shared", "CPU speed", "Network", "Extended ROM", "Floppy speed", "Shared access", "CD0",
+    "Kickstart", "Device 0", "Device 1", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
+    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "CPU speed", "Network", "Extended ROM", "Floppy speed", "CD0",
     "Amiga type", "RTG memory", "Chip memory", "Z3 memory"
 };
 
@@ -4258,15 +4336,10 @@ static void told_row(volatile uint32_t *tv, int x, int y, int w, const char *lab
         text(tv, x, y + 5, 170, label, 0, INK, PANEL);
 }
 
-/* from one row of the Settings window to the next: closer together when there are many */
-static int row_step(void)
-{
-    return lines_of(detail) > 10 ? 30 : lines_of(detail) > 9 ? 32 : lines_of(detail) > 8 ? 36 : 40;
-}
-
-/* and with the most there can be, each a little lower and the first nearer the top */
-static int row_high(void) { return lines_of(detail) > 10 ? 28 : 30; }
-static int row_first(void) { return lines_of(detail) > 10 ? 38 : 48; }
+/* the rows of the Settings window: from one to the next, a row's height, and where the first is */
+#define ROW_STEP    40
+#define ROW_HIGH    30
+#define ROW_FIRST   48
 
 /* a setting's label and box, across: the whole width, or half of it */
 static void row_across(int i, int right, int right_w, int *label, int *x, int *w)
@@ -4288,7 +4361,7 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
         for (int i = 0; i < rows_of(detail); i++)
             if (detail_rows[detail][i] == drop)
                 row = i;
-        int label_x, x, w, at = top + row_first() + line_of(detail, row) * row_step() + row_high();
+        int label_x, x, w, at = top + ROW_FIRST + line_of(detail, row) * ROW_STEP + ROW_HIGH;
         row_across(row, right, right_w, &label_x, &x, &w);
         if (from && w < 520) {                      /* files' names want more room than half a line has */
             w = 520;
@@ -4306,7 +4379,7 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
             at = (TV_H - PICK_ROWS * ROW_H - 8) / 2 + 20;
             box(tv, x, at - 40, w, PICK_ROWS * ROW_H + 48, PANEL, 0);
             text(tv, x + 14, at - 31, 300, is_disk(drop) ? titles[drop - SET_DF0] : drop == SET_HARDDRIVE ? "Device 0" :
-                 drop == SET_HARDDRIVE1 ? "Device 1" : drop == SET_CD ? "CD for CD0" : "Shared folder", 1, INK, PANEL);
+                 drop == SET_HARDDRIVE1 ? "Device 1" : "CD for CD0", 1, INK, PANEL);
             text(tv, x + 180, at - 31, 400, pick_dir, 0, FAINT, PANEL);
             button(tv, x + w - 38, at - 34, 32, "X", 0, SHUT, 0);
             box(tv, x, at, w, PICK_ROWS * ROW_H + 8, TITLE, 0);
@@ -4333,22 +4406,18 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
             } else if (drop == SET_STEREO) {
                 static const char *const names[] = { "100%", "75%", "50%", "25%", "0% (mono)" };
                 value = names[option];
-            } else if (drop == SET_BOOT) {
-                value = boot_names[option];
             } else if (is_port(drop)) {
                 value = port_names[option];
             } else if (drop == SET_DRIVES) {
                 value = option == 3 ? "4" : option == 2 ? "3" : option == 1 ? "2" : "1";
             } else if (drop == SET_CPU) {
                 value = cpu_names[option];
-            } else if (drop == SET_ACCESS) {
-                value = access_names[option];
             } else if (drop == SET_TYPE) {
                 value = type_names[option];
             } else if (drop == SET_CHIPMEM) {
                 value = chipmem_names[option];
             } else if (drop == SET_Z3MEM) {
-                value = z3mem_names[option];
+                value = mem_names[option == Z3_OFFERED ? mem_step(edit.z3mem) : option ? option + 4 : 0];
             } else if (drop == SET_RTGMEM) {
                 value = rtgmem_names[option];
             } else if (drop == SET_SPEED) {
@@ -4360,7 +4429,7 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
             } else if (drop == SET_NETWORK) {
                 value = option ? "off" : "on";
             } else if (drop == SET_FASTMEM) {
-                value = option ? "none" : "8 MB";
+                value = mem_names[option];
             }
             fill(tv, x + 4, at + 4 + i * ROW_H, w - 8, ROW_H, face);
             text(tv, x + 10, at + 4 + i * ROW_H, w - 56, value, 0, INK, face);
@@ -4398,10 +4467,10 @@ static void draw_settings(volatile uint32_t *tv)
         spot(right + i * 130, y, 130, 30, SECTION, i);
     }
     box(tv, right, y + 30, right_w, 342, FIELD, 1);
-    first = y + row_first();
+    first = y + ROW_FIRST;
     for (int i = 0; i < rows; i++) {
         int setting = detail_rows[detail][i], label_x, x, w;
-        y = first + line_of(detail, i) * row_step();
+        y = first + line_of(detail, i) * ROW_STEP;
         row_across(i, right, right_w, &label_x, &x, &w);
         uint32_t face = cursor == i + 1 ? ACCENT : PANEL;
         if (is_slider(setting)) {
@@ -4432,15 +4501,15 @@ static void draw_settings(volatile uint32_t *tv)
             spot(right + 176, y, right_w - 192, 30, SLIDER, i);
             continue;
         }
+        text(tv, label_x, y + 5, x - label_x - 4, labels[setting], 0, FAINT, FIELD);
         const char *value = value_of(setting);
         int off = !value[0] || setting_off(setting);
-        text(tv, label_x, y + 5, x - label_x - 4, labels[setting], 0, FAINT, FIELD);
-        box(tv, x, y, w, row_high(), face, 1);
+        box(tv, x, y, w, ROW_HIGH, face, 1);
         text(tv, x + 10, y + 5, w - (picked(setting) ? 48 : 36), value[0] ? value : "none", 0, off ? FAINT : INK, face);
         text(tv, x + w - 24, y + 5, 22, picked(setting) ? "..." : "v", 1, off && value[0] ? FAINT : INK, face);
-        spot(x, y, w, row_high(), ROW, i);
+        spot(x, y, w, ROW_HIGH, ROW, i);
     }
-    y = first + lines_of(detail) * row_step();
+    y = first + lines_of(detail) * ROW_STEP;
     if (detail == TAB_NETWORK) {
         char status[96];
         network_status(status);
@@ -4488,7 +4557,7 @@ static void draw_drives(volatile uint32_t *tv, int x, int y, int w)
     int rows = drive_rows();
 
     /* the chosen configuration's details, then its drives */
-    static const uint8_t shown[] = { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_VIDEO, SET_CD };
+    static const uint8_t shown[] = { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_VIDEO, SET_CD };
     text(tv, x + 12, y + 6, w - 24, edit_name, 1, INK, FIELD);
     for (int i = 0; i < (int)sizeof shown; i++) {
         int at = x + 12 + i / 3 * (w / 2), line = y + 30 + i % 3 * 20;
@@ -4529,7 +4598,7 @@ static void draw_drives(volatile uint32_t *tv, int x, int y, int w)
 /* a configuration's settings in a few lines, below the list */
 static void draw_summary(volatile uint32_t *tv, int x, int y, int w)
 {
-    static const uint8_t shown[] = { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_VIDEO };
+    static const uint8_t shown[] = { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_DRIVES, SET_DF0, SET_VIDEO };
 
     text(tv, x + 12, y + 10, w - 24, edit_name, 1, INK, FIELD);
     for (int i = 0; i < (int)sizeof shown; i++) {
@@ -4560,7 +4629,7 @@ static int caret_lit(void)
 static void draw_configs(volatile uint32_t *tv)
 {
     static const char *const actions[ACTIONS] = {
-        "Start", "Stop", "Settings...", "Make default", "Duplicate...", "Rename...", "Delete...", "New...", "Close"
+        "Start", "Stop", "Settings...", "Make default", "Duplicate...", "Rename...", "Delete...", "New..."
     };
     int top_y = BOX_Y + TITLE_H + 50;
     int foot = BOX_Y + BOX_H - 34;
@@ -4605,12 +4674,14 @@ static void draw_configs(volatile uint32_t *tv)
             text(tv, side + (SIDE_W - width(label, 1)) / 2, at + 5, SIDE_W - 10, label, 1, FAINT, PANEL);
         }
     }
-    if (note_line[0] && !settings)
+    if (leaving)
+        text(tv, left, foot, FOOT_W, "Leaving for trapdoor, as soon as the stick is at rest...", 0, INK, PANEL);
+    else if (note_line[0] && !settings)
         text(tv, left, foot, FOOT_W, note_line, 0, INK, PANEL);
     else if (cp_note[0] && !settings)
         text(tv, left, foot, FOOT_W, cp_note, 0, INK, PANEL);
     else
-        text(tv, left, foot, FOOT_W, strip_shown() ? "0 to 3 change a floppy; Return opens Settings; the side button twice goes straight to DF0" :
+        text(tv, left, foot, FOOT_W, strip_shown() ? "0 to 3 change a floppy; Return opens Settings; hold the side button to exit to trapdoor" :
              drives_offered() ? "Up and Down pick, Right to the actions, 0 to 3 change a floppy, Return opens Settings" :
              "Up and Down pick, Right to the actions, Return opens Settings, Tab next page",
              0, FAINT, PANEL);
@@ -5039,7 +5110,7 @@ static void draw_list(volatile uint32_t *tv)
     fill(tv, left + 2, top + 2, 676, 3, ACCENT);
     text(tv, left + 24, top + 22, 400, "Wi-Fi networks", 1, INK, PANEL);
     if (count < 0)
-        text(tv, left + 24, top + 70, 630, "Listening. The Amiga waits a few seconds...", 0, INK, PANEL);
+        text(tv, left + 24, top + 70, 630, "Listening...", 0, INK, PANEL);
     else if (!shown)
         text(tv, left + 24, top + 70, 630, "None heard.", 0, INK, PANEL);
     for (int i = 0; i < shown; i++) {
@@ -5092,7 +5163,7 @@ static void detail_line(int row, char out[96])
             }
         }
     } else if (!supported) {
-        say = row == 1 ? "there is no driver for this adapter" : "";
+        say = row == 1 && name ? "there is no driver for this adapter" : "";
     } else {
         h6_wifi_detail(row < 5 ? row - 1 : H6_WIFI_SAY_TRAFFIC, out);
         return;
@@ -5305,7 +5376,7 @@ static void draw_typing(volatile uint32_t *tv)
     button(tv, x + 620, at + 170, 120, "Cancel", 0, NO, 0);
 }
 
-static void draw(volatile uint32_t *tv)
+static void draw_page(volatile uint32_t *tv)
 {
     static int blanked;
 
@@ -5339,9 +5410,6 @@ static void draw(volatile uint32_t *tv)
     tab(tv, BOX_X + 520, "Machine", 1);
     tab(tv, BOX_X + 396, "Network", 4);
     tab(tv, BOX_X + 24, "Configs", 2);
-    /* in the same corner on every page */
-    button(tv, BOX_X + BOX_W - 24 - SIDE_W, BOX_Y + BOX_H - 40, SIDE_W, linux_armed ? "Press again to exit" : "Exit to trapdoor",
-           linux_armed || (page == 1 && machine_cursor == AT_LINUX), EXIT, 0);
     if (page == 2) {
         draw_configs(tv);
         return;
@@ -5507,6 +5575,22 @@ static void draw(volatile uint32_t *tv)
         draw_typing(tv);
 }
 
+static void draw(volatile uint32_t *tv)
+{
+    draw_page(tv);
+    if (!exit_asking)
+        return;
+    /* over whatever page it is, and then nothing else can be clicked */
+    int x = TV_W / 2 - 260, at = TV_H / 2 - 80;
+    spot_count = caret_x = 0;
+    box(tv, x, at, 520, 160, PANEL, 0);
+    fill(tv, x + 2, at + 2, 516, 3, ACCENT);
+    text(tv, x + 20, at + 20, 480, "Return to trapdoor?", 1, INK, PANEL);
+    text(tv, x + 20, at + 62, 480, "No Amiga is running.", 0, INK, PANEL);
+    button(tv, x + 250, at + 110, 120, "Return", 1, YES, 0);
+    button(tv, x + 380, at + 110, 120, "Cancel", 0, NO, 0);
+}
+
 /* the pointer, and what was under it */
 #define ARROW_W 12
 #define ARROW_H 19
@@ -5547,10 +5631,6 @@ static void pointer_show(volatile uint32_t *tv)
 
 static void click(void)
 {
-    int armed = linux_armed;
-
-    linux_armed = 0;                    /* a click anywhere else takes the first press back */
-    want_draw |= armed;
     for (int i = spot_count - 1; i >= 0; i--) {
         const struct spot *s = &spots[i];
         if (px < s->x || px >= s->x + s->w || py < s->y || py >= s->y + s->h)
@@ -5569,13 +5649,7 @@ static void click(void)
             }
             break;
         case CLOSE:
-            want_close = 1;
-            break;
-        case EXIT:
-            if (page == 1)
-                machine_cursor = AT_LINUX;
-            linux_armed = armed;
-            ask_linux();
+            shut();
             break;
         case CONFIG:                    /* a second click opens its settings */
             if (s->which == config_chosen) {
@@ -5669,7 +5743,9 @@ static void click(void)
             choose_machine(s->which);
             break;
         case YES:
-            if (page == 1 || page == 4) {
+            if (exit_asking)
+                leave_now();
+            else if (page == 1 || page == 4) {
                 want_machine = 1;
             } else if (page == 0 || page == 3) {
                 if (hf_asking)
@@ -5686,7 +5762,10 @@ static void click(void)
         case NO:
             if (job_on && cp_job != HF_MERGE)
                 want_hf_cancel = 1;
-            naming = asking = hf_asking = setup_asking = 0;
+            if (exit_asking)
+                exit_asking = 0;
+            else
+                naming = asking = hf_asking = setup_asking = 0;
             break;
         }
         return;
@@ -5731,7 +5810,7 @@ static int menu_poll(volatile uint32_t *tv)
         }
         drawn = 0;
         fresh = 1;
-        linux_armed = 0;
+        exit_asking = 0;
         want_restart = want_close = want_use = clicked = wheeled = 0;
         want_load = want_save = want_default = want_named = want_delete = want_setup = want_ok = want_stop = 0;
         want_hf_name = want_hf_delete = want_hf_cancel = hf_asking = 0;
@@ -5998,8 +6077,26 @@ static int menu_poll(volatile uint32_t *tv)
     return 1;
 }
 
+/* the side button held for two seconds: to trapdoor, from anywhere, but not with a file half written */
+static void side_held(void)
+{
+    uint64_t now, hz;
+
+    if (!side_since)
+        return;
+    ticks(&now, &hz);
+    if (now - side_since < 2 * hz || job_on)
+        return;
+    side_since = 0;
+    leaving = 1;
+    want_draw = 1;
+    h6_linux_request();
+}
+
 int h6_menu_poll(volatile uint32_t *tv)
 {
+    side_held();
+
     int result = menu_poll(tv);
 
     /* what the menu wrote, the folder's writer and reader must not remember otherwise; and while a file is being made,

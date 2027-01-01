@@ -33,6 +33,7 @@ int ehci_h6_port_changed(int bus, int port);        /* 1 once when something cam
 int ehci_h6_port_connected(int bus, int port);
 int ehci_h6_port_enabled(int bus, int port);      /* a disconnect turns this off */
 uint32_t ehci_h6_port_status(int bus, int port);    /* PORTSC, for the log */
+uint32_t ehci_h6_state(int bus);                    /* likewise the controller's USBSTS */
 int ehci_h6_port_reset(int bus, int port);          /* the speed of what is enabled there (1 full, 2 low, 3 high), or 0 */
 
 /* a device and its endpoint 0. speed: as usb_h6.c numbers them (1 full, 2 low, 3 high); tt: the high-speed hub a

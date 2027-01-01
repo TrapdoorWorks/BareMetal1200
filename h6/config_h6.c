@@ -15,12 +15,10 @@
  *     floppydrives=2
  *     floppyspeed=1                    1, 2, 4, 8: how many times a real drive's speed floppies are read at
  *     video=pal
- *     shared=shared                    a folder, the volume Shared: in AmigaDOS; / is the whole stick
- *     sharedreadonly=off               on: the Amiga cannot change what is in it
  *     cd=cdroms/disc.iso               a CD image, read-only as CD0:; absent or empty: no CD drive
  *     graphicscard=on                  on, off
  *     chipmem=2048                     512, 1024, 2048: chip memory, in KB
- *     fastmem=8                        0, 8
+ *     fastmem=8                        0, 1, 2, 4, 8: fast memory, in MB
  *     z3mem=0                          0, 1, 2, 4, 8, 16, 32, 64, 128: Zorro III fast memory as well, in MB
  *     rtgmem=8                         4, 8, 16: the graphics card's memory, in MB
  *     stereo=100                       0 to 100
@@ -266,11 +264,9 @@ static const char *const keys[KEYS] = {
 
 void h6_config_defaults(h6_config_t *c)
 {
-    c->kickstart[0] = c->extrom[0] = c->harddrive[0] = c->harddrive1[0] = c->df0[0] = c->df1[0] = c->df2[0] = c->df3[0] = c->shared[0] = c->cd[0] = 0;
+    c->kickstart[0] = c->extrom[0] = c->harddrive[0] = c->harddrive1[0] = c->df0[0] = c->df1[0] = c->df2[0] = c->df3[0] = c->cd[0] = 0;
     c->floppydrives = 2;
     c->floppyspeed = 1;
-    c->sharedboot = -128;
-    c->sharedreadonly = 0;
     c->ntsc = 0;
     c->graphicscard = 1;
     c->chipmem = 2048;
@@ -323,6 +319,10 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
     uint32_t n;
 
     switch (key) {
+    case SHARED:            /* once a volume of its own; a folder is Device 0 or 1 now. Old files still say it: passed over */
+    case SHAREDBOOT:
+    case SHAREDREADONLY:
+        return 0;
     case KICKSTART:
     case EXTROM:
     case HARDDRIVE:
@@ -331,10 +331,9 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
     case DF1:
     case DF2:
     case DF3:
-    case CD:
-    case SHARED: {
+    case CD: {
         char *to = key == KICKSTART ? c->kickstart : key == EXTROM ? c->extrom : key == HARDDRIVE ? c->harddrive : key == HARDDRIVE1 ? c->harddrive1 : key == DF0 ? c->df0 :
-                   key == DF1 ? c->df1 : key == DF2 ? c->df2 : key == DF3 ? c->df3 : key == CD ? c->cd : c->shared;
+                   key == DF1 ? c->df1 : key == DF2 ? c->df2 : key == DF3 ? c->df3 : c->cd;
         const char *fault = path_fault(value);
         if (fault)
             return fail_line(err, errlen, line, keys[key], " ", fault);
@@ -373,11 +372,6 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
             return fail_line(err, errlen, line, "graphicscard must be on or off", "", "");
         c->graphicscard = equal(value, "on");
         return 0;
-    case SHAREDREADONLY:
-        if (!equal(value, "on") && !equal(value, "off"))
-            return fail_line(err, errlen, line, "sharedreadonly must be on or off", "", "");
-        c->sharedreadonly = equal(value, "on");
-        return 0;
     case NETWORK:
         if (!equal(value, "on") && !equal(value, "off"))
             return fail_line(err, errlen, line, "network must be on or off", "", "");
@@ -395,19 +389,9 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
                              " must be a volume from 0 to 100", "");
         return 0;
     }
-    case SHAREDBOOT: {
-        int below = value[0] == '-';
-        if (equal(value, "no"))
-            c->sharedboot = -128;
-        else if (number(value + below, &n) && n <= 127)
-            c->sharedboot = (int8_t)(below ? -(int)n : (int)n);
-        else
-            return fail_line(err, errlen, line, "sharedboot must be no, or a priority from -127 to 127", "", "");
-        return 0;
-    }
     case FASTMEM:
-        if (!number(value, &n) || (n != 0 && n != 8))
-            return fail_line(err, errlen, line, "fastmem must be 0 or 8 (MB)", "", "");
+        if (!number(value, &n) || n > 8 || (n & (n - 1)))
+            return fail_line(err, errlen, line, "fastmem must be 0, 1, 2, 4 or 8 (MB)", "", "");
         c->fastmem = (uint8_t)n;
         return 0;
     case CHIPMEM:
@@ -738,13 +722,6 @@ int h6_config_validate(const h6_config_t *c, int to_run, char *err, uint32_t err
         return -1;
     if (c->floppydrives > 3 && c->df3[0] && check_floppy("df3", c->df3, err, errlen))
         return -1;
-    if (c->shared[0]) {
-        share_entry_t folder;
-        int r = h6_config_file(c->shared, &folder);
-        if (r != 1 || !folder.directory)
-            return fail(err, errlen, "shared: ", r == 1 ? "that is a file, not a folder" : "that folder is not on the stick",
-                        "");
-    }
     if (c->cd[0] && check_cd(c->cd, err, errlen))
         return -1;
     return 0;

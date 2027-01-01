@@ -75,7 +75,7 @@ static const struct { uint32_t in; const char *name; uint32_t folder; } branches
     { 200, "Defender of the Crown (Cinemaware) (Disk 1 of 2).adf", 0 }, { 200, "notes.txt", 0 },
     { 201, "Deep.adf", 0 }, { 202, "Tool.adf", 0 },
     { 101, "Work.vhd", 0 }, { 101, "Old", 210 }, { 101, "Dh1", 211 },
-    { 210, "System.vhd", 0 }, { 210, "readme.txt", 0 }, { 211, "Startup-Sequence", 0 },
+    { 210, "System.vhd", 0 }, { 210, "readme.txt", 0 }, { 211, "Startup-Sequence", 0 }, { 103, "Music", 212 },
     { 300, "Mine.adf", 0 }, { 301, "Mine.hdf", 0 },
 };
 static char did[256];                   /* the last file made, copied, renamed or deleted */
@@ -344,8 +344,11 @@ void ecm_h6_stats(struct ecm_h6_stats *s) { memset(s, 0, sizeof *s); s->present 
 int usb_h6_wifi_present(void) { return !odd_wifi; }
 int h6_wifi_joined(void) { return 1; }
 static int joins, leaves, picked;
+static int bare_wifi;                   /* no Wi-Fi adapter at all */
 const char *usb_h6_adapter(int which, int *supported)
 {
+    if (bare_wifi && which)
+        return 0;
     struct ecm_h6_stats wired;
     ecm_h6_stats(&wired);
     *supported = !(which && odd_wifi);
@@ -495,6 +498,9 @@ static const char *drive_after(int away, const char *before, const uint8_t *keys
     return asked.harddrive;
 }
 
+#define CLOSE_X     1164                /* the X of the window */
+#define CLOSE_Y     71
+
 int main(int argc, char **argv)
 {
     char ssid[33], pass[64];
@@ -504,38 +510,98 @@ int main(int argc, char **argv)
     h6_menu_secret(id, 12345);
     CHECK(!strcmp(h6_menu_hostname(), "a1200"));
 
-    /* into Linux: two presses, and moving away takes the first one back */
-    machine_page();
-    for (int i = 0; i < 5; i++)
-        key(DOWN, 0);
-    key(RETURN, 0);
-    picture("linux-armed");
-    CHECK(!to_linux);
-    key(UP, 0), key(DOWN, 0), key(RETURN, 0);
-    CHECK(!to_linux);
-    key(RETURN, 0);
-    CHECK(to_linux == 1);
-
-    /* its button is in the same corner on every page: two clicks, and a click or a key in between takes one back */
+    /* the X, and Esc: with an Amiga running back to it, from every page. With none the way is to trapdoor, asked first */
     static const int tabs[] = { 173, 292, 421, 540, 664 };
     static const char *const names[] = { "exit-configs", "exit-storage", "exit-floppies", "exit-network", "exit-machine" };
     for (int i = 0; i < 5; i++) {
+        off = 0;
         machine_page();
         click(tabs[i], 112);
-        click(1060, 640);
         picture(names[i]);
+        click(CLOSE_X, CLOSE_Y);
+        CHECK(!h6_menu_showing() && to_linux == 3 * i);
+        machine_page();
+        click(tabs[i], 112), key(ESC, 0);
+        CHECK(!h6_menu_showing() && to_linux == 3 * i);
+
+        off = 1;
+        machine_page();
         click(tabs[i], 112);
-        click(1060, 640);
-        CHECK(to_linux == 1 + i);
-        click(1060, 640);
-        CHECK(to_linux == 2 + i);
-        click(tabs[i], 112), click(1060, 640);
-        key(UP, 0);
-        click(1060, 640);
-        CHECK(to_linux == 2 + i);
-        h6_menu_close(), poll(), h6_menu_open(), poll();
-        click(1060, 640);               /* closed in between: the first press again */
-        CHECK(to_linux == 2 + i);
+        click(CLOSE_X, CLOSE_Y);
+        CHECK(h6_menu_showing() && to_linux == 3 * i);
+        if (!i)
+            picture("exit-asked");
+        click(tabs[4], 112), key(ESC, 0);       /* only the question hears that: no */
+        CHECK(h6_menu_showing() && to_linux == 3 * i);
+        key(ESC, 0), key(RETURN, 0);
+        CHECK(to_linux == 3 * i + 1);
+        click(CLOSE_X, CLOSE_Y), click(500, 405);       /* beside its buttons: nothing */
+        CHECK(to_linux == 3 * i + 1);
+        click(690, 405);                                /* Return */
+        CHECK(to_linux == 3 * i + 2);
+        click(CLOSE_X, CLOSE_Y), click(820, 405);       /* Cancel, and it is gone: nothing where Return was */
+        click(690, 405);
+        CHECK(h6_menu_showing() && to_linux == 3 * i + 2);
+        to_linux = 3 * i + 3;
+    }
+    off = 0;
+
+    /* the start: a bar that only grows, and black when the menu is next */
+    h6_menu_splash(tv, "Looking for the USB stick, keyboard and mouse", 10);
+    h6_menu_splash(tv, 0, 40);
+    h6_menu_splash(tv, 0, 30);
+    CHECK(tv[354 * TV_W + 380 + 200] != tv[354 * TV_W + 380 + 215]);
+    picture("splash");
+    h6_menu_splash(tv, 0, 0);
+    for (int i = 0; i < TV_W * TV_H; i++)
+        if (tv[i]) {
+            CHECK(!"black");
+            break;
+        }
+
+    /* the side button held for two seconds: to trapdoor, once, with the menu closed or open. A shorter press only opens
+     * and closes, twice quickly is DF0's list, and F12 held is nothing */
+    {
+        static const uint8_t side[8] = { 0, 0, 0x4a }, f12[8] = { 0, 0, 0x45 }, none[8] = { 0 };
+        const uint64_t second = 24000000;
+        int before = to_linux;
+
+        h6_menu_close(), poll();
+        now += second;
+        h6_menu_keyboard(side), poll();
+        CHECK(h6_menu_showing());
+        now += 2 * second - second / 10, poll();
+        h6_menu_keyboard(none), poll();
+        now += 3 * second, poll();
+        CHECK(to_linux == before);
+        key(0x4a, 0);
+        CHECK(!h6_menu_showing());
+        now += second;
+        key(0x4a, 0), key(0x4a, 0);
+        now += 3 * second, poll();
+        CHECK(to_linux == before);
+        h6_menu_close(), poll();
+        now += second;
+        h6_menu_keyboard(f12), poll();
+        now += 3 * second, poll();
+        h6_menu_keyboard(none), poll();
+        CHECK(to_linux == before);
+        h6_menu_close(), poll();
+        now += second;
+        h6_menu_keyboard(side), poll();
+        now += 2 * second, poll();
+        CHECK(to_linux == before + 1);
+        picture("side-held");
+        now += 3 * second, poll();
+        CHECK(to_linux == before + 1);
+        h6_menu_keyboard(none), poll();
+        h6_menu_open(), poll();
+        now += second;
+        h6_menu_keyboard(side), poll();
+        now += 2 * second, poll();
+        h6_menu_keyboard(none), poll();
+        CHECK(to_linux == before + 2);
+        h6_menu_close(), poll();
     }
 
     /* Join now asks the machine to join, and needs no typing */
@@ -879,6 +945,14 @@ int main(int argc, char **argv)
     key(DOWN, 0), key(DOWN, 0), key(RETURN, 0), type_text("abc"), key(RETURN, 0);
     CHECK(!strcmp(h6_menu_hostname(), "a1200"));
     picture("no-stick");
+    /* the log is there to read, which may say why the stick went, also without a Wi-Fi adapter */
+    bare_wifi = 1;
+    click(637, 461);
+    picture("no-stick-details");
+    click(640, 546);
+    picture("no-stick-log");
+    key(ESC, 0), key(ESC, 0);
+    bare_wifi = 0;
 
     /* ---- a hard file's checkpoint, on the Hard files page ---- */
     stick_in = 1;
@@ -1030,6 +1104,22 @@ int main(int argc, char **argv)
     DELETE();
     DID("delete /Amiga/floppies/Games/Defender of the Crown (Cinemaware) (Disk 2 of 2).adf");
 
+    /* Device 0 as a folder: in, and "use this folder"; those for shared files and the whole stick from the top */
+    static const uint8_t in[] = { RETURN, RETURN, 0 }, second[] = { DOWN, RETURN, RETURN, 0 }, file[] = { DOWN, DOWN, RETURN, 0 },
+        image[] = { RETURN, DOWN, RETURN, 0 }, share[] = { UP, RETURN, DOWN, RETURN, RETURN, 0 },
+        music[] = { UP, RETURN, DOWN, RETURN, DOWN, RETURN, RETURN, 0 }, whole[] = { UP, RETURN, DOWN, DOWN, RETURN, 0 },
+        look[] = { RETURN, 0 };
+    DRIVE(1, "", in, "pick-folders", "/Amiga/harddrives/Old");
+    DRIVE(1, "", second, NULL, "/Amiga/harddrives/Dh1");
+    DRIVE(1, "", file, NULL, "/Amiga/harddrives/Work.vhd");
+    DRIVE(1, "", image, NULL, "/Amiga/harddrives/Old/System.vhd");
+    DRIVE(1, "", share, NULL, "/Amiga/shared");
+    DRIVE(1, "", music, NULL, "/Amiga/shared/Music");
+    DRIVE(1, "", whole, NULL, "/");
+    DRIVE(1, "/Amiga/harddrives/Dh1", in, "pick-folder-chosen", "/Amiga/harddrives/Dh1");
+    DRIVE(1, "/Amiga/shared", in, "pick-top", "/Amiga/shared");
+    DRIVE(1, "/Amiga/shared/Music", look, NULL, "");        /* only into it: not yet chosen */
+
     PAGE_AT(297);
     picture("nav-storage");             /* Old/ and Work.vhd: Dh1 is a drive itself, with no images in it */
     key(DOWN, 0);
@@ -1128,15 +1218,10 @@ int main(int argc, char **argv)
     /* and in the picker of the settings */
     configs_there = 1;
     loaded.df0[0] = 0, loaded.floppydrives = 1;
-    strcpy(loaded.shared, "shared");
     h6_menu_close(), poll(), h6_menu_open(), poll();
     key(RETURN, 0), key(TAB, 0);        /* Settings, its Drives page */
-    for (int i = 0; i < 3; i++)
-        key(DOWN, 0);
-    key(RETURN, 0);                     /* Shared access: to read only */
-    picture("shared-access");
-    key(DOWN, 0), key(RETURN, 0);
-    key(DOWN, 0), key(DOWN, 0);
+    key(DOWN, 0);
+    key(DOWN, 0);
     key(RETURN, 0);                     /* CD0 */
     picture("cd-picker");
     key(DOWN, 0), key(RETURN, 0);
@@ -1153,29 +1238,13 @@ int main(int argc, char **argv)
     memset(&asked, 0, sizeof asked);
     key(RETURN, 0);
     CHECK(!strcmp(asked.df0, "/Amiga/floppies/Disk 06.adf"));
-    CHECK(asked.floppyspeed == 4 && asked.sharedreadonly == 1);
+    CHECK(asked.floppyspeed == 4);
     CHECK(!strcmp(asked.cd, "/Amiga/cdroms/Two.iso"));
     /* with four drives, the most rows there are */
     loaded.floppydrives = 4;
     h6_menu_close(), poll(), h6_menu_open(), poll();
     key(RETURN, 0), key(TAB, 0);
     picture("drives-four");
-    key(ESC, 0), key(ESC, 0);
-    /* with no shared folder its access and boot priority cannot be changed */
-    loaded.shared[0] = 0, loaded.sharedreadonly = 0, loaded.sharedboot = -128;
-    h6_menu_close(), poll(), h6_menu_open(), poll();
-    key(RETURN, 0), key(TAB, 0);
-    for (int i = 0; i < 3; i++)
-        key(DOWN, 0);
-    key(RETURN, 0);
-    picture("shared-none");
-    key(DOWN, 0), key(RETURN, 0);
-    for (int i = 0; i < 20; i++)
-        key(DOWN, 0);
-    memset(&asked, 0, sizeof asked);
-    asked.sharedreadonly = 9;
-    key(RETURN, 0);
-    CHECK(asked.sharedreadonly == 0 && asked.sharedboot == -128 && asked.floppydrives == 4);
     key(ESC, 0), key(ESC, 0);
     /* the System page, two settings to a line: the keys stay on their side, and Left and Right change it */
     loaded.cpuspeed = 0, loaded.graphicscard = 1, loaded.chipmem = 2048, loaded.fastmem = 8, loaded.z3mem = 0, loaded.rtgmem = 8, loaded.ntsc = 0, loaded.port0 = 1, loaded.port1 = 2;
@@ -1194,20 +1263,24 @@ int main(int argc, char **argv)
     key(RETURN, 0);
     picture("system-chipmem");
     key(UP, 0), key(UP, 0), key(RETURN, 0);
+    key(RIGHT, 0), key(RETURN, 0);      /* Fast memory: from 8 to 2 MB */
+    picture("system-fastmem");
+    key(UP, 0), key(UP, 0), key(RETURN, 0);
+    key(LEFT, 0);
     key(DOWN, 0), key(RETURN, 0);       /* Z3 fast memory: from none to 128 MB */
     for (int i = 0; i < 8; i++)
         key(DOWN, 0);
     picture("system-z3mem");
     key(RETURN, 0);
-    key(RIGHT, 0), key(RETURN, 0);      /* RTG memory: from 8 to 16 MB */
+    key(RIGHT, 0), key(RETURN, 0);      /* Video: NTSC */
+    key(DOWN, 0), key(RETURN, 0);
+    key(DOWN, 0), key(RETURN, 0);       /* RTG memory: from 8 to 16 MB */
     picture("system-rtgmem");
     key(DOWN, 0), key(RETURN, 0);
-    key(DOWN, 0), key(LEFT, 0);         /* Graphics card: off */
+    key(LEFT, 0);                       /* Graphics card: off */
     key(RETURN, 0), key(DOWN, 0), key(RETURN, 0);
-    key(UP, 0), key(RIGHT, 0), key(RETURN, 0);      /* and its memory can no longer be set */
+    key(RIGHT, 0), key(RETURN, 0);      /* and its memory can no longer be set */
     picture("system-rtg-off");
-    key(DOWN, 0), key(RETURN, 0);       /* Video: NTSC */
-    key(DOWN, 0), key(RETURN, 0);
     key(DOWN, 0);                       /* Amiga port 2: mouse */
     key(RETURN, 0), key(UP, 0), key(RETURN, 0);
     key(LEFT, 0), key(RETURN, 0);       /* Amiga port 1: joystick */
@@ -1216,8 +1289,35 @@ int main(int argc, char **argv)
         key(DOWN, 0);                   /* past OK and Cancel, to Apply */
     memset(&asked, 0, sizeof asked);
     key(RETURN, 0);
-    CHECK(asked.cpuspeed == 1 && !asked.graphicscard && asked.fastmem == 8 && asked.ntsc == 1);
+    CHECK(asked.cpuspeed == 1 && !asked.graphicscard && asked.fastmem == 2 && asked.ntsc == 1);
     CHECK(asked.port0 == 2 && asked.port1 == 1 && asked.rtgmem == 16 && asked.chipmem == 512 && asked.z3mem == 128);
+    key(ESC, 0), key(ESC, 0);
+    /* a Z3 size from a file that is not offered: in the list as well, and kept */
+    loaded.z3mem = 4;
+    h6_menu_close(), poll(), h6_menu_open(), poll();
+    key(RETURN, 0);
+    for (int i = 0; i < 3; i++)
+        key(DOWN, 0);
+    key(RETURN, 0);
+    picture("system-z3mem-small");
+    key(RETURN, 0);
+    for (int i = 0; i < 5; i++)
+        key(DOWN, 0);
+    memset(&asked, 0, sizeof asked);
+    key(RETURN, 0);
+    CHECK(asked.z3mem == 4 && asked.fastmem == 8);
+    key(ESC, 0), key(ESC, 0);
+    h6_menu_close(), poll(), h6_menu_open(), poll();
+    key(RETURN, 0);
+    for (int i = 0; i < 3; i++)
+        key(DOWN, 0);
+    key(RETURN, 0), key(UP, 0), key(RETURN, 0);     /* the one above it: 128 MB */
+    for (int i = 0; i < 5; i++)
+        key(DOWN, 0);
+    memset(&asked, 0, sizeof asked);
+    key(RETURN, 0);
+    CHECK(asked.z3mem == 128);
+    loaded.z3mem = 0;
     key(ESC, 0), key(ESC, 0);
     configs_there = 0;
     tree = 1;

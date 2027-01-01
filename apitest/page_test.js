@@ -56,6 +56,8 @@ async function fetch(url, options) {
     if (url === "/v1/settings")
         return answer(200, { timezone: -300, hostname: "a1200", ssid: "home", passphraseSet: true, api: true, ftp: false,
                              passwordSet: true, keySet: false, errors: [] });
+    if (machine.noStick && /^\/v1\/(configs|roms|hardfiles|shared|floppies|cdroms)/.test(url))
+        return answer(409, { errors: ["there is no stick"] });
     if (url === "/v1/hardfiles:job")
         return answer(200, { busy: false, percent: 0, message: "Done.", errors: [] });
     if (url === "/v1/configs")
@@ -66,7 +68,9 @@ async function fetch(url, options) {
         return answer(200, { floppies: ["Game disk1.adf", "Game disk2.adf"], errors: [] });
     if (url === "/v1/roms")
         return answer(200, { roms: ["roms/kick31.rom"], errors: [] });
-    if (url === "/v1/hardfiles" || url === "/v1/shared" || url === "/v1/cdroms")
+    if (url === "/v1/shared")
+        return answer(200, { shared: ["/Amiga/shared", "/"], errors: [] });
+    if (url === "/v1/hardfiles" || url === "/v1/cdroms")
         return answer(200, { [url.slice(4)]: [], errors: [] });
     if (options.method === "GET" && url.startsWith("/v1/configs/"))
         return answer(200, { name: "x", text: machine.text, errors: [] });
@@ -99,8 +103,20 @@ async function press(label, which = 0, root = ids.view) {
     assert(ids.view.all((e) => e.tag === "input" && e.type === "password").length === 1);
     await page.start("wrong");
     assert(/password/.test(ids.note.textContent) && buttons("Settings...").length === 0);
+    /* with the stick gone the password is still right, and the page is there */
+    machine.noStick = true;
     await page.start("right");
     await settle();
+    assert(ids.view.all((e) => e.tag === "input" && e.type === "password").length === 0);
+    assert(ids.view.textContent.includes("There is no USB stick"));
+    await press("Machine");
+    assert(buttons("Restart A1200").length === 1);
+    await page.start("wrong");
+    assert(/password/.test(ids.note.textContent));
+    machine.noStick = false;
+    await page.start("right");
+    await settle();
+    await press("Configs");
     assert(ids.view.textContent.includes("A1200 <b>"));
     ["Restart", "Stop", "Settings...", "Clear default", "Duplicate...", "Rename...", "Delete...", "New..."].forEach((l) =>
         assert(buttons(l).length === 1, l));
@@ -158,25 +174,23 @@ async function press(label, which = 0, root = ids.view) {
     await press("OK");
     assert(!machine.text.includes("extrom"));
 
-    /* with no shared folder its access and boot priority cannot be changed */
+    /* a drive can be a folder, one of the shared ones too; what an old file says of Shared: goes when it is saved */
+    machine.text += "shared=shared\nsharedboot=5\n";
     await press("Settings...");
     await press("Drives");
-    const setting = (label) => ids.view.all((e) => e.tag === "div" && e.children[0] && e.children[0].textContent === label)[0].all((e) => e.tag === "select")[0];
-    const folder = setting("Shared folder");
-    folder.value = "";
-    folder.onchange();
-    assert(setting("Shared access").disabled && setting("Boot from Shared").disabled && !setting("Floppy speed").disabled);
-    setting("Shared folder").value = "shared";
-    setting("Shared folder").onchange();
-    assert(!setting("Shared access").disabled && !setting("Boot from Shared").disabled);
-    await press("Cancel");
+    const setting = (label) => ids.view.all((e) => e.tag === "div" && e.children[0] && e.children[0].textContent === label)[0];
+    assert(!setting("Shared folder") && !setting("Shared access") && !setting("Boot from Shared"));
+    const device = setting("Device 0").all((e) => e.tag === "select")[0];
+    assert(device.all((e) => e.tag === "option").some((e) => e.value === "/Amiga/shared"));
+    device.value = "/Amiga/shared";
+    device.onchange();
+    await press("OK");
+    assert(machine.text.includes("harddrive=/Amiga/shared\n") && !/^shared/m.test(machine.text));
 
-    /* the text is what the parser takes */
     const config = page.parseConfig("kickstart=a\r\nfloppyclick=on\nsharedboot=-5\n");
-    assert(config.floppyclick === "60" && config.sharedboot === "-5");
+    assert(config.floppyclick === "60" && !("sharedboot" in config));
     const text = page.formatConfig(page.parseConfig(""));
-    assert(!text.includes("sharedboot") && !text.includes("cpuspeed") && !text.includes("floppyspeed") && !text.includes("sharedreadonly") && !text.includes("cd=") && text.startsWith("kickstart=\nharddrive=\n"));
-    assert(page.formatConfig(page.parseConfig("sharedreadonly=on\n")).endsWith("sharedreadonly=on\n"));
+    assert(!text.includes("shared") && !text.includes("cpuspeed") && !text.includes("floppyspeed") && !text.includes("cd=") && text.startsWith("kickstart=\nharddrive=\n"));
     assert(page.formatConfig(page.parseConfig("floppyspeed=4\n")).endsWith("floppyspeed=4\n"));
     assert(page.formatConfig(page.parseConfig("rtgmem=16\n")).endsWith("rtgmem=16\n"));
     assert(page.formatConfig(page.parseConfig("chipmem=512\n")).endsWith("chipmem=512\n"));

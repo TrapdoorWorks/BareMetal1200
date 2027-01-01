@@ -116,6 +116,12 @@ void h6_clock_poll(void)
     }
 }
 
+void h6_clock_start(uint32_t unix_seconds)
+{
+    h6_rtc_set(unix_seconds - 252460800u + (uint32_t)(zone * 60), now());      /* the Amiga counts from 1978 */
+    known = 1;
+}
+
 int h6_clock_known(void)
 {
     return known;

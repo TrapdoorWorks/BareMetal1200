@@ -6,6 +6,7 @@
 |---|---|
 | Side button (or F12) | opens/closes the on-screen Settings/configuration menu |
 | Side button, twice, quickly | goes straight to the DF0 floppy-swap screen |
+| Side button, held for two seconds | leaves for trapdoor; what the Amiga has not saved is lost |
 | 0, 1, 2, 3 | opens the floppy-swap screen for that drive number |
 | Return (in the menu) | opens Settings for the selected configuration |
 

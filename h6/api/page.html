@@ -52,7 +52,6 @@ pre { background: #000; padding: .6rem; height: 60vh; overflow: auto; white-spac
 /* The settings screen's features in a browser: an ordinary client of the API. Everything shown goes into the page as
  * text, never as markup. */
 
-var NONE_BOOT = "-128";
 var ON_OFF = [["on", "on"], ["off", "off"]];
 var PORTS = [["none", "none"], ["mouse", "mouse"], ["joystick", "joystick"]];
 /* the settings screen's labels, in its order, under its four tabs; the choices as it words them */
@@ -62,21 +61,17 @@ var TABS = [
         ["kickstart", "Kickstart", "roms"],
         ["extrom", "Extended ROM", "roms"],
         ["chipmem", "Chip memory", [["512", "512 KB"], ["1024", "1 MB"], ["2048", "2 MB"]]],
-        ["fastmem", "Fast memory", [["8", "8 MB"], ["0", "none"]]],
-        ["z3mem", "Z3 fast memory", [["0", "none"], ["1", "1 MB"], ["2", "2 MB"], ["4", "4 MB"], ["8", "8 MB"],
-                                     ["16", "16 MB"], ["32", "32 MB"], ["64", "64 MB"], ["128", "128 MB"]]],
-        ["rtgmem", "RTG memory", [["4", "4 MB"], ["8", "8 MB"], ["16", "16 MB"]]],
-        ["graphicscard", "Graphics card", [["on", "uaegfx"], ["off", "off"]]],
+        ["fastmem", "Fast memory", [["0", "none"], ["1", "1 MB"], ["2", "2 MB"], ["4", "4 MB"], ["8", "8 MB"]]],
+        ["z3mem", "Z3 fast memory", [["0", "none"], ["16", "16 MB"], ["32", "32 MB"], ["64", "64 MB"], ["128", "128 MB"]]],
         ["video", "Video", [["pal", "PAL, 50 Hz"], ["ntsc", "NTSC, 60 Hz"]]],
+        ["graphicscard", "Graphics card", [["on", "uaegfx"], ["off", "off"]]],
+        ["rtgmem", "RTG memory", [["4", "4 MB"], ["8", "8 MB"], ["16", "16 MB"]]],
         ["port0", "Amiga port 1", PORTS],
         ["port1", "Amiga port 2", PORTS]
     ]],
     ["Drives", [
         ["harddrive", "Device 0", "hardfiles"],
         ["harddrive1", "Device 1", "hardfiles"],
-        ["shared", "Shared folder", "shared"],
-        ["sharedreadonly", "Shared access", [["off", "read and write"], ["on", "read only"]]],
-        ["sharedboot", "Boot from Shared", [[NONE_BOOT, "no"], ["-5", "yes, priority -5"], ["0", "yes, priority 0"], ["5", "yes, priority 5"], ["10", "yes, priority 10"]]],
         ["cd", "CD0", "cdroms"],
         ["floppydrives", "Floppy drives", [["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]]],
         ["floppyspeed", "Floppy speed", [["1", "1x, as a real drive"], ["2", "2x"], ["4", "4x"], ["8", "8x"]]],
@@ -96,6 +91,7 @@ var TABS = [
 ];
 
 var password = "";
+var noStick = false;
 var info = null;
 var configs = [];
 var drives = [];
@@ -117,9 +113,9 @@ var logNext = 0, logText = "", logTimer = 0;
 
 function defaults() {
     return { kickstart: "", extrom: "", harddrive: "", harddrive1: "", df0: "", df1: "", df2: "", df3: "", floppydrives: "2",
-             video: "pal", shared: "", sharedboot: NONE_BOOT, graphicscard: "on", network: "on", fastmem: "8",
+             video: "pal", graphicscard: "on", network: "on", fastmem: "8",
              stereo: "100", floppyclick: "0", hardsound: "0", port0: "mouse", port1: "joystick", cpuspeed: "full",
-             floppyspeed: "1", sharedreadonly: "off", cd: "", rtgmem: "8", chipmem: "2048", z3mem: "0" };
+             floppyspeed: "1", cd: "", rtgmem: "8", chipmem: "2048", z3mem: "0" };
 }
 
 function parseConfig(text) {
@@ -134,8 +130,6 @@ function parseConfig(text) {
             return;
         if (key === "floppyclick" || key === "hardsound")
             value = value === "on" ? "60" : value === "off" ? "0" : value;
-        if (key === "sharedboot" && value === "no")
-            value = NONE_BOOT;
         config[key] = value;
     });
     return config;
@@ -143,12 +137,12 @@ function parseConfig(text) {
 
 /* a line for every key, in the order config_write_h6.c has them */
 function formatConfig(config) {
-    var order = ["kickstart", "harddrive", "harddrive1", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared",
-                 "sharedboot", "graphicscard", "network", "fastmem", "stereo", "floppyclick", "hardsound", "port0",
-                 "port1", "extrom", "cpuspeed", "floppyspeed", "sharedreadonly", "cd", "rtgmem", "chipmem", "z3mem"];
+    var order = ["kickstart", "harddrive", "harddrive1", "df0", "df1", "df2", "df3", "floppydrives", "video",
+                 "graphicscard", "network", "fastmem", "stereo", "floppyclick", "hardsound", "port0",
+                 "port1", "extrom", "cpuspeed", "floppyspeed", "cd", "rtgmem", "chipmem", "z3mem"];
     return order.filter(function (key) {
-        return !(key === "sharedboot" && config[key] === NONE_BOOT) && !(key === "cpuspeed" && config[key] === "full") &&
-               !(key === "floppyspeed" && config[key] === "1") && !(key === "sharedreadonly" && config[key] === "off") &&
+        return !(key === "cpuspeed" && config[key] === "full") &&
+               !(key === "floppyspeed" && config[key] === "1") &&
                !((key === "cd" || key === "extrom") && config[key] === "") && !(key === "rtgmem" && config[key] === "8") &&
                !(key === "chipmem" && config[key] === "2048") && !(key === "z3mem" && config[key] === "0");
     }).map(function (key) {
@@ -189,10 +183,21 @@ function configPath(name, verb) {
     return "/v1/configs/" + encodeURIComponent(name) + (verb ? ":" + verb : "");
 }
 
+/* what is on the stick is asked for, and there is none: the rest of the page still works */
+function orNone(promise, none) {
+    return promise.catch(function (error) {
+        if (error.status !== 409 || error.message !== "there is no stick")
+            throw error;
+        noStick = true;
+        return none;
+    });
+}
+
 function refresh() {
+    noStick = false;
     return api("GET", "/v1/info").then(function (data) {
         info = data;
-        return api("GET", "/v1/configs");
+        return orNone(api("GET", "/v1/configs"), { configs: [] });
     }).then(function (data) {
         configs = data.configs;
         return api("GET", "/v1/drives");
@@ -210,7 +215,7 @@ function refresh() {
 function loadFiles() {
     return ["roms", "hardfiles", "shared", "floppies", "cdroms"].reduce(function (chain, kind) {
         return chain.then(function () {
-            return api("GET", "/v1/" + kind).then(function (data) { files[kind] = data[kind]; });
+            return orNone(api("GET", "/v1/" + kind), {}).then(function (data) { files[kind] = data[kind] || []; });
         });
     }, Promise.resolve());
 }
@@ -469,9 +474,11 @@ function choices(key, kind, value) {
     var list = files[kind].map(function (name) {
         return kind === "floppies" ? pathOf("floppies", name) : name;
     });
+    if (kind === "hardfiles")           /* a drive can be a folder too, also one of those for shared files */
+        list = list.concat(files.shared);
     if (value && list.indexOf(value) < 0)
         list.unshift(value);
-    var options = list.map(function (path) { return [path, path]; });
+    var options = list.map(function (path) { return [path, path === "/" ? "/ (the whole stick)" : path]; });
     if (key !== "kickstart" || !value)
         options.unshift(["", "none"]);
     return options;
@@ -481,7 +488,7 @@ function settingRow(item) {
     var key = item[0], label = item[1], kind = item[2], control, extra = null;
     var set = function (value) {
         edit[key] = value;
-        if (key === "floppydrives" || key === "graphicscard" || key === "shared")
+        if (key === "floppydrives" || key === "graphicscard")
             draw();
     };
     if (kind === "slider") {
@@ -495,11 +502,10 @@ function settingRow(item) {
         var options = kind.slice();
         /* a file may say something the screen does not offer */
         if (!options.some(function (o) { return o[0] === edit[key]; }))
-            options.push([edit[key], edit[key]]);
+            options.push([edit[key], edit[key] + (key === "z3mem" ? " MB" : "")]);
         control = select(options, edit[key], set);
         /* no effect as the others are */
-        control.disabled = (key === "rtgmem" && edit.graphicscard === "off") ||
-                           ((key === "sharedreadonly" || key === "sharedboot") && !edit.shared);
+        control.disabled = key === "rtgmem" && edit.graphicscard === "off";
     }
     return make("div", { className: "row" }, [make("label", { textContent: label }), control, extra]);
 }
@@ -613,7 +619,7 @@ function drawConfigs() {
     ]);
     return make("section", {}, [
         table,
-        configs.length ? null : make("div", { className: "faint", textContent: "No configurations yet: New makes the first" }),
+        configs.length ? null : make("div", { className: "faint", textContent: noStick ? "There is no USB stick in the A1200" : "No configurations yet: New makes the first" }),
         actions,
         running(chosen) ? drawDrives() : null
     ]);

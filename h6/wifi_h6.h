@@ -56,6 +56,9 @@ enum { H6_WIFI_OPEN, H6_WIFI_WEP, H6_WIFI_WPA, H6_WIFI_WPA2, H6_WIFI_WPA3 };
 int h6_wifi_radio(const char **why);
 /* listen on channels 1 to 13 and list who announces itself, strongest first: how many, at most most */
 int h6_wifi_scan(h6_wifi_network_t *found, int most);
+/* the same without holding the caller up: start, then step until it is 0. count starts at 0 */
+void h6_wifi_scan_start(void);
+int h6_wifi_scan_step(h6_wifi_network_t *found, int *count, int most, uint32_t wait_us);
 /* what one transfer from the receive pipe says, added to the list: for h6_wifi_scan() and the test */
 void h6_wifi_heard(const uint8_t *data, int length, int channel, h6_wifi_network_t *found, int *count, int most);
 

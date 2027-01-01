@@ -132,12 +132,20 @@ void h6_rtg_fast32(uintptr_t memory, uint32_t address, uint32_t length)
     fast32_size = length;
 }
 
-/* the Amiga's own memory, where its addresses are ours: chip memory, the 8 MB of fast memory above it, and Zorro III's */
+/* where chip memory and the fast memory above it end: beyond that an address is nobody's, for this processor too */
+static uint32_t amiga_top = 0xa00000;
+
+void h6_rtg_amiga(uint32_t top)
+{
+    amiga_top = top;
+}
+
+/* the Amiga's own memory, where its addresses are ours: chip memory, the fast memory above it, and Zorro III's */
 static const uint8_t *guest(uint32_t address, uint32_t length)
 {
     if (address >= fast32_at && address - fast32_at < fast32_size)
         return length <= fast32_size - (address - fast32_at) ? (const uint8_t *)(fast32 + (address - fast32_at)) : 0;
-    return address >= 0x400 && address < 0xa00000 && length <= 0xa00000 - address ?
+    return address >= 0x400 && address < amiga_top && length <= amiga_top - address ?
            (const uint8_t *)(uintptr_t)address : 0;
 }
 
@@ -187,7 +195,7 @@ static uint8_t *memory(uint32_t address, uint64_t length, int write)
                (uint8_t *)vram + (address - H6_VRAM_ADDR) : 0;
     if (address >= fast32_at && address - fast32_at < fast32_size)
         return length <= fast32_size - (address - fast32_at) ? (uint8_t *)(fast32 + (address - fast32_at)) : 0;
-    if (address >= 0x400 && address < 0xa00000 && length <= 0xa00000 - address)
+    if (address >= 0x400 && address < amiga_top && length <= amiga_top - address)
         return (uint8_t *)(uintptr_t)address;
     if (!write && address >= 0xf80000 && address < 0x1000000 && length <= 0x1000000 - address)
         return (uint8_t *)(uintptr_t)address;
@@ -537,19 +545,54 @@ int h6_rtg_active(void)
     return show.on && vram && show.width && show.height;
 }
 
+/* one line of the card's picture, from p, into the TV's: wide pixels from left on, black beside them */
+static void show_line(uint32_t *line, const uint8_t *p, uint32_t width, uint32_t left, uint32_t wide, uint32_t bytes)
+{
+    typedef uint32_t __attribute__((may_alias)) word_t;
+    static uint32_t high[256], low[256];    /* what each byte of a 16 bit pixel gives: both together are its colour */
+    uint32_t i = 0, over = 0;               /* i is x * width / wide, without dividing */
+
+    if (!high[255])
+        for (uint32_t b = 0; b < 256; b++) {
+            uint32_t v = b << 8;
+            high[b] = tv_word((v & 0xf800) << 8 | (v & 0xe000) << 3 | (v & 0x0700) << 5 | (v & 0x0600) >> 1);
+            low[b] = tv_word((b & 0xe0) << 5 | (b & 0x1f) << 3 | (b & 0x1c) >> 2);
+        }
+    for (uint32_t x = 0; x < left; x++)
+        line[x] = 0;
+    for (uint32_t x = left + wide; x < TV_W; x++)
+        line[x] = 0;
+    line += left;
+#define EACH(pixel) for (uint32_t x = 0; x < wide; x++) { \
+        line[x] = pixel; \
+        for (over += width; over >= wide; over -= wide) \
+            i++; \
+    }
+    if (bytes == 1)
+        EACH(show.palette[p[i]])
+    else if (bytes == 2)
+        EACH(high[p[2 * i + 1]] | low[p[2 * i]])
+    else if (!((uintptr_t)p & 3))           /* as the TV has them but for the fourth byte */
+        EACH(((const word_t *)p)[i] & tv_word(0xffffff))
+    else
+        EACH(tv_word(p[4 * i] | p[4 * i + 1] << 8 | (uint32_t)p[4 * i + 2] << 16))
+#undef EACH
+}
+
 /*
- * The next rows of the card's picture, as many as are asked for. It fills the TV's height and keeps its shape; a
- * 1280x720 mode goes dot for dot.
+ * The card's whole picture into tv, which is not the one on the screen: in one go, so that what the Amiga moves is caught
+ * in as few pictures as can be half at its old place. It fills the TV's height and keeps its shape; a 1280x720 mode goes
+ * dot for dot.
  */
-void h6_rtg_show(volatile uint32_t *tv, uint32_t rows)
+void h6_rtg_show(volatile uint32_t *tv)
 {
     static union {
         uint64_t two[TV_W / 2];
         uint32_t one[TV_W];
     } line;
-    static uint32_t y;
 
     uint32_t width = show.width, height = show.height, start = show.start, pitch = show.pitch, format = show.format;
+    int px = sprite.x, py = sprite.y, visible = show.visible;
     if (!vram || !width || !height || width > 4096 || height > 4096)
         return;
 
@@ -559,43 +602,28 @@ void h6_rtg_show(volatile uint32_t *tv, uint32_t rows)
     uint32_t left = (TV_W - wide) / 2 & ~1u, bytes = format == RGB_CLUT ? 1 : format == RGB_R5G6B5PC ? 2 : 4;
     wide &= ~1u;
 
-    for (; rows; rows--) {
-        if (y >= TV_H)
-            y = 0;
-        uint64_t from = start + (uint64_t)(y * height / TV_H) * pitch;
-        int there = show.visible && from + (uint64_t)width * bytes <= vram_size;
-        const uint8_t *p = vram + from;
-
-        for (uint32_t x = 0, i = 0; x < TV_W; x++) {
-            uint32_t pixel = 0;
-            if (there && x >= left && x < left + wide) {
-                i = (x - left) * width / wide;
-                if (bytes == 1) {
-                    pixel = show.palette[p[i]];
-                } else if (bytes == 2) {
-                    uint32_t v = p[2 * i] | p[2 * i + 1] << 8;
-                    pixel = tv_word((v & 0xf800) << 8 | (v & 0xe000) << 3 | (v & 0x07e0) << 5 | (v & 0x0600) >> 1 |
-                                    (v & 0x001f) << 3 | (v & 0x001c) >> 2);
-                } else {
-                    pixel = tv_word(p[4 * i] | p[4 * i + 1] << 8 | (uint32_t)p[4 * i + 2] << 16);
+    for (uint32_t y = 0, made = ~0u; y < TV_H; y++) {
+        uint32_t row_at = y * height / TV_H;
+        if (row_at != made) {
+            uint64_t from = start + (uint64_t)row_at * pitch;
+            if (!visible || !wide || from + (uint64_t)width * bytes > vram_size) {
+                for (uint32_t x = 0; x < TV_W; x++)
+                    line.one[x] = 0;
+            } else {
+                show_line(line.one, vram + from, width, left, wide, bytes);
+                /* the pointer over it */
+                int row_in = (int)row_at - py;
+                for (uint32_t x = 0; sprite.on && row_in >= 0 && row_in < (int)sprite.height && x < wide; x++) {
+                    int column = (int)(x * width / wide) - px;
+                    if (column >= 0 && column < SPRITE_WIDE && sprite.dot[row_in][column])
+                        line.one[left + x] = sprite.colour[sprite.dot[row_in][column]];
                 }
             }
-            line.one[x] = pixel;
-        }
-
-        /* the pointer over it */
-        int row_in = (int)(y * height / TV_H) - sprite.y;
-        if (there && sprite.on && row_in >= 0 && row_in < (int)sprite.height) {
-            for (uint32_t x = left; x < left + wide; x++) {
-                int column = (int)((x - left) * width / wide) - sprite.x;
-                if (column >= 0 && column < SPRITE_WIDE && sprite.dot[row_in][column])
-                    line.one[x] = sprite.colour[sprite.dot[row_in][column]];
-            }
+            made = row_at;
         }
 
         volatile uint64_t *row = (volatile uint64_t *)(tv + y * TV_W);
         for (uint32_t x = 0; x < TV_W / 2; x++)
             row[x] = line.two[x];
-        y++;
     }
 }

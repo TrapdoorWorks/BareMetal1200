@@ -17,7 +17,7 @@ that exercises it there, under VICE/QEMU/a mocked device, or plain unit tests.
 `start_h6.c` is the entry point Emu68 calls into (`platform_init()`, `platform_post_init()`, `h6_memory_size()`).
 It works out where everything goes in the RAM block the boot loader leaves above U-Boot: reading the display
 engine's current framebuffer address (`DE_FB_ADDR`) tells it where the boot loader's HDMI picture sits, and chip
-memory, a ROM slot, 8 MB of fast memory, the hard drive image and room for the RTG card's VRAM (16 MB, the most `rtgmem` can ask for) are each placed below that, in
+memory, a ROM slot, 8 MB for fast memory (the most `fastmem` can ask for), the hard drive image and room for the RTG card's VRAM (16 MB, the most `rtgmem` can ask for) are each placed below that, in
 that order (`h6_memory_size()`). Zorro III fast memory (`z3mem`, up to 128 MB) is at the other end of the block, which is
 only used while starting up; Kickstart puts it at `0x40000000`, where the H6 has that memory too. `h6_rom_install()` is called by Emu68 once U-Boot's ramdisk (a Kickstart image,
 maybe with a floppy and/or hard drive image appended) is in hand; it validates the ROM, starts USB, decides whether
@@ -54,7 +54,7 @@ that actually runs, at the next reset. With no usable configuration the machine 
 ## Configuration and the on-screen Settings menu
 
 - **`config_h6.h`/`config_h6.c`** — the `h6_config_t` struct (Kickstart and drive paths, floppy drive count,
-  PAL/NTSC, the `Shared:` folder and its boot priority, graphics card on/off, fast memory, drive-sound volumes,
+  PAL/NTSC, graphics card on/off, fast memory, drive-sound volumes,
   stereo separation, port assignments, CPU speed class, network on/off) and the parser for
   `baremetal/configs/NAME.cfg` key=value text files and `default.txt`, in the same format Amiberry uses.
 - **`config_write_h6.c`/`.h`** — the inverse: writes the same text back out, byte at a time (so endianness doesn't
@@ -99,7 +99,7 @@ that actually runs, at the next reset. With no usable configuration the machine 
   another drive, or a disk appended to a ROM file) can't be written.
 - **`dosdir_h6.c`/`dosdir/dosdir.s`** — a 64 KB Zorro II board whose diagnostic area installs an AmigaDOS handler
   (assembled by `dosdir/build.sh` into `dosdir_rom.h`, checked into the repo since CI has no Amiga assembler) that
-  exposes `baremetal/shared` on the stick as the volume `Shared:`. The handler only forwards request packets;
+  exposes folders of the stick as volumes (Device 0 and 1). The handler only forwards request packets;
   `dosdir_h6.c` answers them, treating every address from the Amiga as untrusted and reading/writing its memory a
   byte at a time big-endian-first (so it also builds on a PC, `dirtest/`). Writable only if `h6_dosdir_store()` was
   given an `h6_store_t` (backed by `store_h6.c`); otherwise read-only.
@@ -195,8 +195,11 @@ urgent/out-of-band data, and a couple of AmiTCP-specific table-size quirks), not
 - **`net/lwipopts.h`**, **`net/net_config.h`**, **`net/arch/cc.h`** are lwIP 2.2.1 configuration: no OS, IPv4 only,
   raw API, everything statically allocated, AArch64 big-endian target description.
 - `start_h6.c`'s `network_start()`/`clock_start()` bring the adapter up automatically, by DHCP or with the address
-  typed on the Network tab (`/trapdoor/config/network.txt`), whenever the running configuration's `network` setting allows it,
-  and hold Kickstart's boot for up to 8 seconds waiting for NTP if a cable is in.
+  typed on the Network tab (`/trapdoor/config/network.txt`), whenever the running configuration's `network` setting allows it.
+  Wi-Fi is listened for and joined a step at a time by the second core, so nothing waits for it. Kickstart looks for the
+  clock only as it starts: trapdoor leaves the time at 0x43301000 (its `app/launch.h`), and only without that, and with a
+  configuration that starts by itself, is Kickstart held for NTP: 12 seconds at most, 6 with no link, 30 with Wi-Fi still joining.
+- `stage()` in `start_h6.c` shows each step of the start on the screen and puts `[BOOT] N ms: step` in the log.
 
 ## Licensing note
 

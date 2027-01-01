@@ -16,11 +16,20 @@
  */
 int usb_h6_init(uintptr_t xhci, uintptr_t dma, uint32_t dma_size);
 
+/*
+ * The same with the other sockets' controllers, and one wait for what is plugged into any of them: usb_h6_begin(), then
+ * usb_h6_add() for each socket (0: it has none of that kind), then usb_h6_scan(). usb_h6_found() is called at each step
+ */
+int usb_h6_begin(uintptr_t xhci, uintptr_t dma, uint32_t dma_size);
+void usb_h6_add(uintptr_t ehci, uintptr_t ohci);
+int usb_h6_scan(void);
+void usb_h6_found(void);
+
 /* another pair of sockets, each with an EHCI controller of its own; after usb_h6_init(), registers mapped */
 void usb_h6_ehci(uintptr_t regs);
 /* then the same socket's OHCI controller, for a slower device straight in it */
 void usb_h6_ohci(uintptr_t regs);
-/* on the H6 only, before usb_h6_ehci() */
+/* on the H6 only, before usb_h6_add(), with 100 ms or more in between: usb_h6_power_on() takes longer */
 void usb_h6_power_on_ehci(void);
 
 /* the stick's size in 512-byte sectors, 0 without one */

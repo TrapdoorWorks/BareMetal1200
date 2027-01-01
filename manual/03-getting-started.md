@@ -34,3 +34,5 @@ they stay.
 
 A tap of the power button shuts the Amiga down, and holding it for two seconds restarts. Either way you end up back in
 trapdoor, which waits for the power button. Both wait for writes to the stick to finish first.
+
+Holding the side button for two seconds goes straight back to trapdoor's menu, after the same wait.

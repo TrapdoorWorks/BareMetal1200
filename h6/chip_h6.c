@@ -40,6 +40,8 @@
 #include "M68k.h"
 #include "support.h"
 
+extern void *calloc(size_t n, size_t size);
+
 static int disks_there = 2;           /* floppy drives connected */
 
 #define TV_W        1280
@@ -62,7 +64,9 @@ static volatile uint32_t *tv;
 static int front;       /* which of h6_screen_buffer()'s the TV shows: 0 is tv, where all but the chips' picture goes */
 static uint64_t last;       /* counter value up to which the beam has run */
 static int frame_ready, shown;
+static int frames;          /* finished and not yet counted by the CIA */
 static volatile int wipe;           /* a restart: black until the Amiga shows something again */
+#define HOLD        3       /* this many empty frames of an interlaced screen are not shown */
 static int ipl;             /* the level Paula asks for */
 static struct M68KState *m68k;      /* where its interrupt level goes */
 static volatile int core1_here;     /* the second core is waiting to start */
@@ -172,6 +176,7 @@ static void frame_done(void *user)
 {
     (void)user;
     frame_ready = 1;
+    frames++;
 }
 
 static void ipl_changed(void *user, int level)
@@ -249,9 +254,9 @@ static void span(int *from, int *size, int least, int most)
 
 /*
  * The part of the core's picture to show: what the Amiga's display window covers, same as a real TV would follow it,
- * picture by picture, with no delay of our own.
+ * picture by picture, with no delay of our own. 0 if there was no window at all in this one: then it is as before.
  */
-static void view(int *x, int *y, int *w, int *h)
+static int view(int *x, int *y, int *w, int *h)
 {
     static int now[4] = { 82, 18, VIEW_W, 256 };
     int x0, x1, y0, y1;
@@ -271,6 +276,7 @@ static void view(int *x, int *y, int *w, int *h)
     *y = now[1];
     *w = now[2];
     *h = now[3];
+    return ok;
 }
 
 static void show_tv(void)
@@ -282,12 +288,137 @@ static void show_tv(void)
 }
 
 /*
+ * Is the display window elsewhere than in the last frame of the same field? The two fields woven together are then not of
+ * one picture: a screen being dragged would show a comb
+ */
+static int moved(int field)
+{
+    static int was[2][4];
+    int is[4] = { 0 }, differs = 0;
+
+    aga_last_frame_window(aga, &is[0], &is[1], &is[2], &is[3]);
+    for (int i = 0; i < 4; i++) {
+        differs |= is[i] != was[field][i];
+        was[field][i] = is[i];
+    }
+    return differs;
+}
+
+/*
+ * An interlaced screen whole, by its own lines from its top, wherever on the TV it was when each was last seen. The core
+ * weaves the two fields together where they were drawn; while the screen is dragged those are two places. The lines the
+ * newest field does not have are then taken from here, so the picture keeps all of them as it moves
+ */
+#define WHOLE_LINES (2 * AGA_OUT_H)
+#define WHOLE_AGE   8       /* frames: after longer than that it may be another screen */
+static uint32_t *whole;
+static uint8_t whole_has[WHOLE_LINES];
+static int16_t old_from[WHOLE_LINES], old_to[WHOLE_LINES];      /* the part of a line beside which the picture has changed since */
+static uint32_t whole_frame, frame_number = WHOLE_AGE;
+static int whole_x0, whole_x1;
+
+/* how badly the field fits what is known, with the screen's top in that row of the woven picture */
+static uint32_t misfit(const uint32_t *src, int field, int y0, int y1, int top)
+{
+    uint32_t wrong = 0, seen = 0;
+
+    for (int y = y0; y <= y1; y++) {
+        int c = 2 * y + field - top;
+        if (c < 0 || c >= WHOLE_LINES || !whole_has[c])
+            continue;
+        const uint32_t *is = src + (2 * y + field) * AGA_OUT_W, *was = whole + c * AGA_OUT_W;
+        for (int x = y & 3; x < AGA_OUT_W; x += 4)
+            wrong += is[x] != was[x];
+        seen++;
+    }
+    return seen ? wrong * 64 / seen : ~0u;
+}
+
+/*
+ * The newest field's lines into it. Returns the row of the woven picture the screen's top is in. The window tells that
+ * only to within a line: with the screen an odd number of lines down, the two fields change roles, and which lines this
+ * one has is seen by comparing. still: both fields are of the same place
+ */
+static int whole_take(const uint32_t *src, int field, int still)
+{
+    static int first[2];
+    int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+
+    aga_last_frame_window(aga, &x0, &x1, &y0, &y1);
+    y0 = y0 < 0 ? 0 : y0;
+    y1 = y1 >= AGA_OUT_H ? AGA_OUT_H - 1 : y1;
+    if (!whole && !(whole = calloc(WHOLE_LINES * AGA_OUT_W, sizeof *whole)))
+        return 0;
+    if (frame_number - whole_frame > WHOLE_AGE || x0 != whole_x0 || x1 != whole_x1)
+        for (int c = 0; c < WHOLE_LINES; c++)
+            whole_has[c] = 0;
+    whole_frame = frame_number;
+    whole_x0 = x0;
+    whole_x1 = x1;
+    first[field] = 2 * y0 + field;
+    int top = first[field];
+    if (still) {
+        top = first[0] < first[1] ? first[0] : first[1];
+    } else {
+        static const int8_t tries[] = { 0, -1, 1, -2 };
+        uint32_t least = ~0u;
+        for (int i = 0; i < (int)sizeof tries && least; i++) {
+            uint32_t wrong = misfit(src, field, y0, y1, first[field] + tries[i]);
+            if (wrong < least) {
+                least = wrong;
+                top = first[field] + tries[i];
+            }
+        }
+    }
+    for (int y = y0; y <= y1; y++) {
+        int c = 2 * y + field - top;
+        if (c < 0 || c >= WHOLE_LINES)
+            continue;
+        const uint64_t *from = (const uint64_t *)(src + (2 * y + field) * AGA_OUT_W);
+        uint64_t *to = (uint64_t *)(whole + c * AGA_OUT_W);
+        int first_new = AGA_OUT_W, last_new = -1;
+        for (int x = 0; x < AGA_OUT_W / 2; x++)
+            if (to[x] != from[x]) {
+                to[x] = from[x];
+                first_new = first_new == AGA_OUT_W ? 2 * x : first_new;
+                last_new = 2 * x + 1;
+            }
+        /* the lines beside it are then old there, until they come themselves: the mouse pointer, or a window drawn in */
+        for (int n = c - 1; n <= c + 1 && whole_has[c] && last_new >= 0; n += 2)
+            if (n >= 0 && n < WHOLE_LINES) {
+                old_from[n] = first_new < old_from[n] ? (int16_t)first_new : old_from[n];
+                old_to[n] = last_new > old_to[n] ? (int16_t)last_new : old_to[n];
+            }
+        old_from[c] = AGA_OUT_W;
+        old_to[c] = -1;
+        whole_has[c] = 1;
+    }
+    return top;
+}
+
+/*
  * The chips' picture is drawn into the one of three that was shown longest ago, and the TV goes over to it between two
  * refreshes: drawn over the picture on the screen it would tear. A bit of shown says that picture has its black sides
  */
 static void present(void)
 {
     const uint32_t *src = aga_framebuffer(aga);
+    /* an interlaced picture comes with both its fields woven together, twice as many lines */
+    int field = 0;
+    uint32_t fields = aga_frame_woven(aga, &field) ? 2 : 1;
+    int vx, vy, vw, vh;
+    int window = view(&vx, &vy, &vw, &vh);
+
+    /* as an interlaced screen is dragged Kickstart frees its copper list a moment before the next one is used, and the
+     * frames between have nothing in them: the picture before stays. An empty screen is still shown, HOLD frames later */
+    static int empty;
+    int after_empty = empty;
+    empty = window ? 0 : empty + 1;
+    int alone = fields == 2 && (moved(field) | (after_empty != 0));     /* then only the newest field's lines */
+    frame_number++;
+    if (fields == 2 && empty && empty <= HOLD)
+        return;
+    int screen_top = fields == 2 && window ? whole_take(src, field, !alone) : 0;
 
     int next = (front + 1) % 3;
     volatile uint32_t *out = h6_screen_buffer(next);
@@ -302,18 +433,41 @@ static void present(void)
         uint64_t two[PIC_W / 2];
         uint32_t one[PIC_W];
     } line;
-    uint32_t made = ~0u;
-    /* an interlaced picture comes with both its fields woven together, twice as many lines */
-    uint32_t fields = aga_frame_woven(aga, 0) ? 2 : 1;
-    int vx, vy, vw, vh;
-    view(&vx, &vy, &vw, &vh);
+    uint32_t made = ~0u, top = vy * fields, bottom = (vy + vh) * fields - 1;
 
     for (uint32_t y = 0; y < TV_H; y++) {
-        uint32_t from = vy * fields + y * (vh * fields) / TV_H;
+        uint32_t from = top + y * (vh * fields) / TV_H;
         if (from != made) {
-            const uint32_t *pixels = src + from * AGA_OUT_W + vx;
-            for (uint32_t x = 0; x < PIC_W; x++)
-                line.one[x] = le(pixels[x * vw / PIC_W]);
+            /* a line the newest field does not have: what is known to be there on the screen. Where nothing is, as at the edge
+             * a screen comes in from, halfway between the lines above and below it, which are of the newest */
+            int c = (int)from - screen_top, known = window && whole && c >= 0 && c < WHOLE_LINES && whole_has[c];
+            int missing = alone && (from & 1) != (uint32_t)field;
+            uint32_t above = from, below = from;
+            if (missing && !known) {
+                above = from > top ? from - 1 : from + 1;
+                below = from < bottom ? from + 1 : from - 1;
+            }
+            const uint32_t *a = src + above * AGA_OUT_W + vx, *b = src + below * AGA_OUT_W + vx;
+            if (missing && known) {
+                static uint32_t mixed[AGA_OUT_W];
+                const uint32_t *is = whole + c * AGA_OUT_W;
+                if (old_to[c] >= 0) {           /* there, and only there, halfway between its neighbours */
+                    const uint32_t *p = src + (from > top ? from - 1 : from + 1) * AGA_OUT_W;
+                    const uint32_t *q = src + (from < bottom ? from + 1 : from - 1) * AGA_OUT_W;
+                    for (int x = 0; x < AGA_OUT_W; x++)
+                        mixed[x] = x < old_from[c] || x > old_to[c] ? is[x] : (p[x] & q[x]) + (((p[x] ^ q[x]) & 0xfefefefe) >> 1);
+                    is = mixed;
+                }
+                a = b = is + vx;
+            }
+            if (a == b)
+                for (uint32_t x = 0; x < PIC_W; x++)
+                    line.one[x] = le(a[x * vw / PIC_W]);
+            else
+                for (uint32_t x = 0; x < PIC_W; x++) {
+                    uint32_t i = x * vw / PIC_W;
+                    line.one[x] = le((a[i] & b[i]) + (((a[i] ^ b[i]) & 0xfefefefe) >> 1));  /* the mean of each colour */
+                }
             made = from;
         }
         volatile uint64_t *row = (volatile uint64_t *)(out + y * TV_W + LEFT);
@@ -341,7 +495,8 @@ static void catch_up(void)
 
     uint64_t start = counter();
     aga_run_cycles(aga, (int)cck);
-    cia_run((uint32_t)cck, frame_ready);
+    cia_run((uint32_t)cck, frames);
+    frames = 0;
     speed_chips += counter() - start;
     speed_cck += cck;
 }
@@ -349,9 +504,13 @@ static void catch_up(void)
 /*
  * Copy a finished picture to the TV. Only the core that runs the chips draws, so the picture holds still meanwhile
  * without the lock, and the 68000 is not kept waiting for the copy.
+ *
+ * The copy takes longer than the whole vertical blank, and the beam the 68000 reads runs on meanwhile. So it starts only
+ * when the top of the next frame has passed: Kickstart's interrupt there sets the copper list of an interlaced screen
+ * only before line 12, and else leaves the one it had, which it may have freed (a dragged screen went blank). It has to
+ * start before AGA_OUT_TOP: from there on an interlaced frame is drawn into the same picture. A turn is SLICE_MAX.
  */
-/* the graphics card's picture, a few rows at each turn so the chips are not kept waiting */
-#define RTG_ROWS    16
+#define COPY_LINE   16
 
 static void show_frame(void)
 {
@@ -363,28 +522,29 @@ static void show_frame(void)
         shown = 0;
     }
     if (tv && h6_rtg_active()) {
-        show_tv();
+        /* as the chips' picture: drawn where it is not seen, and shown whole. As often as the TV shows one, 60 times a
+         * second, but never for more than half the time, which the chips need too */
         uint64_t start = counter(), hz = counter_hz();
         static uint64_t due;
-        static uint32_t done;
         shown = 0;                      /* wipe the screen when the chips' picture is back */
-        if (done >= TV_H && start >= due) {
-            done = 0;
-            due = start + hz / 50;
-            speed_pictures++;
-        }
-        if (done < TV_H) {
-            h6_rtg_show(tv, RTG_ROWS);
-            done += RTG_ROWS;
+        if (start >= due) {
+            int next = (front + 1) % 3;
+            h6_rtg_show(h6_screen_buffer(next));
+            h6_screen_show(h6_screen_buffer(next));
+            front = next;
             uint64_t end = counter();
             if (!threaded)
                 last += end - start;    /* one core: the beam stands still while the picture is copied */
             speed_copy += end - start;
+            speed_pictures++;
+            due = end + (end - start);
+            if (due < start + hz / 60)
+                due = start + hz / 60;
         }
         frame_ready = 0;
         return;
     }
-    if (!frame_ready)
+    if (!frame_ready || aga_get_vpos(aga) < COPY_LINE)
         return;
     frame_ready = 0;
     if (tv) {                   /* with no bitplanes too: a picture can be background colour alone */

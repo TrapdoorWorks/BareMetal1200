@@ -33,13 +33,10 @@ typedef struct {
     char df3[H6_CONFIG_PATH_MAX + 1];
     uint8_t ntsc;                        /* video=ntsc: 1; pal (the default): 0 */
     uint8_t floppydrives;                /* how many the machine has: 1 to 4, by default 2 */
-    char shared[H6_CONFIG_PATH_MAX + 1];  /* a folder: the volume Shared: */
     char cd[H6_CONFIG_PATH_MAX + 1];    /* a CD image (.iso): the disc in CD0:; with none there is no drive */
-    uint8_t sharedreadonly;             /* 1: the Amiga cannot change what is in it; 0 (the default): it can */
-    int8_t sharedboot;                  /* Shared: boot priority, -127 to 127; -128 (the default) cannot be booted */
     uint8_t graphicscard;               /* 1 on (the default), 0 off */
     uint16_t chipmem;                   /* KB: 512, 1024 or 2048 (the default) */
-    uint8_t fastmem;                    /* MB: 8 (the default) or 0 */
+    uint8_t fastmem;                    /* MB: 0, 1, 2, 4 or 8 (the default) */
     uint8_t z3mem;                      /* more fast memory, MB: 0 (the default), or 1, 2, 4 ... 128 */
     uint8_t rtgmem;                     /* the graphics card's, MB: 4, 8 (the default) or 16 */
     uint8_t floppyclick, hardsound;     /* drive sounds, 0 (off) to 100: the floppy head's clicks, the disk's ticks */

@@ -64,6 +64,24 @@ static uintptr_t pci(uint32_t class, uintptr_t bar)
     return 0;
 }
 
+#ifdef USB_FAULTS
+/* a transfer of the stick's fails now and then, in each part of a command in turn, and every other time its soft reset
+ * does too, so that its socket has to be reset */
+static uint32_t faults;
+
+int usb_h6_fault(int reset)
+{
+    static uint32_t transfers, resets;
+
+    if (reset)
+        return ++resets % 2;
+    if (!usb_h6_disk_sectors() || ++transfers % 17)
+        return 0;
+    faults++;
+    return 1;
+}
+#endif
+
 /* 100 reads and writes of up to 300 sectors, checked */
 static void stick_test(void)
 {
@@ -85,6 +103,9 @@ static void stick_test(void)
                 }
     }
     kprintf("stick test: %d sectors, %d bad\n", (int)sectors, (int)bad);
+#ifdef USB_FAULTS
+    kprintf("%d transfers made to fail\n", (int)faults);
+#endif
 }
 
 void main(void)
@@ -97,13 +118,10 @@ void main(void)
         kprintf("no xHCI\n");
         for (;;) ;
     }
-    kprintf("found %d\n", usb_h6_init(xhci, 0x44000000, 0x100000));
-    if (ehci) {
-        usb_h6_ehci(ehci);
-        if (ohci)
-            usb_h6_ohci(ohci);
-        kprintf("EHCI started\n");
-    }
+    /* as on the A1200: one wait for all of them */
+    usb_h6_begin(xhci, 0x44000000, 0x100000);
+    usb_h6_add(ehci, ohci);
+    kprintf("found %d\n", usb_h6_scan());
     for (;;) {
         /* QEMU adds a device only when the processor lets go now and then (with tcg,thread=single) */
         __asm__ volatile("yield");

@@ -7,6 +7,8 @@ int h6_clock_zone(void);
 
 /* each turn of the machine: takes the time the network brings */
 void h6_clock_poll(void);
+/* the time is known already, from the program before this one: seconds since 1970, UTC. After h6_clock_zone_set() */
+void h6_clock_start(uint32_t unix_seconds);
 /* 1 once the network has brought the time; before that the A1200 has no clock, as it left the factory */
 int h6_clock_known(void);
 /* the Amiga is reset: the clock's control registers go back, the time stays */
