@@ -13,6 +13,8 @@
  *     df2=
  *     df3=
  *     floppydrives=2
+ *     harddrivereadonly=off            on: the Amiga cannot change what is in Device 0, where that is a folder;
+ *                                      harddrive1readonly= for Device 1
  *     floppyspeed=1                    1, 2, 4, 8: how many times a real drive's speed floppies are read at
  *     video=pal
  *     cd=cdroms/disc.iso               a CD image, read-only as CD0:; absent or empty: no CD drive
@@ -256,10 +258,10 @@ static int key_is(const line_t *line, const char *key)
 
 /* ---- a configuration ---- */
 
-enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, FLOPPYSPEED, SHAREDREADONLY, CD, RTGMEM, CHIPMEM, Z3MEM, KEYS };
+enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, FLOPPYSPEED, SHAREDREADONLY, CD, RTGMEM, CHIPMEM, Z3MEM, HARDDRIVEREADONLY, HARDDRIVE1READONLY, KEYS };
 
 static const char *const keys[KEYS] = {
-    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom", "floppyspeed", "sharedreadonly", "cd", "rtgmem", "chipmem", "z3mem"
+    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom", "floppyspeed", "sharedreadonly", "cd", "rtgmem", "chipmem", "z3mem", "harddrivereadonly", "harddrive1readonly"
 };
 
 void h6_config_defaults(h6_config_t *c)
@@ -267,6 +269,7 @@ void h6_config_defaults(h6_config_t *c)
     c->kickstart[0] = c->extrom[0] = c->harddrive[0] = c->harddrive1[0] = c->df0[0] = c->df1[0] = c->df2[0] = c->df3[0] = c->cd[0] = 0;
     c->floppydrives = 2;
     c->floppyspeed = 1;
+    c->harddrivereadonly = c->harddrive1readonly = 0;
     c->ntsc = 0;
     c->graphicscard = 1;
     c->chipmem = 2048;
@@ -371,6 +374,12 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
         if (!equal(value, "on") && !equal(value, "off"))
             return fail_line(err, errlen, line, "graphicscard must be on or off", "", "");
         c->graphicscard = equal(value, "on");
+        return 0;
+    case HARDDRIVEREADONLY:
+    case HARDDRIVE1READONLY:
+        if (!equal(value, "on") && !equal(value, "off"))
+            return fail_line(err, errlen, line, keys[key], " must be on or off", "");
+        *(key == HARDDRIVEREADONLY ? &c->harddrivereadonly : &c->harddrive1readonly) = equal(value, "on");
         return 0;
     case NETWORK:
         if (!equal(value, "on") && !equal(value, "off"))

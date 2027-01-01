@@ -182,10 +182,17 @@ async function press(label, which = 0, root = ids.view) {
     assert(!setting("Shared folder") && !setting("Shared access") && !setting("Boot from Shared"));
     const device = setting("Device 0").all((e) => e.tag === "select")[0];
     assert(device.all((e) => e.tag === "option").some((e) => e.value === "/Amiga/shared"));
+    const access = () => setting("Device 0 access").all((e) => e.tag === "select")[0];
+    page.settings().harddrive = "harddrives/a.vhd";
+    await press("Drives");
+    assert(access().disabled);
     device.value = "/Amiga/shared";
     device.onchange();
+    assert(!access().disabled && setting("Device 1 access").all((e) => e.tag === "select")[0].disabled);
+    access().value = "on";
+    access().onchange();
     await press("OK");
-    assert(machine.text.includes("harddrive=/Amiga/shared\n") && !/^shared/m.test(machine.text));
+    assert(machine.text.includes("harddrive=/Amiga/shared\n") && !/^shared/m.test(machine.text) && machine.text.includes("harddrivereadonly=on\n") && !machine.text.includes("harddrive1readonly"));
 
     const config = page.parseConfig("kickstart=a\r\nfloppyclick=on\nsharedboot=-5\n");
     assert(config.floppyclick === "60" && !("sharedboot" in config));

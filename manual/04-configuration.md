@@ -17,6 +17,7 @@ of the stick if they start with `/` (see Storage).
     floppydrives=2
     floppyspeed=1                    1, 2, 4, 8: how many times a real drive's speed floppies are read at
     video=pal
+    harddrivereadonly=off            on: the Amiga cannot change Device 0, where that is a folder; harddrive1readonly= for Device 1
     cd=cdroms/disc.iso               a CD image, read-only as CD0:; leave it out for no CD drive
     graphicscard=on                  on, off
     chipmem=2048                     512, 1024, 2048: chip memory, in KB
@@ -96,7 +97,7 @@ Opening Settings... for a configuration shows four tabs:
 | Tab | Covers |
 |---|---|
 | System | Amiga type (one for now), CPU speed, Kickstart, extended ROM, chip memory, fast memory, Zorro III fast memory, PAL/NTSC, graphics card, RTG memory (the graphics card's), port 0/port 1 assignment |
-| Drives | hard drives (Device 0 and 1), each a hard drive image or a folder, the CD in CD0, floppy drive count, floppy speed, floppies DF0-DF3 |
+| Drives | hard drives (Device 0 and 1), each a hard drive image or a folder (which can be read only), the CD in CD0, floppy drive count, floppy speed, floppies DF0-DF3 |
 | Sound | stereo separation, floppy and hard drive sound effect volumes |
 | Network | the `network` on/off toggle, with a live status line for whatever Ethernet adapter is attached (see Networking) |
 

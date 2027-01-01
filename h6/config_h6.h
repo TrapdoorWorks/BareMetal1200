@@ -27,6 +27,7 @@ typedef struct {
     char extrom[H6_CONFIG_PATH_MAX + 1];    /* an extended ROM; a 1 MB Kickstart file has its own */
     char harddrive[H6_CONFIG_PATH_MAX + 1];
     char harddrive1[H6_CONFIG_PATH_MAX + 1];  /* Device 1; harddrive is Device 0 */
+    uint8_t harddrivereadonly, harddrive1readonly;      /* 1: where the device is a folder, the Amiga cannot change it */
     char df0[H6_CONFIG_PATH_MAX + 1];
     char df1[H6_CONFIG_PATH_MAX + 1];
     char df2[H6_CONFIG_PATH_MAX + 1];

@@ -268,6 +268,10 @@ static void parser(void)
     CHECK(!parse("cpuspeed=\n", &c) && c.cpuspeed == H6_CPU_FULL);
     /* Shared: is no more: what an old file says of it is passed over, whatever it is */
     CHECK(!parse("shared=/no/such/folder\nsharedreadonly=1\nsharedboot=high\nstereo=40\n", &c) && c.stereo == 40);
+    CHECK(!parse("", &c) && !c.harddrivereadonly && !c.harddrive1readonly);
+    CHECK(!parse("harddrivereadonly=on\n", &c) && c.harddrivereadonly == 1 && !c.harddrive1readonly);
+    CHECK(!parse("harddrive1readonly=on\nharddrivereadonly=off\n", &c) && !c.harddrivereadonly && c.harddrive1readonly == 1);
+    refused("harddrive1readonly=1\n", "on or off");
     CHECK(!parse("cd=/Amiga/cdroms/a.iso\n", &c) && !strcmp(c.cd, "/Amiga/cdroms/a.iso"));
     refused("cd=../a.iso\n", ". or ..");
     CHECK(!parse("", &c) && c.floppyspeed == 1 && !c.cd[0]);

@@ -93,7 +93,7 @@ static int same(const h6_config_t *a, const h6_config_t *b)
            equal(a->df1, b->df1) && equal(a->df2, b->df2) && equal(a->df3, b->df3) &&
            a->floppydrives == b->floppydrives && a->ntsc == b->ntsc && equal(a->cd, b->cd) && a->graphicscard == b->graphicscard &&
            a->chipmem == b->chipmem && a->fastmem == b->fastmem && a->z3mem == b->z3mem && a->rtgmem == b->rtgmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1 &&
-           a->cpuspeed == b->cpuspeed && a->floppyspeed == b->floppyspeed && a->network == b->network;
+           a->cpuspeed == b->cpuspeed && a->floppyspeed == b->floppyspeed && a->harddrivereadonly == b->harddrivereadonly && a->harddrive1readonly == b->harddrive1readonly && a->network == b->network;
 }
 
 int h6_config_same(const h6_config_t *a, const h6_config_t *b)
@@ -151,6 +151,10 @@ int h6_config_format(const h6_config_t *c, char *text, uint32_t room)
         add_number(&t, "chipmem", c->chipmem);
     if (c->z3mem)
         add_number(&t, "z3mem", c->z3mem);
+    if (c->harddrivereadonly)
+        add_line(&t, "harddrivereadonly", "on");
+    if (c->harddrive1readonly)
+        add_line(&t, "harddrive1readonly", "on");
     n = finish(&t);
     if (n < 0)
         return -1;

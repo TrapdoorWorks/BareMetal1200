@@ -88,6 +88,10 @@ For a `.vhd` drive, with the Amiga off, the Storage tab can take a checkpoint, g
 changes (Merge). Changes go into `NAME.avhd` beside the drive. While a drive has a checkpoint, do not let anything else
 write its `.vhd`.
 
+To let the Amiga read a folder but not change it, set the box beside the device to **read only** (`harddrivereadonly=on`, and
+`harddrive1readonly=on` for Device 1). AmigaDOS then says the volume is write protected. It is for that device alone: what the
+other one can reach, it can still change. It takes effect at the next start, and hard drive images are always written.
+
 ## CD images
 
 A configuration's `cd=` key (**CD0** on the Drives tab of Settings) names a CD image, an `.iso` file in `cdroms/` or

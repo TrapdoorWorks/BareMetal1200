@@ -1274,6 +1274,17 @@ int main(int argc, char **argv)
         key(RETURN, 0), key(TAB, 0), key(TAB, 0), key(TAB, 0);
         picture("settings-network");
         key(ESC, 0);
+        /* read only, for a device that is a folder: beside it. Device 1 is none, so has no choice */
+        h6_menu_close(), poll(), h6_menu_open(), poll();
+        key(RETURN, 0), key(TAB, 0), key(RIGHT, 0), key(RETURN, 0);
+        picture("access");
+        key(DOWN, 0), key(RETURN, 0), key(DOWN, 0), key(RETURN, 0);
+        picture("access-set");
+        for (int i = 0; i < 12; i++)
+            key(DOWN, 0);
+        memset(&asked, 0, sizeof asked);
+        key(RETURN, 0);
+        CHECK(asked.harddrivereadonly == 1 && !asked.harddrive1readonly && !strcmp(asked.harddrive, loaded.harddrive));
         loaded = before_it;
     }
     /* with four drives, the most rows there are */

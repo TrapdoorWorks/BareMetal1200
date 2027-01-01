@@ -2034,9 +2034,10 @@ void h6_dosdir_boot(int bootable, int priority)
     volumes[0].boot_priority = !bootable ? -128 : priority < -127 ? -127 : priority > 127 ? 127 : priority;
 }
 
-void h6_dosdir_read_only(int read_only)
+void h6_dosdir_read_only(int device, int read_only)
 {
-    volumes[0].read_only = read_only;
+    if (device >= -1 && 1 + device < CD)
+        volumes[1 + device].read_only = read_only;
 }
 
 int h6_dosdir_keep(const char *path)

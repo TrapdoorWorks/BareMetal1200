@@ -139,24 +139,24 @@ enum { NAME_NEW = 1, NAME_COPY, NAME_RENAME };
 static int want_zone;                   /* the time zone to be moved by so many half hours, and saved */
 static char typed[H6_WIFI_PASS_MOST + 1];       /* the longest thing typed here */
 static int typed_length;
-enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_CPU, SET_NETWORK, SET_EXTROM, SET_SPEED, SET_CD, SET_TYPE, SET_RTGMEM, SET_CHIPMEM, SET_Z3MEM, SETTINGS };
+enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_CPU, SET_NETWORK, SET_EXTROM, SET_SPEED, SET_CD, SET_TYPE, SET_RTGMEM, SET_CHIPMEM, SET_Z3MEM, SET_ACCESS, SET_ACCESS1, SETTINGS };
 enum { TAB_SYSTEM, TAB_DRIVES, TAB_SOUND, TAB_NETWORK, DETAILS };
 static const char *const detail_names[DETAILS] = { "System", "Drives", "Sound", "Network" };
 enum { ACT_START, ACT_STOP, ACT_SETTINGS, ACT_DEFAULT, ACT_COPY, ACT_RENAME, ACT_DELETE, ACT_NEW, ACTIONS };
 static const uint8_t detail_rows[DETAILS][12] = {
     { SET_TYPE, SET_CPU, SET_KICKSTART, SET_EXTROM, SET_CHIPMEM, SET_FASTMEM, SET_Z3MEM, SET_VIDEO, SET_GRAPHICS, SET_RTGMEM, SET_PORT0, SET_PORT1 },
-    { SET_HARDDRIVE, SET_HARDDRIVE1, SET_CD, SET_DRIVES, SET_SPEED, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
+    { SET_HARDDRIVE, SET_ACCESS, SET_HARDDRIVE1, SET_ACCESS1, SET_CD, SET_DRIVES, SET_SPEED, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
     { SET_STEREO, SET_CLICK, SET_HDSOUND },
     { SET_NETWORK },
 };
-static const int detail_count[DETAILS] = { 12, 5, 3, 1 };      /* plus the floppy drives there are */
+static const int detail_count[DETAILS] = { 12, 7, 3, 1 };      /* plus the floppy drives there are */
 /* where each of them is: its line, and whether it has the whole of it or shares it with another */
-enum { WHOLE, LEFT_HALF, RIGHT_HALF };
-#define AT(line, side) ((line) * 4 + (side))
+enum { WHOLE, LEFT_HALF, RIGHT_HALF, MOST_OF_IT, ITS_END };
+#define AT(line, side) ((line) * 8 + (side))
 static const uint8_t detail_places[DETAILS][12] = {
     { AT(0, LEFT_HALF), AT(0, RIGHT_HALF), AT(1, LEFT_HALF), AT(1, RIGHT_HALF), AT(2, LEFT_HALF), AT(2, RIGHT_HALF),
       AT(3, LEFT_HALF), AT(3, RIGHT_HALF), AT(4, LEFT_HALF), AT(4, RIGHT_HALF), AT(5, LEFT_HALF), AT(5, RIGHT_HALF) },
-    { AT(0, WHOLE), AT(1, WHOLE), AT(2, WHOLE), AT(3, LEFT_HALF), AT(3, RIGHT_HALF), AT(4, WHOLE), AT(5, WHOLE), AT(6, WHOLE),
+    { AT(0, MOST_OF_IT), AT(0, ITS_END), AT(1, MOST_OF_IT), AT(1, ITS_END), AT(2, WHOLE), AT(3, LEFT_HALF), AT(3, RIGHT_HALF), AT(4, WHOLE), AT(5, WHOLE), AT(6, WHOLE),
       AT(7, WHOLE) },
     { AT(0, WHOLE), AT(1, WHOLE), AT(2, WHOLE) },
     { AT(0, WHOLE) },
@@ -263,8 +263,13 @@ static int rows_of(int tab)
     return detail_count[tab] + (tab == TAB_DRIVES ? edit.floppydrives : 0);
 }
 
-static int line_of(int tab, int i) { return detail_places[tab][i] / 4; }
-static int side_of(int tab, int i) { return detail_places[tab][i] % 4; }
+static int line_of(int tab, int i) { return detail_places[tab][i] / 8; }
+static int part_of(int tab, int i) { return detail_places[tab][i] % 8; }
+static int side_of(int tab, int i)
+{
+    int part = part_of(tab, i);
+    return part == MOST_OF_IT ? LEFT_HALF : part == ITS_END ? RIGHT_HALF : part;
+}
 static int lines_of(int tab) { return line_of(tab, rows_of(tab) - 1) + 1; }
 
 /* the setting on this line, on this side if there is one there, or -1 */
@@ -590,11 +595,24 @@ static void slide(int setting, int value)
     }
 }
 
+static int name_ends(const char *name, const char *end);
+
+static int is_access(int setting) { return setting == SET_ACCESS || setting == SET_ACCESS1; }
+static uint8_t *access_of(int setting) { return setting == SET_ACCESS ? &edit.harddrivereadonly : &edit.harddrive1readonly; }
+
+/* a device that is a folder, not a drive's image */
+static int folder_drive(const char *path)
+{
+    return path[0] && !name_ends(path, ".vhd") && !name_ends(path, ".hdf");
+}
+
 /* why a setting has no effect as the others are, and so cannot be changed: 0 when it can. What it was set to is kept */
 static const char *setting_off(int setting)
 {
     if (setting == SET_RTGMEM && !edit.graphicscard)
         return "the graphics card is off";
+    if (is_access(setting) && !folder_drive(setting == SET_ACCESS ? edit.harddrive : edit.harddrive1))
+        return "only a folder can be read only";
     return 0;
 }
 
@@ -661,6 +679,8 @@ static void open_list(int setting)
         drop_at = speed_step(edit.floppyspeed);
     } else if (setting == SET_NETWORK) {
         drop_at = !edit.network;
+    } else if (is_access(setting)) {
+        drop_at = *access_of(setting);
     } else if (setting == SET_TYPE) {
         drop_at = 0;
     } else if (setting == SET_CHIPMEM) {
@@ -733,6 +753,8 @@ static void choose(int i)
         edit.graphicscard = !i;
     } else if (drop == SET_NETWORK) {
         edit.network = !i;
+    } else if (is_access(drop)) {
+        *access_of(drop) = (uint8_t)i;
     } else if (drop == SET_CHIPMEM) {
         edit.chipmem = (uint16_t)(512 << i);
     } else if (drop == SET_Z3MEM) {
@@ -4259,6 +4281,7 @@ static const char *const type_names[] = { "A1200 68040+JIT" };
 static const char *const chipmem_names[] = { "512 KB", "1 MB", "2 MB" };
 static const char *const mem_names[] = { "none", "1 MB", "2 MB", "4 MB", "8 MB", "16 MB", "32 MB", "64 MB", "128 MB" };
 static const char *const rtgmem_names[] = { "4 MB", "8 MB", "16 MB" };
+static const char *const access_names[] = { "read and write", "read only" };
 static const char *const speed_names[] = { "1x, as a real drive", "2x", "4x", "8x" };
 
 /* a setting's value as the screen can show it */
@@ -4291,6 +4314,8 @@ static const char *value_of(int setting)
 
     if (setting == SET_GRAPHICS)
         return edit.graphicscard ? "uaegfx" : "off";
+    if (is_access(setting))
+        return access_names[!setting_off(setting) && *access_of(setting)];
     if (setting == SET_NETWORK)
         return edit.network ? "on" : "off";
     if (setting == SET_FASTMEM)
@@ -4317,7 +4342,7 @@ static const char *value_of(int setting)
 static const char *const labels[SETTINGS] = {
     "Kickstart", "Device 0", "Device 1", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
     "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "CPU speed", "Network", "Extended ROM", "Floppy speed", "CD0",
-    "Amiga type", "RTG memory", "Chip memory", "Z3 memory"
+    "Amiga type", "RTG memory", "Chip memory", "Z3 memory", "", ""     /* whether a device can be written: beside it */
 };
 
 /* a box that shows what will be settable one day */
@@ -4360,6 +4385,14 @@ static void row_across(int i, int right, int right_w, int *label, int *x, int *w
     *label = right + 16 + (side == RIGHT_HALF ? half + 16 : 0);
     *x = side == RIGHT_HALF ? *label + 130 : right + (side == LEFT_HALF && detail == TAB_SYSTEM ? 146 : 176);
     *w = side == WHOLE ? right_w - 192 : *label + half - *x;
+    int part = part_of(detail, i), end = 170;
+    if (part == MOST_OF_IT) {
+        *x = right + 176;
+        *w = right_w - 192 - end - 8;
+    } else if (part == ITS_END) {
+        *label = *x = right + right_w - 16 - end;
+        *w = end;
+    }
 }
 
 /* the Settings window, over the list */
@@ -4439,12 +4472,14 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
                 value = option ? "off" : "uaegfx";
             } else if (drop == SET_NETWORK) {
                 value = option ? "off" : "on";
+            } else if (is_access(drop)) {
+                value = access_names[option];
             } else if (drop == SET_FASTMEM) {
                 value = mem_names[option];
             }
             fill(tv, x + 4, at + 4 + i * ROW_H, w - 8, ROW_H, face);
-            text(tv, x + 10, at + 4 + i * ROW_H, w - 56, value, 0, INK, face);
-            spot(x + 4, at + 4 + i * ROW_H, w - 40, ROW_H, OPTION, option);
+            text(tv, x + 10, at + 4 + i * ROW_H, w - (n > rows ? 56 : 16), value, 0, INK, face);
+            spot(x + 4, at + 4 + i * ROW_H, w - (n > rows ? 40 : 8), ROW_H, OPTION, option);
         }
         if (n > rows) {
             button(tv, x + w - 34, at + 4, 30, "^", 0, SCROLL, -1);
@@ -4609,6 +4644,11 @@ static void draw_detail(volatile uint32_t *tv, int x, int y, int w, int setting)
 
     text(tv, x, y, 140, setting == SET_NETWORK ? "Net" : labels[setting], 0, FAINT, FIELD);
     text(tv, x + 148, y, w - 148, value[0] ? value : "none", 0, value[0] ? INK : FAINT, FIELD);
+    if (setting == SET_HARDDRIVE || setting == SET_HARDDRIVE1) {
+        int access = setting == SET_HARDDRIVE ? SET_ACCESS : SET_ACCESS1, past = 148 + width(value, 0) + 10;
+        if (!setting_off(access) && *access_of(access) && past < w)
+            text(tv, x + past, y, w - past, "(read only)", 0, FAINT, FIELD);
+    }
 }
 
 static void draw_drives(volatile uint32_t *tv, int x, int y, int w)

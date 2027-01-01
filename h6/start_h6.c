@@ -1593,6 +1593,7 @@ static void setup_devices(void)
             file.directory && !share_full(path, drive, sizeof drive))
             drive[0] = 0;
         h6_dosdir_drive(unit, drive);
+        h6_dosdir_read_only(unit, unit ? config->harddrive1readonly : config->harddrivereadonly);
     }
     /* the images the Amiga has as drives are not to be changed through the folder */
     h6_dosdir_keep(0);

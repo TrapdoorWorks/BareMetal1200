@@ -848,7 +848,7 @@ static void read_only(void)
 
     start(0);
     h6_dosdir_store(teststore(rw));
-    h6_dosdir_read_only(1);
+    h6_dosdir_read_only(-1, 1);
     startup_ok();
     memcpy(pristine, image, (size_t)SECTORS * 512);
     for (unsigned i = 0; i < sizeof writes / sizeof *writes; i++)
@@ -866,7 +866,7 @@ static void read_only(void)
     CHECK(send(25, FIB >> 2, 0, 0) && peek(FIB + 8) == 80);         /* "Info": read only, and with its real size */
     CHECK(peek(FIB + 12) != 0x10000 && peek(FIB + 16) < peek(FIB + 12));
     CHECK(!memcmp(pristine, image, (size_t)SECTORS * 512));
-    h6_dosdir_read_only(0);
+    h6_dosdir_read_only(-1, 0);
     CHECK(send(25, FIB >> 2, 0, 0) && peek(FIB + 8) == 82);
     uint32_t made = send(22, 0, bstr_at("drawer"), 0);
     CHECK(made && send(15, made, 0, 0));
