@@ -1,20 +1,20 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 3c103f4..fa99ee8 100644
+index a36656d..5e7b5c8 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -61,7 +61,7 @@ set(M68K_SAVED_TEMPS
+@@ -46,7 +46,7 @@ set(M68K_SAVED_TEMPS
           -fcall-saved-x8 -fcall-saved-x9 -fcall-saved-x10 -fcall-saved-x11"
  )
  
--set(SUPPORTED_TARGETS "raspi64" "pbpro" "rockpro64" "virt")
-+set(SUPPORTED_TARGETS "raspi64" "pbpro" "rockpro64" "virt" "h6")
+-set(SUPPORTED_TARGETS "raspi64" "bcm2712" "pbpro" "rockpro64" "virt")
++set(SUPPORTED_TARGETS "raspi64" "bcm2712" "pbpro" "rockpro64" "virt" "h6")
  set(TARGET "raspi64" CACHE STRING "One of target machines: ${SUPPORTED_TARGETS}")
  set_property(CACHE TARGET PROPERTY STRINGS ${SUPPORTED_TARGETS})
  
-@@ -280,6 +280,73 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
-         install(FILES ${CMAKE_SOURCE_DIR}/blobs/rk3399-pinebookpro.dtb DESTINATION .)
+@@ -314,6 +314,73 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
+             src/virt/support_virt.c
+         )
          install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION .)
-         install(FILES ${CMAKE_SOURCE_DIR}/scripts/extlinux.conf DESTINATION extlinux/)
 +    elseif(${TARGET} STREQUAL "h6")
 +        list(APPEND TARGET_FILES
 +            src/h6/start_h6.c
@@ -82,11 +82,11 @@ index 3c103f4..fa99ee8 100644
 +        list(APPEND TARGET_FILES ${NET_SRC})
 +        include_directories(${CMAKE_SOURCE_DIR}/src/h6 ${CMAKE_SOURCE_DIR}/src/h6/net ${CMAKE_SOURCE_DIR}/src/h6/lwip/src/include)
 +        set_source_files_properties(${NET_SRC} PROPERTIES COMPILE_OPTIONS "-Wno-error;-fno-tree-vectorize;-mgeneral-regs-only")
-     elseif(${TARGET} STREQUAL "virt")
-         list(APPEND TARGET_FILES
-             src/virt/start_virt.c
+     endif()
+ 
+     set(TARGET_ARCH "aarch64")
 diff --git a/src/ExecutionLoop.c b/src/ExecutionLoop.c
-index 3a45087..bf084fa 100644
+index 09f571a..79baa19 100644
 --- a/src/ExecutionLoop.c
 +++ b/src/ExecutionLoop.c
 @@ -10,6 +10,7 @@
@@ -97,19 +97,17 @@ index 3a45087..bf084fa 100644
  #include <arm_neon.h>
  
  #include "disasm.h"
-@@ -405,6 +406,11 @@ void ProcessIRQ(struct M68KState *ctx)
+@@ -431,7 +432,8 @@ void ProcessIRQ(struct M68KState *ctx)
      uint32_t vector;
      uint32_t vbr;
  
-+#ifdef THEA_H6
-+    /* the keyboard asked for a reset (h6/chip_h6.c): leave the running loop, MainLoop does it */
-+    if (unlikely(ctx->INTF.RESET)) { ARMCode = NULL; return; }
-+#endif
-+
-     /* Find out requested IPL level based on ARM state and real IPL line */
-     if (ctx->INTF.ARM_err)
+-#ifdef BCM2712
++#if defined(BCM2712) || defined(THEA_H6)
++    /* THEA_H6: the keyboard asked for a reset (h6/chip_h6.c): leave the running loop, MainLoop does it */
+     if (unlikely(ctx->INTF.RESET))
      {
-@@ -424,7 +430,7 @@ void ProcessIRQ(struct M68KState *ctx)
+         ARMCode = 0;
+@@ -470,7 +472,7 @@ void ProcessIRQ(struct M68KState *ctx)
          }
  
          /* Now, if Higher-level interrupt was coming from Paula, report it */
@@ -118,7 +116,7 @@ index 3a45087..bf084fa 100644
          /* On PiStorm32 IPL level is obtained by second CPU core from the GPIO directly */
          if (ctx->INTF.IPL > level)
          {
-@@ -625,6 +631,39 @@ void TraceInterpreterLoop()
+@@ -704,6 +706,40 @@ void TraceInterpreterLoop()
      } while (likely(ARMCode != NULL) && (getSR() & (SR_T0 | SR_T1)) != 0);
  }
  
@@ -127,7 +125,8 @@ index 3a45087..bf084fa 100644
 + * A slower CPU, for old programs: h6/start_h6.c says how many instructions a second the configuration allows. At such a
 + * speed the 68000 runs in JITLoopWithCRC32 (translated code is checked against memory each time, as with the caches
 + * off), in short units without loops of their own (M68k_Translator.c), and waits there after each unit for the time its
-+ * instructions should have taken. At full speed none of this is on the way.
++ * instructions should have taken. That loop never links one unit to the next, so each comes back to it. At full speed
++ * none of this is on the way.
 + */
 +uint32_t h6_slow;                   /* timer ticks an instruction, times 256; 0: as fast as it goes */
 +static uint64_t h6_due, h6_counted;
@@ -158,7 +157,7 @@ index 3a45087..bf084fa 100644
  void JITLoop()
  {
      struct M68KState *ctx = getCTX();
-@@ -718,6 +757,10 @@ void JITLoopWithCRC32()
+@@ -823,6 +859,10 @@ void JITLoopWithCRC32()
  
          /* Call the code */
          ARMCode();
@@ -169,7 +168,7 @@ index 3a45087..bf084fa 100644
  
          /* Check if any interrupts are pending, modify PC and stack if necessary */
          if (unlikely(ctx->INT64 != 0))
-@@ -734,9 +777,42 @@ void JITLoopWithCRC32()
+@@ -839,9 +879,42 @@ void JITLoopWithCRC32()
      }
  }
  
@@ -212,7 +211,7 @@ index 3a45087..bf084fa 100644
  
      LRU_InvalidateAll();
  
-@@ -745,11 +821,45 @@ void MainLoop()
+@@ -850,6 +923,29 @@ void MainLoop()
      /* The JIT loop is running forever */
      while(1)
      {
@@ -229,17 +228,20 @@ index 3a45087..bf084fa 100644
 +            ctx->INT64 = keep.INT64;
 +            ctx->ISP.u32 = *(volatile uint32_t *)0xf80000;
 +            ctx->PC = *(volatile uint32_t *)0xf80004;
-+            /* old translations of RAM are checked again before they are used */
++            /* old translations of RAM are checked again before they are used, and none leads straight to another. The count
++             * has to go on from where it was: started again, old links would be taken for new ones */
++            ctx->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(keep.JIT_EPOCH);
 +            cache_invalidate_all(ICACHE);
 +            LRU_InvalidateAll();
-+            EPOCH++;
 +            h6_speed_apply(ctx);
 +            __asm__ volatile("mov "CTX_LAST_PC_ASM", %w0": :"r"(0xffffffff));
 +            M68K_LoadContext(ctx);
 +        }
 +#endif
- #ifndef PISTORM_ANY_MODEL
-         if (unlikely(PC == 0)) {
+ #if defined(BCM2712) && defined(PISTORM)
+         if (unlikely(ctx->INTF.RESET)) {
+             extern void bcm2712_handle_kbreset(struct M68KState *ctx);
+@@ -865,6 +961,18 @@ void MainLoop()
              M68K_SaveContext(ctx);
              return;
          }
@@ -258,7 +260,7 @@ index 3a45087..bf084fa 100644
  #endif
          /* Get SR register */
          uint32_t sr = vgetq_lane_u16(vreinterpretq_u16_u64(reserved_reg_q19), 5);
-@@ -760,7 +870,11 @@ void MainLoop()
+@@ -875,7 +983,11 @@ void MainLoop()
              TraceInterpreterLoop();
          }
          /* If caches are enabled, go into JIT loop */
@@ -270,6 +272,304 @@ index 3a45087..bf084fa 100644
          {
              JITLoop();
          }
+diff --git a/src/M68k_LINE4.c b/src/M68k_LINE4.c
+index 1c01fa2..0c2af1f 100644
+--- a/src/M68k_LINE4.c
++++ b/src/M68k_LINE4.c
+@@ -1740,7 +1740,7 @@ static uint32_t EMIT_STOP(struct TranslatorContext *ctx, uint16_t opcode)
+ 
+     EMIT(ctx, mrs(timereg, sys_CNTPCT_EL0));
+ 
+-#ifndef PISTORM_ANY_MODEL
++#if !defined(PISTORM_ANY_MODEL) && !defined(THEA_H6)
+     /* Non pistorm machines wait for interrupt only */
+     EMIT(ctx, wfi());
+ #else
+diff --git a/src/M68k_LINE6.c b/src/M68k_LINE6.c
+index 8b058e7..8b94782 100644
+--- a/src/M68k_LINE6.c
++++ b/src/M68k_LINE6.c
+@@ -95,7 +95,15 @@ uint32_t EMIT_BRA(struct TranslatorContext *ctx, uint16_t opcode)
+     int32_t var_EMU68_BRANCH_INLINE_DISTANCE = (__m68k_state->JIT_CONTROL >> JCCB_INLINE_RANGE) & JCCB_INLINE_RANGE_MASK;
+ 
+     /* If branch is done within +- 4KB, try to inline it instead of breaking up the translation unit */
+-    if ((uintptr_t)ctx->tc_M68kCodePtr >= 0x00f00000 && (bra_off >= -var_EMU68_BRANCH_INLINE_DISTANCE && bra_off <= var_EMU68_BRANCH_INLINE_DISTANCE)) {
++#ifdef THEA_H6
++    /* the fast memory is a Zorro II board at 0x200000: inline there too, as above 16 MB */
++    extern uint32_t h6_slow;            /* a slow CPU speed: short units, as it was */
++    int inline_here = (uintptr_t)ctx->tc_M68kCodePtr >= 0x00f00000 ||
++        (!h6_slow && (uintptr_t)ctx->tc_M68kCodePtr >= 0x00200000 && (uintptr_t)ctx->tc_M68kCodePtr < 0x00a00000);
++#else
++    int inline_here = (uintptr_t)ctx->tc_M68kCodePtr >= 0x00f00000;
++#endif
++    if (inline_here && (bra_off >= -var_EMU68_BRANCH_INLINE_DISTANCE && bra_off <= var_EMU68_BRANCH_INLINE_DISTANCE)) {
+         if (bsr) {
+             M68K_PushReturnAddress(ctx->tc_M68kCodePtr);
+         }
+diff --git a/src/M68k_Translator.c b/src/M68k_Translator.c
+index 74af5d1..969a274 100644
+--- a/src/M68k_Translator.c
++++ b/src/M68k_Translator.c
+@@ -285,12 +285,20 @@ uint8_t reg_Load96;
+ uint8_t reg_Save96;
+ uint32_t val_FPIAR;
+ 
++#ifdef THEA_H6
++extern uint32_t h6_slow;            /* ExecutionLoop.c */
++#endif
++
+ bool EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t insn_fixup, uint16_t *pc)
+ {
+     uint8_t cpuctx = 0xff;
+ 
+     /* Check if inner loop is an option */
+     bool inner_loop = ctx->tc_OrigM68kCodePtr == pc;
++#ifdef THEA_H6
++    /* at a slower CPU speed (ExecutionLoop.c) every pass of a loop goes back there, to be timed */
++    if (h6_slow) inner_loop = false;
++#endif
+ 
+     if (inner_loop) {
+         //kprintf("[JIT] Doing inner loop from local exit!\n");
+@@ -714,6 +722,9 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
+         jit_scratch_exhausted = 1;
+ 
+     if (ctx->tc_OrigM68kCodePtr != ctx->tc_M68kCodePtr) inner_loop = FALSE;
++#ifdef THEA_H6
++    if (h6_slow) inner_loop = FALSE;
++#endif
+ 
+     uint32_t *out_code = ctx->tc_CodePtr;
+     uint32_t *tmpptr = ctx->tc_CodePtr;
+@@ -939,6 +950,24 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
+     return (uintptr_t)ctx->tc_CodePtr - (uintptr_t)ctx->tc_CodeStart;
+ }
+ 
++#ifdef THEA_H6
++/* every translation away: the CPU speed has changed (ExecutionLoop.c) */
++void h6_jit_flush(struct M68KState *ctx)
++{
++    struct Node *n;
++
++    while ((n = REMTAIL(&LRU))) {
++        struct M68KTranslationUnit *u =
++            (void *)((char *)n - __builtin_offsetof(struct M68KTranslationUnit, mt_LRUNode));
++        REMOVE(&u->mt_HashNode);
++        tlsf_free(jit_tlsf, u);
++        ctx->JIT_UNIT_COUNT--;
++    }
++    ctx->JIT_EPOCH++;           /* no link leads to them any more */
++    ctx->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
++}
++#endif
++
+ /*
+     Verify if the translated code has changed since the unit was created. In order
+     to do this fingerprint and crc32 of the block is compared with the previousy calculated one.
+diff --git a/src/aarch64/mmu.c b/src/aarch64/mmu.c
+index 704f194..a5421c3 100644
+--- a/src/aarch64/mmu.c
++++ b/src/aarch64/mmu.c
+@@ -537,6 +537,10 @@ uintptr_t mmu_virt2phys(uintptr_t addr)
+ 
+ struct MemoryBlock *sys_memory;
+ 
++#ifdef THEA_H6
++uintptr_t h6_memory_size(uintptr_t base, uintptr_t size);
++#endif
++
+ void mmu_init()
+ {
+     /*
+@@ -586,6 +590,9 @@ void mmu_init()
+             if (last_block) {
+                 of_node_t *e = dt_find_node("/emu68");
+ 
++#ifdef THEA_H6
++                size = h6_memory_size(addr, size);
++#endif
+                 size -= MMU_POOL_SIZE * sizeof(struct mmu_page);
+                 update_needed = 1;
+                 mmu_ploc = addr + size;
+diff --git a/src/aarch64/start.c b/src/aarch64/start.c
+index fcebb8d..c00f9db 100644
+--- a/src/aarch64/start.c
++++ b/src/aarch64/start.c
+@@ -336,6 +336,9 @@ void print_build_id()
+ 
+ 
+ void M68K_StartEmu(void *addr, void *fdt);
++#ifdef THEA_H6
++#include "../h6/chip_h6.h"
++#endif
+ void __vectors_start(void);
+ int limit_2g = 0;
+ 
+@@ -517,6 +520,10 @@ void secondary_boot(void)
+ #else
+     (void)async_log;
+ #endif
++#ifdef THEA_H6
++    if (cpu_id == 1)
++        h6_core1();
++#endif
+ 
+     while(1) { __asm__ volatile("wfe"); }
+ }
+@@ -1381,6 +1388,33 @@ void boot(void *dtree)
+                                                   void (*secondary_start)(void));
+         bcm2712_start_secondary_cores(&boot_lock, &temp_stack, _secondary_start);
+     }
++#elif defined(THEA_H6)
++    /* The other cores are not woken through the Raspberry Pi's spin table (on the H6 that is the boot ROM), but by
++     * asking TF-A (PSCI CPU_ON). The second core runs the chips: h6/chip_h6.c. The others stay off. */
++    {
++        temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
++        while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
++        uint64_t entry = mmu_virt2phys((intptr_t)_secondary_start);
++        clear_entire_dcache();
++
++        register uint64_t x0 __asm__("x0") = 0xc4000003;    /* CPU_ON */
++        register uint64_t x1 __asm__("x1") = 1;             /* the core */
++        register uint64_t x2 __asm__("x2") = entry;
++        register uint64_t x3 __asm__("x3") = 0;
++        __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : : "memory");
++
++        if (x0 == 0)
++        {
++            /* it lets go of the lock when it is up */
++            while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
++            kprintf("[BOOT] H6: two cores\n");
++        }
++        else
++        {
++            kprintf("[BOOT] H6: one core (CPU_ON said %d)\n", (int)x0);
++        }
++        __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
++    }
+ #else
+     while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
+     kprintf("[BOOT] Waking up CPU 1\n");
+@@ -1435,6 +1469,16 @@ void boot(void *dtree)
+     platform_post_init();
+ 
+ #ifndef PISTORM_ANY_MODEL
++#ifdef THEA_H6
++    /* no ramdisk is needed: the Kickstart is the one the configuration names, on the stick. A few bytes of nothing
++       take this the same way, and h6_rom_install() below reads the rest */
++    if (initramfs_loc == NULL || initramfs_size == 0)
++    {
++        initramfs_loc = tlsf_malloc(tlsf, 8);
++        initramfs_size = 8;
++        memset(initramfs_loc, 0, 8);
++    }
++#endif
+     if (initramfs_loc != NULL && initramfs_size != 0)
+     {
+         void *image_start, *image_end;
+@@ -1476,6 +1520,12 @@ void boot(void *dtree)
+                     ptr = LoadELFFile(image_start, (void*)top_of_ram);
+                 }
+             }
++#ifdef THEA_H6
++            else if (h6_rom_install(image_start, initramfs_size))
++            {
++                ptr = (void *)0xf80000;
++            }
++#endif
+ 
+             /* Fixup local device tree to exclude memory regions which souldn't be there */
+             e = dt_find_node("/memory");
+@@ -1919,6 +1969,21 @@ void M68K_StartEmu(void *addr, void *fdt)
+     __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
+     __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
+ #else
++#ifdef THEA_H6
++    if ((uintptr_t)addr == 0xf80000)
++    {
++        /* a ROM starts as the CPU does after a reset: stack pointer and program counter from its first two words */
++        __m68k.ISP.u32 = BE32(*(volatile uint32_t *)0xf80000);
++        __m68k.PC = BE32(*(volatile uint32_t *)0xf80004);
++        __m68k.SR = BE16(SR_S | SR_IPL);
++        __m68k.JIT_CACHE_TOTAL = tlsf_get_total_size(jit_tlsf);
++        __m68k.JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
++        __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
++        __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
++    }
++    else
++    {
++#endif
+     __m68k.D[0].u32 = BE32((uint32_t)pitch);
+     __m68k.D[1].u32 = BE32((uint32_t)fb_width);
+     __m68k.D[2].u32 = BE32((uint32_t)fb_height);
+@@ -1936,6 +2001,9 @@ void M68K_StartEmu(void *addr, void *fdt)
+     __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
+     __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
+     *(uint32_t *)(intptr_t)(BE32(__m68k.ISP.u32)) = 0;
++#ifdef THEA_H6
++    }
++#endif
+ #endif
+ 
+     of_node_t *node = NULL;
+@@ -2057,6 +2125,12 @@ __asm__ volatile(
+     /* Save the context to CTX_POINTER_ASM, it will be fetched in main loop */
+     __asm__ volatile("mov "CTX_POINTER_ASM", %0"::"r"(&__m68k));
+ 
++#ifdef THEA_H6
++    /* the timer interrupt, now that there is a CPU context to raise interrupts in */
++    void h6_irq_start(void);
++    h6_irq_start();
++#endif
++
+     /* Fire PPC */
+     extern spinlock_t PPCStart;
+     spinlock_release(&PPCStart);
+diff --git a/src/aarch64/vectors.c b/src/aarch64/vectors.c
+index bdeee10..eca853e 100644
+--- a/src/aarch64/vectors.c
++++ b/src/aarch64/vectors.c
+@@ -150,6 +150,9 @@ void  __attribute__((used)) __stub_vectors()
+ "                                       \n"
+ "       .balign 0x80                    \n"
+ "curr_el_spx_irq:                       \n" // The exception handler for an IRQ exception from 
++#ifdef THEA_H6
++"       b h6_irq_entry                  \n" // h6/irq_h6.c; what follows is not reached
++#endif
+ "       stp x0, x1, [sp, -16]!          \n" // the current EL using the current SP.
+ "       mrs x0, MPIDR_EL1               \n" // Check CPU core id (Aff0 on A53/A72, Aff1 on MT=1 A76)
+ "       lsr x1, x0, #8                  \n"
+@@ -774,9 +777,18 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
+ 
+ #else
+ 
++#ifdef THEA_H6
++#include "../h6/chip_h6.h"
++#endif
++
+ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
+ {
+     D(kprintf("[JIT:SYS] SYSWriteValToAddr(0x%x, %d, %p)\n", value, size, far));
++
++#ifdef THEA_H6
++    if (h6_chip_write(value, value2, size, far))
++        return 1;
++#endif
+     
+     if (far == globals.debug_port_addr && size == 1) {
+         kprintf("%c", value);
+@@ -809,6 +821,11 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
+ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far)
+ {
+     D(kprintf("[JIT:SYS] SYSReadValFromAddr(%d, %p)\n", size, far));
++
++#ifdef THEA_H6
++    if (h6_chip_read(value, value2, size, far))
++        return 1;
++#endif
+     
+     switch(size)
+     {
 diff --git a/src/cache.c b/src/cache.c
 index e5303ff..1bdfe06 100644
 --- a/src/cache.c
@@ -337,290 +637,3 @@ index e5303ff..1bdfe06 100644
          return *(uint8_t *)(uintptr_t)address;
  
      D(kprintf("[CACHE] %cCache read_8(%08lx)\n", type == ICACHE ? 'I':'D', address));
-diff --git a/src/M68k_LINE4.c b/src/M68k_LINE4.c
-index 5981ec7..1d3e6f8 100644
---- a/src/M68k_LINE4.c
-+++ b/src/M68k_LINE4.c
-@@ -1739,7 +1739,7 @@ static uint32_t EMIT_STOP(struct TranslatorContext *ctx, uint16_t opcode)
- 
-     EMIT(ctx, mrs(timereg, sys_CNTPCT_EL0));
- 
--#ifndef PISTORM_ANY_MODEL
-+#if !defined(PISTORM_ANY_MODEL) && !defined(THEA_H6)
-     /* Non pistorm machines wait for interrupt only */
-     EMIT(ctx, wfi());
- #else
-diff --git a/src/M68k_Translator.c b/src/M68k_Translator.c
-index e484af4..f3116ba 100644
---- a/src/M68k_Translator.c
-+++ b/src/M68k_Translator.c
-@@ -544,6 +544,11 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
-     }
- 
-     if (orig_m68kcodeptr != ctx.tc_M68kCodePtr) inner_loop = FALSE;
-+#ifdef THEA_H6
-+    /* at a slower CPU speed (ExecutionLoop.c) every pass of a loop goes back there, to be timed */
-+    extern uint32_t h6_slow;
-+    if (h6_slow) inner_loop = FALSE;
-+#endif
- 
-     uint32_t *out_code = ctx.tc_CodePtr;
-     uint32_t *tmpptr = ctx.tc_CodePtr;
-@@ -757,6 +762,23 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
-     return (uintptr_t)ctx.tc_CodePtr - (uintptr_t)ctx.tc_CodeStart;
- }
- 
-+#ifdef THEA_H6
-+/* every translation away: the CPU speed has changed (ExecutionLoop.c) */
-+void h6_jit_flush(struct M68KState *ctx)
-+{
-+    struct Node *n;
-+
-+    while ((n = REMTAIL(&LRU))) {
-+        struct M68KTranslationUnit *u =
-+            (void *)((char *)n - __builtin_offsetof(struct M68KTranslationUnit, mt_LRUNode));
-+        REMOVE(&u->mt_HashNode);
-+        tlsf_free(jit_tlsf, u);
-+        ctx->JIT_UNIT_COUNT--;
-+    }
-+    ctx->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
-+}
-+#endif
-+
- /*
-     Verify if the translated code has changed since the unit was created. In order
-     to do this fingerprint and crc32 of the block is compared with the previousy calculated one.
-diff --git a/src/aarch64/mmu.c b/src/aarch64/mmu.c
-index 704f194..a5421c3 100644
---- a/src/aarch64/mmu.c
-+++ b/src/aarch64/mmu.c
-@@ -537,6 +537,10 @@ uintptr_t mmu_virt2phys(uintptr_t addr)
- 
- struct MemoryBlock *sys_memory;
- 
-+#ifdef THEA_H6
-+uintptr_t h6_memory_size(uintptr_t base, uintptr_t size);
-+#endif
-+
- void mmu_init()
- {
-     /*
-@@ -586,6 +590,9 @@ void mmu_init()
-             if (last_block) {
-                 of_node_t *e = dt_find_node("/emu68");
- 
-+#ifdef THEA_H6
-+                size = h6_memory_size(addr, size);
-+#endif
-                 size -= MMU_POOL_SIZE * sizeof(struct mmu_page);
-                 update_needed = 1;
-                 mmu_ploc = addr + size;
-diff --git a/src/aarch64/start.c b/src/aarch64/start.c
-index b42b7a2..cebc59d 100644
---- a/src/aarch64/start.c
-+++ b/src/aarch64/start.c
-@@ -317,6 +317,9 @@ void print_build_id()
- 
- 
- void M68K_StartEmu(void *addr, void *fdt);
-+#ifdef THEA_H6
-+#include "../h6/chip_h6.h"
-+#endif
- void __vectors_start(void);
- int limit_2g = 0;
- 
-@@ -474,6 +477,10 @@ void secondary_boot(void)
- #else
-     (void)async_log;
- #endif
-+#ifdef THEA_H6
-+    if (cpu_id == 1)
-+        h6_core1();
-+#endif
- 
-     while(1) { __asm__ volatile("wfe"); }
- }
-@@ -1213,6 +1220,34 @@ void boot(void *dtree)
- 
-     intc_global_init();
- 
-+#ifdef THEA_H6
-+    /* The other cores are not woken through the Raspberry Pi's spin table (on the H6 that is the boot ROM), but by
-+     * asking TF-A (PSCI CPU_ON). The second core runs the chips: h6/chip_h6.c. The others stay off. */
-+    {
-+        temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
-+        while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
-+        uint64_t entry = mmu_virt2phys((intptr_t)_secondary_start);
-+        clear_entire_dcache();
-+
-+        register uint64_t x0 __asm__("x0") = 0xc4000003;    /* CPU_ON */
-+        register uint64_t x1 __asm__("x1") = 1;             /* the core */
-+        register uint64_t x2 __asm__("x2") = entry;
-+        register uint64_t x3 __asm__("x3") = 0;
-+        __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : : "memory");
-+
-+        if (x0 == 0)
-+        {
-+            /* it lets go of the lock when it is up */
-+            while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
-+            kprintf("[BOOT] H6: two cores\n");
-+        }
-+        else
-+        {
-+            kprintf("[BOOT] H6: one core (CPU_ON said %d)\n", (int)x0);
-+        }
-+        __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
-+    }
-+#else
-     while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
-     kprintf("[BOOT] Waking up CPU 1\n");
-     temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
-@@ -1248,6 +1283,7 @@ void boot(void *dtree)
-     while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
- 
-     __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
-+#endif
- 
-     __asm__ volatile("msr VBAR_EL1, %0"::"r"((uintptr_t)&__vectors_start));
-     kprintf("[BOOT] VBAR set to %p\n", (uintptr_t)&__vectors_start);
-@@ -1265,6 +1301,16 @@ void boot(void *dtree)
-     platform_post_init();
- 
- #ifndef PISTORM_ANY_MODEL
-+#ifdef THEA_H6
-+    /* no ramdisk is needed: the Kickstart is the one the configuration names, on the stick. A few bytes of nothing
-+       take this the same way, and h6_rom_install() below reads the rest */
-+    if (initramfs_loc == NULL || initramfs_size == 0)
-+    {
-+        initramfs_loc = tlsf_malloc(tlsf, 8);
-+        initramfs_size = 8;
-+        memset(initramfs_loc, 0, 8);
-+    }
-+#endif
-     if (initramfs_loc != NULL && initramfs_size != 0)
-     {
-         void *image_start, *image_end;
-@@ -1306,6 +1352,12 @@ void boot(void *dtree)
-                     ptr = LoadELFFile(image_start, (void*)top_of_ram);
-                 }
-             }
-+#ifdef THEA_H6
-+            else if (h6_rom_install(image_start, initramfs_size))
-+            {
-+                ptr = (void *)0xf80000;
-+            }
-+#endif
- 
-             /* Fixup local device tree to exclude memory regions which souldn't be there */
-             e = dt_find_node("/memory");
-@@ -1743,6 +1785,21 @@ void M68K_StartEmu(void *addr, void *fdt)
-     __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
-     __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
- #else
-+#ifdef THEA_H6
-+    if ((uintptr_t)addr == 0xf80000)
-+    {
-+        /* a ROM starts as the CPU does after a reset: stack pointer and program counter from its first two words */
-+        __m68k.ISP.u32 = BE32(*(volatile uint32_t *)0xf80000);
-+        __m68k.PC = BE32(*(volatile uint32_t *)0xf80004);
-+        __m68k.SR = BE16(SR_S | SR_IPL);
-+        __m68k.JIT_CACHE_TOTAL = tlsf_get_total_size(jit_tlsf);
-+        __m68k.JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
-+        __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
-+        __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
-+    }
-+    else
-+    {
-+#endif
-     __m68k.D[0].u32 = BE32((uint32_t)pitch);
-     __m68k.D[1].u32 = BE32((uint32_t)fb_width);
-     __m68k.D[2].u32 = BE32((uint32_t)fb_height);
-@@ -1760,6 +1817,9 @@ void M68K_StartEmu(void *addr, void *fdt)
-     __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
-     __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
-     *(uint32_t *)(intptr_t)(BE32(__m68k.ISP.u32)) = 0;
-+#ifdef THEA_H6
-+    }
-+#endif
- #endif
- 
-     of_node_t *node = NULL;
-@@ -1877,6 +1937,12 @@ __asm__ volatile(
-     /* Save the context to CTX_POINTER_ASM, it will be fetched in main loop */
-     __asm__ volatile("mov "CTX_POINTER_ASM", %0"::"r"(&__m68k));
- 
-+#ifdef THEA_H6
-+    /* the timer interrupt, now that there is a CPU context to raise interrupts in */
-+    void h6_irq_start(void);
-+    h6_irq_start();
-+#endif
-+
-     /* Fire PPC */
-     extern spinlock_t PPCStart;
-     spinlock_release(&PPCStart);
-diff --git a/src/aarch64/vectors.c b/src/aarch64/vectors.c
-index 6f5c14f..f2ff46d 100644
---- a/src/aarch64/vectors.c
-+++ b/src/aarch64/vectors.c
-@@ -148,6 +148,9 @@ void  __attribute__((used)) __stub_vectors()
- "                                       \n"
- "       .balign 0x80                    \n"
- "curr_el_spx_irq:                       \n" // The exception handler for an IRQ exception from 
-+#ifdef THEA_H6
-+"       b h6_irq_entry                  \n" // h6/irq_h6.c; what follows is not reached
-+#endif
- "       stp x0, x1, [sp, -16]!          \n" // the current EL using the current SP.
- "       mrs x0, MPIDR_EL1               \n" // Check CPU core id
- "       tst x0, #3                      \n" // if Core ID != 0
-@@ -715,10 +718,19 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
- 
- #else
- 
-+#ifdef THEA_H6
-+#include "../h6/chip_h6.h"
-+#endif
-+
- int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
- {
-     D(kprintf("[JIT:SYS] SYSWriteValToAddr(0x%x, %d, %p)\n", value, size, far));
-     
-+#ifdef THEA_H6
-+    if (h6_chip_write(value, value2, size, far))
-+        return 1;
-+#endif
-+
-     if (far == globals.debug_port_addr && size == 1) {
-         kprintf("%c", value);
-         return 1;
-@@ -750,6 +762,11 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
- int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far)
- {
-     D(kprintf("[JIT:SYS] SYSReadValFromAddr(%d, %p)\n", size, far));
-+
-+#ifdef THEA_H6
-+    if (h6_chip_read(value, value2, size, far))
-+        return 1;
-+#endif
-     
-     switch(size)
-     {
-diff --git a/src/M68k_LINE6.c b/src/M68k_LINE6.c
---- a/src/M68k_LINE6.c
-+++ b/src/M68k_LINE6.c
-@@ -95,7 +95,15 @@
-     int32_t var_EMU68_BRANCH_INLINE_DISTANCE = (__m68k_state->JIT_CONTROL >> JCCB_INLINE_RANGE) & JCCB_INLINE_RANGE_MASK;
- 
-     /* If branch is done within +- 4KB, try to inline it instead of breaking up the translation unit */
--    if ((uintptr_t)ctx->tc_M68kCodePtr >= 0x00f00000 && (bra_off >= -var_EMU68_BRANCH_INLINE_DISTANCE && bra_off <= var_EMU68_BRANCH_INLINE_DISTANCE)) {
-+#ifdef THEA_H6
-+    /* the fast memory is a Zorro II board at 0x200000: inline there too, as above 16 MB */
-+    extern uint32_t h6_slow;            /* a slow CPU speed: short units, as it was */
-+    int inline_here = (uintptr_t)ctx->tc_M68kCodePtr >= 0x00f00000 ||
-+        (!h6_slow && (uintptr_t)ctx->tc_M68kCodePtr >= 0x00200000 && (uintptr_t)ctx->tc_M68kCodePtr < 0x00a00000);
-+#else
-+    int inline_here = (uintptr_t)ctx->tc_M68kCodePtr >= 0x00f00000;
-+#endif
-+    if (inline_here && (bra_off >= -var_EMU68_BRANCH_INLINE_DISTANCE && bra_off <= var_EMU68_BRANCH_INLINE_DISTANCE)) {
-         if (bsr) {
-             M68K_PushReturnAddress(ctx->tc_M68kCodePtr);
-         }

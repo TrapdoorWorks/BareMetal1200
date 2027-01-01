@@ -32,6 +32,8 @@ static inline void waitSerOUT(void *io_base)
 
 static inline void putByte(void *io_base, char chr)
 {
+    if (!chr)                        /* the end of each text */
+        return;
     h6_log_put(chr);                 /* kept for the network too, from the very start */
     if (serial_up)
     {
@@ -47,17 +49,20 @@ static inline void putByte(void *io_base, char chr)
     }
 }
 
+/* Emu68's formatter without the time it puts before each line (src/support.c; in no header) */
+void vkprintf_raw(putc_func putc_f, void *putc_data, const char * restrict format, va_list args);
+
 void kprintf(const char * restrict format, ...)
 {
     va_list v;
     va_start(v, format);
-    vkprintf_pc(putByte, (void*)UART0, format, v);
+    vkprintf_raw(putByte, (void*)UART0, format, v);
     va_end(v);
 }
 
 void vkprintf(const char * restrict format, va_list args)
 {
-    vkprintf_pc(putByte, (void*)UART0, format, args);
+    vkprintf_raw(putByte, (void*)UART0, format, args);
 }
 
 void setup_serial()
