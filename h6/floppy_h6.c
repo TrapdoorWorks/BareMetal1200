@@ -136,17 +136,28 @@ enum { NAME_NEW = 1, NAME_COPY, NAME_RENAME };
 static int want_zone;                   /* the time zone to be moved by so many half hours, and saved */
 static char typed[H6_WIFI_PASS_MOST + 1];       /* the longest thing typed here */
 static int typed_length;
-enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SET_NETWORK, SET_EXTROM, SET_SPEED, SET_ACCESS, SET_CD, SETTINGS };
+enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SET_NETWORK, SET_EXTROM, SET_SPEED, SET_ACCESS, SET_CD, SET_TYPE, SETTINGS };
 enum { TAB_SYSTEM, TAB_DRIVES, TAB_SOUND, TAB_NETWORK, DETAILS };
 static const char *const detail_names[DETAILS] = { "System", "Drives", "Sound", "Network" };
 enum { ACT_START, ACT_STOP, ACT_SETTINGS, ACT_DEFAULT, ACT_COPY, ACT_RENAME, ACT_DELETE, ACT_NEW, ACT_CLOSE, ACTIONS };
-static const uint8_t detail_rows[DETAILS][11] = {
-    { SET_KICKSTART, SET_EXTROM, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_DRIVES, SET_PORT0, SET_PORT1, SET_CPU },
-    { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_ACCESS, SET_BOOT, SET_CD, SET_SPEED, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
+static const uint8_t detail_rows[DETAILS][12] = {
+    { SET_TYPE, SET_CPU, SET_KICKSTART, SET_EXTROM, SET_FASTMEM, SET_GRAPHICS, SET_VIDEO, SET_PORT0, SET_PORT1 },
+    { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_ACCESS, SET_BOOT, SET_CD, SET_DRIVES, SET_SPEED, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
     { SET_STEREO, SET_CLICK, SET_HDSOUND },
     { SET_NETWORK },
 };
-static const int detail_count[DETAILS] = { 9, 7, 3, 1 };      /* plus the floppy drives there are */
+static const int detail_count[DETAILS] = { 9, 8, 3, 1 };      /* plus the floppy drives there are */
+/* where each of them is: its line, and whether it has the whole of it or shares it with another */
+enum { WHOLE, LEFT_HALF, RIGHT_HALF };
+#define AT(line, side) ((line) * 4 + (side))
+static const uint8_t detail_places[DETAILS][12] = {
+    { AT(0, LEFT_HALF), AT(0, RIGHT_HALF), AT(1, LEFT_HALF), AT(1, RIGHT_HALF), AT(2, LEFT_HALF), AT(2, RIGHT_HALF),
+      AT(3, LEFT_HALF), AT(4, LEFT_HALF), AT(4, RIGHT_HALF) },
+    { AT(0, WHOLE), AT(1, WHOLE), AT(2, WHOLE), AT(3, WHOLE), AT(4, WHOLE), AT(5, WHOLE), AT(6, LEFT_HALF),
+      AT(6, RIGHT_HALF), AT(7, WHOLE), AT(8, WHOLE), AT(9, WHOLE), AT(10, WHOLE) },
+    { AT(0, WHOLE), AT(1, WHOLE), AT(2, WHOLE) },
+    { AT(0, WHOLE) },
+};
 
 typedef struct {
     char path[CHOICES][H6_CONFIG_PATH_MAX + 1];         /* below baremetal/, UTF-8, as a configuration has it */
@@ -247,6 +258,21 @@ static void button(volatile uint32_t *tv, int x, int y, int w, const char *label
 static int rows_of(int tab)
 {
     return detail_count[tab] + (tab == TAB_DRIVES ? edit.floppydrives : 0);
+}
+
+static int line_of(int tab, int i) { return detail_places[tab][i] / 4; }
+static int side_of(int tab, int i) { return detail_places[tab][i] % 4; }
+static int lines_of(int tab) { return line_of(tab, rows_of(tab) - 1) + 1; }
+
+/* the setting on this line, on this side if there is one there, or -1 */
+static int setting_at(int tab, int line, int side)
+{
+    int found = -1;
+
+    for (int i = 0; i < rows_of(tab); i++)
+        if (line_of(tab, i) == line && (found < 0 || side_of(tab, i) == side))
+            found = i;
+    return found;
 }
 
 static char *disk_of(h6_config_t *c, int which)
@@ -482,7 +508,7 @@ static int options(int setting)
         return view_count;
     if (from)
         return from->count + (setting != SET_KICKSTART);
-    return setting == SET_STEREO ? (int)sizeof stereo_steps : setting == SET_DRIVES || setting == SET_SPEED ? 4 : is_port(setting) || setting == SET_CPU ? 3 : setting == SET_BOOT ? (int)sizeof boot_steps : 2;
+    return setting == SET_STEREO ? (int)sizeof stereo_steps : setting == SET_DRIVES || setting == SET_SPEED ? 4 : is_port(setting) || setting == SET_CPU ? 3 : setting == SET_BOOT ? (int)sizeof boot_steps : setting == SET_TYPE ? 1 : 2;
 }
 
 /* 1, 2, 4 or 8 times a real drive's speed: which of the four */
@@ -580,6 +606,8 @@ static void open_list(int setting)
         drop_at = speed_step(edit.floppyspeed);
     } else if (setting == SET_NETWORK) {
         drop_at = !edit.network;
+    } else if (setting == SET_TYPE) {
+        drop_at = 0;
     } else {
         drop_at = !(setting == SET_GRAPHICS ? edit.graphicscard : edit.fastmem);
     }
@@ -646,6 +674,8 @@ static void choose(int i)
         edit.graphicscard = !i;
     } else if (drop == SET_NETWORK) {
         edit.network = !i;
+    } else if (drop == SET_TYPE) {
+        /* the only one there is */
     } else {
         edit.fastmem = i ? 0 : 8;
     }
@@ -1801,6 +1831,24 @@ static void press_drop(uint8_t k)
         jump(k == 0x27 ? '0' : '1' + k - 0x1e);
 }
 
+/* up or down in the Settings window: by lines among the settings, staying on the same side, then along the buttons */
+static void step_settings(int way)
+{
+    int rows = rows_of(detail);
+
+    if (cursor > 0 && cursor <= rows) {
+        int line = line_of(detail, cursor - 1) + way;
+        cursor = line < 0 ? -1 : line >= lines_of(detail) ? rows + 1 : setting_at(detail, line, side_of(detail, cursor - 1)) + 1;
+    } else if (cursor == rows + 1 && way < 0) {
+        cursor = setting_at(detail, lines_of(detail) - 1, LEFT_HALF) + 1;
+    } else {
+        cursor += way;
+        if (!cursor)
+            cursor += way;
+        cursor = cursor < -1 ? -1 : cursor > rows + 3 ? rows + 3 : cursor;
+    }
+}
+
 /* a key in the Settings window */
 static void press_settings(uint8_t k)
 {
@@ -1814,10 +1862,7 @@ static void press_settings(uint8_t k)
         detail = (detail + 1) % DETAILS;
         cursor = rows_of(detail) ? 1 : -1;
     } else if (k == KEY_UP || k == KEY_DOWN) {
-        cursor += way;
-        if (!cursor)
-            cursor += way;
-        cursor = cursor < -1 ? -1 : cursor > rows + 3 ? rows + 3 : cursor;
+        step_settings(way);
     } else if ((k == KEY_LEFT || k == KEY_RIGHT) && cursor > 0 && cursor <= rows &&
                is_slider(detail_rows[detail][cursor - 1])) {
         int setting = detail_rows[detail][cursor - 1];
@@ -1827,6 +1872,8 @@ static void press_settings(uint8_t k)
             detail = (detail + way + DETAILS) % DETAILS;
         else if (cursor > rows)
             cursor = cursor + way <= rows ? rows + 1 : cursor + way > rows + 3 ? rows + 3 : cursor + way;
+        else if (side_of(detail, cursor - 1) != WHOLE)
+            cursor = setting_at(detail, line_of(detail, cursor - 1), way < 0 ? LEFT_HALF : RIGHT_HALF) + 1;
         else if (k == KEY_RIGHT)
             open_list(detail_rows[detail][cursor - 1]);
     } else if (k == KEY_RETURN || k == KEY_ENTER) {
@@ -4078,6 +4125,7 @@ static void tab(volatile uint32_t *tv, int x, const char *label, int which)
 }
 
 static const char *const cpu_names[] = { "full speed", "about an A1200 (14 MHz)", "about an A500 (7 MHz)" };
+static const char *const type_names[] = { "A1200 68040+JIT" };
 static const char *const speed_names[] = { "1x, as a real drive", "2x", "4x", "8x" };
 static const char *const access_names[] = { "read and write", "read only" };
 
@@ -4098,6 +4146,8 @@ static const char *value_of(int setting)
         return edit.floppydrives == 4 ? "4" : edit.floppydrives == 3 ? "3" : edit.floppydrives == 2 ? "2" : "1";
     if (setting == SET_CPU)
         return cpu_names[edit.cpuspeed];
+    if (setting == SET_TYPE)
+        return type_names[0];
     if (setting == SET_ACCESS)
         return access_names[edit.sharedreadonly != 0];
     if (setting == SET_SPEED)
@@ -4132,7 +4182,8 @@ static const char *value_of(int setting)
 /* the labels of the settings */
 static const char *const labels[SETTINGS] = {
     "Kickstart", "Device 0", "Device 1", "Shared folder", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
-    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "Boot from Shared", "CPU speed", "Network", "Extended ROM", "Floppy speed", "Shared access", "CD0"
+    "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "Boot from Shared", "CPU speed", "Network", "Extended ROM", "Floppy speed", "Shared access", "CD0",
+    "Amiga type"
 };
 
 /* a box that shows what will be settable one day */
@@ -4165,12 +4216,22 @@ static void told_row(volatile uint32_t *tv, int x, int y, int w, const char *lab
 /* from one row of the Settings window to the next: closer together when there are many */
 static int row_step(void)
 {
-    return rows_of(detail) > 10 ? 30 : rows_of(detail) > 9 ? 32 : rows_of(detail) > 8 ? 36 : 40;
+    return lines_of(detail) > 10 ? 30 : lines_of(detail) > 9 ? 32 : lines_of(detail) > 8 ? 36 : 40;
 }
 
 /* and with the most there can be, each a little lower and the first nearer the top */
-static int row_high(void) { return rows_of(detail) > 10 ? 28 : 30; }
-static int row_first(void) { return rows_of(detail) > 10 ? 38 : 48; }
+static int row_high(void) { return lines_of(detail) > 10 ? 28 : 30; }
+static int row_first(void) { return lines_of(detail) > 10 ? 38 : 48; }
+
+/* a setting's label and box, across: the whole width, or half of it */
+static void row_across(int i, int right, int right_w, int *label, int *x, int *w)
+{
+    int side = side_of(detail, i), half = right_w / 2 - 24;
+
+    *label = right + 16 + (side == RIGHT_HALF ? half + 16 : 0);
+    *x = side == RIGHT_HALF ? *label + 130 : right + (side == LEFT_HALF && detail == TAB_SYSTEM ? 146 : 176);
+    *w = side == WHOLE ? right_w - 192 : *label + half - *x;
+}
 
 /* the Settings window, over the list */
 static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
@@ -4182,7 +4243,12 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
         for (int i = 0; i < rows_of(detail); i++)
             if (detail_rows[detail][i] == drop)
                 row = i;
-        int x = right + 176, at = top + row_first() + row * row_step() + row_high(), w = right_w - 192;
+        int label_x, x, w, at = top + row_first() + line_of(detail, row) * row_step() + row_high();
+        row_across(row, right, right_w, &label_x, &x, &w);
+        if (from && w < 520) {                      /* files' names want more room than half a line has */
+            w = 520;
+            x = x + w > right + right_w - 16 ? right + right_w - 16 - w : x;
+        }
 
         if (at + rows * ROW_H + 8 > TV_H - 8)
             at -= rows * ROW_H + 8 + 30;            /* no room below: open upwards */
@@ -4232,6 +4298,8 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
                 value = cpu_names[option];
             } else if (drop == SET_ACCESS) {
                 value = access_names[option];
+            } else if (drop == SET_TYPE) {
+                value = type_names[option];
             } else if (drop == SET_SPEED) {
                 value = speed_names[option];
             } else if (drop == SET_VIDEO) {
@@ -4257,7 +4325,7 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
 static void draw_settings(volatile uint32_t *tv)
 {
     int right = DLG_X + 24, right_w = DLG_W - 48, top = DLG_Y + TITLE_H + 12;
-    int rows = rows_of(detail), y = top;
+    int rows = rows_of(detail), y = top, first;
 
     spot_count = 0;                     /* nothing behind it can be clicked */
     fill(tv, DLG_X + 10, DLG_Y + 10, DLG_W, DLG_H, 0);
@@ -4279,9 +4347,11 @@ static void draw_settings(volatile uint32_t *tv)
         spot(right + i * 130, y, 130, 30, SECTION, i);
     }
     box(tv, right, y + 30, right_w, 342, FIELD, 1);
-    y += row_first();
-    for (int i = 0; i < rows; i++, y += row_step()) {
-        int setting = detail_rows[detail][i];
+    first = y + row_first();
+    for (int i = 0; i < rows; i++) {
+        int setting = detail_rows[detail][i], label_x, x, w;
+        y = first + line_of(detail, i) * row_step();
+        row_across(i, right, right_w, &label_x, &x, &w);
         uint32_t face = cursor == i + 1 ? ACCENT : PANEL;
         if (is_slider(setting)) {
             int v = setting == SET_CLICK ? edit.floppyclick : edit.hardsound;
@@ -4312,12 +4382,13 @@ static void draw_settings(volatile uint32_t *tv)
             continue;
         }
         const char *value = value_of(setting);
-        text(tv, right + 16, y + 5, 150, labels[setting], 0, FAINT, FIELD);
-        box(tv, right + 176, y, right_w - 192, row_high(), face, 1);
-        text(tv, right + 186, y + 5, right_w - 240, value[0] ? value : "none", 0, value[0] ? INK : FAINT, face);
-        text(tv, right + right_w - 40, y + 5, 22, picked(setting) ? "..." : "v", 1, INK, face);
-        spot(right + 176, y, right_w - 192, row_high(), ROW, i);
+        text(tv, label_x, y + 5, x - label_x - 4, labels[setting], 0, FAINT, FIELD);
+        box(tv, x, y, w, row_high(), face, 1);
+        text(tv, x + 10, y + 5, w - (picked(setting) ? 48 : 36), value[0] ? value : "none", 0, value[0] ? INK : FAINT, face);
+        text(tv, x + w - 24, y + 5, 22, picked(setting) ? "..." : "v", 1, INK, face);
+        spot(x, y, w, row_high(), ROW, i);
     }
+    y = first + lines_of(detail) * row_step();
     if (detail == TAB_NETWORK) {
         char status[96];
         network_status(status);

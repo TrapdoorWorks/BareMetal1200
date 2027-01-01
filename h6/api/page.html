@@ -58,14 +58,13 @@ var PORTS = [["none", "none"], ["mouse", "mouse"], ["joystick", "joystick"]];
 /* the settings screen's labels, in its order, under its four tabs; the choices as it words them */
 var TABS = [
     ["System", [
+        ["cpuspeed", "CPU speed", [["full", "full speed"], ["a1200", "about an A1200 (14 MHz)"], ["a500", "about an A500 (7 MHz)"]]],
         ["kickstart", "Kickstart", "roms"],
-        ["video", "Video", [["pal", "PAL, 50 Hz"], ["ntsc", "NTSC, 60 Hz"]]],
-        ["graphicscard", "Graphics card", [["on", "uaegfx"], ["off", "off"]]],
         ["fastmem", "Fast memory", [["8", "8 MB"], ["0", "none"]]],
-        ["floppydrives", "Floppy drives", [["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]]],
+        ["graphicscard", "Graphics card", [["on", "uaegfx"], ["off", "off"]]],
+        ["video", "Video", [["pal", "PAL, 50 Hz"], ["ntsc", "NTSC, 60 Hz"]]],
         ["port0", "Amiga port 1", PORTS],
-        ["port1", "Amiga port 2", PORTS],
-        ["cpuspeed", "CPU speed", [["full", "full speed"], ["a1200", "about an A1200 (14 MHz)"], ["a500", "about an A500 (7 MHz)"]]]
+        ["port1", "Amiga port 2", PORTS]
     ]],
     ["Drives", [
         ["harddrive", "Device 0", "hardfiles"],
@@ -74,6 +73,7 @@ var TABS = [
         ["sharedreadonly", "Shared access", [["off", "read and write"], ["on", "read only"]]],
         ["sharedboot", "Boot from Shared", [[NONE_BOOT, "no"], ["-5", "yes, priority -5"], ["0", "yes, priority 0"], ["5", "yes, priority 5"], ["10", "yes, priority 10"]]],
         ["cd", "CD0", "cdroms"],
+        ["floppydrives", "Floppy drives", [["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]]],
         ["floppyspeed", "Floppy speed", [["1", "1x, as a real drive"], ["2", "2x"], ["4", "4x"], ["8", "8x"]]],
         ["df0", "DF0", "floppies"],
         ["df1", "DF1", "floppies"],

@@ -88,8 +88,8 @@ Opening Settings... for a configuration shows four tabs:
 
 | Tab | Covers |
 |---|---|
-| System | Kickstart, extended ROM, PAL/NTSC, graphics card, fast memory, floppy drive count, port 0/port 1 assignment, CPU speed |
-| Drives | hard drives (Device 0 and 1), the `Shared:` folder, its access and boot priority, the CD in CD0, floppy speed, floppies DF0-DF3 |
+| System | Amiga type (one for now), CPU speed, Kickstart, extended ROM, fast memory, graphics card, PAL/NTSC, port 0/port 1 assignment |
+| Drives | hard drives (Device 0 and 1), the `Shared:` folder, its access and boot priority, the CD in CD0, floppy drive count, floppy speed, floppies DF0-DF3 |
 | Sound | stereo separation, floppy and hard drive sound effect volumes |
 | Network | the `network` on/off toggle, with a live status line for whatever Ethernet adapter is attached (see Networking) |
 
