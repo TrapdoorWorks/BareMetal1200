@@ -96,6 +96,54 @@ static void read_one(int u, uint32_t lba, int seed)
 }
 
 /* the flags of the rigid disk block at lba as the Amiga reads them; its sum must be right */
+/* the sector the registers name, as a driver reads them back: with LBA, or heads and sectors a track */
+static uint32_t named(uint32_t heads, uint32_t spt)
+{
+    uint32_t low = h6_ide_read(REG(3), 1), cylinder = h6_ide_read(REG(4), 1) | h6_ide_read(REG(5), 1) << 8;
+    uint32_t top = h6_ide_read(REG(6), 1) & 15;
+
+    return heads ? (cylinder * heads + top) * spt + low - 1 : top << 24 | cylinder << 8 | low;
+}
+
+/* after a command the registers name its last sector, with none left: scsi.device goes on from there */
+static void ends_at_last(int u, int chs)
+{
+    static const int counts[] = { 1, 2, 16, 255, 256 };
+    uint32_t lba = 1000, heads = chs ? 16 : 0, spt = 63;
+
+    h6_ide_write(REG(2), spt, 1);
+    h6_ide_write(REG(6), 0xa0 | u << 4 | 15, 1);
+    h6_ide_write(REG(7), 0x91, 1);              /* 16 heads, 63 sectors */
+    ack();
+    for (unsigned i = 0; i < 5; i++)
+        for (int write = 0; write < 2; write++) {
+            int n = counts[i];
+            select_unit(u);
+            h6_ide_write(REG(2), n & 255, 1);
+            if (chs) {
+                h6_ide_write(REG(3), lba % spt + 1, 1);
+                h6_ide_write(REG(4), lba / (heads * spt) & 255, 1);
+                h6_ide_write(REG(5), lba / (heads * spt) >> 8, 1);
+                h6_ide_write(REG(6), 0xa0 | u << 4 | (lba / spt) % heads, 1);
+            } else {
+                h6_ide_write(REG(3), lba & 255, 1);
+                h6_ide_write(REG(4), lba >> 8 & 255, 1);
+                h6_ide_write(REG(5), lba >> 16 & 255, 1);
+            }
+            h6_ide_write(REG(7), write ? 0x30 : 0x20, 1);
+            for (int w = 0; w < n * 256; w++)
+                if (write)
+                    h6_ide_write(DATA, w & 0xffff, 2);
+                else
+                    (void)h6_ide_read(DATA, 2);
+            check(named(heads, spt) == lba + (uint32_t)n - 1);
+            check(h6_ide_read(REG(2), 1) == 0);
+            check((h6_ide_read(REG(6), 1) >> 4 & 1) == (uint32_t)u);
+            check(!(status() & 1));
+            ack();
+        }
+}
+
 static uint32_t rdb_flags(int u, uint32_t lba)
 {
     uint32_t sum = 0, flags = 0;
@@ -201,6 +249,10 @@ int main(void)
     command(1, 0, 1, 0x90);
     check(h6_ide_read(REG(6), 1) == 0 && h6_ide_irq() && h6_ide_read(0xda8000, 1) == 0x80);
     ack();
+
+    /* where a command ended, for the next to go on from */
+    for (int u = 0; u < 2; u++)
+        ends_at_last(u, 0), ends_at_last(u, 1);
 
     /* Device 0 alone: Device 1 is silent */
     h6_ide_detach();

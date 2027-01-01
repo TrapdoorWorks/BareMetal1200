@@ -17,7 +17,8 @@ Needs two image files of your own: a drive image and a matching plain raw copy o
 Two Gayle drives (unit 0 and unit 1) attached at once, held entirely in memory — no image files needed. Checks
 IDENTIFY, independent reads and writes, that one drive's error does not show up on the other, that a pending
 interrupt belongs to the drive that raised it, that "set multiple" and the head/sector translation are each drive's
-own, that a soft reset and diagnostic reach both drives and leave device 0 selected, and that each drive works alone
+own, that a command leaves the address of its last sector in the registers (where Kickstart goes on from when it splits
+a large transfer), that a soft reset and diagnostic reach both drives and leave device 0 selected, and that each drive works alone
 with the other left silent. Has no shell script of its own; build and run it directly, for example:
 
     gcc -O2 -Wall -Wextra -I../h6 two.c ../h6/ide_h6.c -o two && ./two

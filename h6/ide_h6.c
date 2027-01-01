@@ -318,6 +318,29 @@ static uint32_t address(void)
 }
 
 /*
+ * As a drive does, leave in the registers the last sector moved and how many are still to come. Kickstart's scsi.device
+ * does more than 255 sectors in several commands, and takes the place of the next one from here
+ */
+static void address_left(uint32_t lba, uint32_t left)
+{
+    const struct drive *d = &drives[selected()];
+
+    ata.nsect = (uint8_t)left;
+    if (ata.select & 0x40) {
+        ata.select = (uint8_t)((ata.select & 0xf0) | (lba >> 24 & 15));
+        ata.hcyl = (uint8_t)(lba >> 16);
+        ata.lcyl = (uint8_t)(lba >> 8);
+        ata.sector = (uint8_t)lba;
+        return;
+    }
+    uint32_t track = lba / d->spt, cylinder = track / d->heads;
+    ata.select = (uint8_t)((ata.select & 0xf0) | track % d->heads);
+    ata.hcyl = (uint8_t)(cylinder >> 8);
+    ata.lcyl = (uint8_t)cylinder;
+    ata.sector = (uint8_t)(lba % d->spt + 1);
+}
+
+/*
  * A rigid disk block may say that no drive comes after its own (bits 0 and 2 of its flags): HDToolBox and others put
  * that on a drive that was alone when it was partitioned, and AmigaOS then does not look for the second one. With two
  * drives here, the first one's is shown without it, its sum made right again. The image stays as it is
@@ -350,6 +373,7 @@ static void read_block(void)
     not_the_last(d->lba, n, d->buffer);
     d->lba += n;
     d->left -= n;
+    address_left(d->lba - 1, d->left);
     d->at = 0;
     d->length = n * SECTOR;
     d->phase = TO_HOST;
@@ -380,6 +404,7 @@ static void block_written(void)
     }
     d->lba += n;
     d->left -= n;
+    address_left(d->lba - 1, d->left);
     if (d->left)
         expect_block();
     else {
