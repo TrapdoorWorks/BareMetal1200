@@ -31,6 +31,8 @@ int h6_bsd_irq(void);
  * (0, 0 without one). Buffers anywhere else are refused; the ROM may be read from.
  */
 void h6_bsd_memory(uintptr_t zero, uint32_t top, uint32_t vram, uint32_t vram_size);
+/* and the Zorro III memory: length bytes from address on, which this processor sees at memory; 0 for none */
+void h6_bsd_fast32(uintptr_t memory, uint32_t address, uint32_t length);
 /* is there an extended ROM, at 0xE00000 and 0xF00000? */
 void h6_bsd_extrom(int there);
 

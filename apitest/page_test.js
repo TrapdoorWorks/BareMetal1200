@@ -168,6 +168,8 @@ async function press(label, which = 0, root = ids.view) {
     assert(page.formatConfig(page.parseConfig("rtgmem=16\n")).endsWith("rtgmem=16\n"));
     assert(page.formatConfig(page.parseConfig("chipmem=512\n")).endsWith("chipmem=512\n"));
     assert(!/chipmem/.test(page.formatConfig(page.parseConfig("chipmem=2048\n"))));
+    assert(page.formatConfig(page.parseConfig("z3mem=128\n")).endsWith("z3mem=128\n"));
+    assert(!/z3mem/.test(page.formatConfig(page.parseConfig("z3mem=0\n"))));
     assert(!/rtgmem/.test(page.formatConfig(page.parseConfig("rtgmem=8\n"))));
     assert(page.nextDisk("floppies/Game disk2.adf") === "floppies/Game disk1.adf");
     assert(page.nextDisk("floppies/other.adf") === "");

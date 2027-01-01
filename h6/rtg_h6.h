@@ -10,6 +10,7 @@ extern const uint8_t h6_rtg_nibbles[0x30];     /* what the board says at autocon
 
 /* back to before autoconfig: nothing shown */
 void h6_rtg_reset(void);
+void h6_rtg_fast32(uintptr_t memory, uint32_t address, uint32_t length);    /* the Zorro III memory, 0 for none */
 void h6_rtg_memory(const void *memory, uint32_t size);  /* the card's memory, as this processor sees it */
 void h6_rtg_placed(uint32_t address);
 int h6_rtg_active(void);                        /* the Amiga shows the card, not the chips */

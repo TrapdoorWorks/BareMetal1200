@@ -136,23 +136,23 @@ enum { NAME_NEW = 1, NAME_COPY, NAME_RENAME };
 static int want_zone;                   /* the time zone to be moved by so many half hours, and saved */
 static char typed[H6_WIFI_PASS_MOST + 1];       /* the longest thing typed here */
 static int typed_length;
-enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SET_NETWORK, SET_EXTROM, SET_SPEED, SET_ACCESS, SET_CD, SET_TYPE, SET_RTGMEM, SET_CHIPMEM, SETTINGS };
+enum { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_DRIVES, SET_DF0, SET_DF1, SET_DF2, SET_DF3, SET_VIDEO, SET_GRAPHICS, SET_FASTMEM, SET_STEREO, SET_CLICK, SET_HDSOUND, SET_PORT0, SET_PORT1, SET_BOOT, SET_CPU, SET_NETWORK, SET_EXTROM, SET_SPEED, SET_ACCESS, SET_CD, SET_TYPE, SET_RTGMEM, SET_CHIPMEM, SET_Z3MEM, SETTINGS };
 enum { TAB_SYSTEM, TAB_DRIVES, TAB_SOUND, TAB_NETWORK, DETAILS };
 static const char *const detail_names[DETAILS] = { "System", "Drives", "Sound", "Network" };
 enum { ACT_START, ACT_STOP, ACT_SETTINGS, ACT_DEFAULT, ACT_COPY, ACT_RENAME, ACT_DELETE, ACT_NEW, ACT_CLOSE, ACTIONS };
 static const uint8_t detail_rows[DETAILS][12] = {
-    { SET_TYPE, SET_CPU, SET_KICKSTART, SET_EXTROM, SET_CHIPMEM, SET_FASTMEM, SET_RTGMEM, SET_GRAPHICS, SET_VIDEO, SET_PORT0, SET_PORT1 },
+    { SET_TYPE, SET_CPU, SET_KICKSTART, SET_EXTROM, SET_CHIPMEM, SET_FASTMEM, SET_Z3MEM, SET_RTGMEM, SET_GRAPHICS, SET_VIDEO, SET_PORT0, SET_PORT1 },
     { SET_HARDDRIVE, SET_HARDDRIVE1, SET_SHARED, SET_ACCESS, SET_BOOT, SET_CD, SET_DRIVES, SET_SPEED, SET_DF0, SET_DF1, SET_DF2, SET_DF3 },
     { SET_STEREO, SET_CLICK, SET_HDSOUND },
     { SET_NETWORK },
 };
-static const int detail_count[DETAILS] = { 11, 8, 3, 1 };      /* plus the floppy drives there are */
+static const int detail_count[DETAILS] = { 12, 8, 3, 1 };      /* plus the floppy drives there are */
 /* where each of them is: its line, and whether it has the whole of it or shares it with another */
 enum { WHOLE, LEFT_HALF, RIGHT_HALF };
 #define AT(line, side) ((line) * 4 + (side))
 static const uint8_t detail_places[DETAILS][12] = {
     { AT(0, LEFT_HALF), AT(0, RIGHT_HALF), AT(1, LEFT_HALF), AT(1, RIGHT_HALF), AT(2, LEFT_HALF), AT(2, RIGHT_HALF),
-      AT(3, LEFT_HALF), AT(3, RIGHT_HALF), AT(4, LEFT_HALF), AT(5, LEFT_HALF), AT(5, RIGHT_HALF) },
+      AT(3, LEFT_HALF), AT(3, RIGHT_HALF), AT(4, LEFT_HALF), AT(4, RIGHT_HALF), AT(5, LEFT_HALF), AT(5, RIGHT_HALF) },
     { AT(0, WHOLE), AT(1, WHOLE), AT(2, WHOLE), AT(3, WHOLE), AT(4, WHOLE), AT(5, WHOLE), AT(6, LEFT_HALF),
       AT(6, RIGHT_HALF), AT(7, WHOLE), AT(8, WHOLE), AT(9, WHOLE), AT(10, WHOLE) },
     { AT(0, WHOLE), AT(1, WHOLE), AT(2, WHOLE) },
@@ -500,6 +500,16 @@ static int pick_at_top(void)
 }
 
 /* how many there are to choose from: the files, and "none" for all but the Kickstart */
+/* none, 1 MB, 2 MB ... 128 MB: 0 to 8 */
+static int z3_step(int megabytes)
+{
+    int step = 0;
+
+    for (; megabytes; megabytes /= 2)
+        step++;
+    return step;
+}
+
 static int options(int setting)
 {
     const choices_t *from = files_of(setting);
@@ -508,7 +518,7 @@ static int options(int setting)
         return view_count;
     if (from)
         return from->count + (setting != SET_KICKSTART);
-    return setting == SET_STEREO ? (int)sizeof stereo_steps : setting == SET_DRIVES || setting == SET_SPEED ? 4 : is_port(setting) || setting == SET_CPU || setting == SET_RTGMEM || setting == SET_CHIPMEM ? 3 : setting == SET_BOOT ? (int)sizeof boot_steps : setting == SET_TYPE ? 1 : 2;
+    return setting == SET_Z3MEM ? 9 : setting == SET_STEREO ? (int)sizeof stereo_steps : setting == SET_DRIVES || setting == SET_SPEED ? 4 : is_port(setting) || setting == SET_CPU || setting == SET_RTGMEM || setting == SET_CHIPMEM ? 3 : setting == SET_BOOT ? (int)sizeof boot_steps : setting == SET_TYPE ? 1 : 2;
 }
 
 /* 1, 2, 4 or 8 times a real drive's speed: which of the four */
@@ -614,6 +624,8 @@ static void open_list(int setting)
         drop_at = 0;
     } else if (setting == SET_CHIPMEM) {
         drop_at = edit.chipmem / 1024;          /* 512, 1024, 2048 */
+    } else if (setting == SET_Z3MEM) {
+        drop_at = z3_step(edit.z3mem);
     } else if (setting == SET_RTGMEM) {
         drop_at = edit.rtgmem / 8;              /* 4, 8, 16 */
     } else {
@@ -684,6 +696,8 @@ static void choose(int i)
         edit.network = !i;
     } else if (drop == SET_CHIPMEM) {
         edit.chipmem = (uint16_t)(512 << i);
+    } else if (drop == SET_Z3MEM) {
+        edit.z3mem = (uint8_t)(i ? 1 << (i - 1) : 0);
     } else if (drop == SET_RTGMEM) {
         edit.rtgmem = (uint8_t)(4 << i);
     } else if (drop == SET_TYPE) {
@@ -4139,6 +4153,7 @@ static void tab(volatile uint32_t *tv, int x, const char *label, int which)
 static const char *const cpu_names[] = { "full speed", "about an A1200 (14 MHz)", "about an A500 (7 MHz)" };
 static const char *const type_names[] = { "A1200 68040+JIT" };
 static const char *const chipmem_names[] = { "512 KB", "1 MB", "2 MB" };
+static const char *const z3mem_names[] = { "none", "1 MB", "2 MB", "4 MB", "8 MB", "16 MB", "32 MB", "64 MB", "128 MB" };
 static const char *const rtgmem_names[] = { "4 MB", "8 MB", "16 MB" };
 static const char *const speed_names[] = { "1x, as a real drive", "2x", "4x", "8x" };
 static const char *const access_names[] = { "read and write", "read only" };
@@ -4164,6 +4179,8 @@ static const char *value_of(int setting)
         return type_names[0];
     if (setting == SET_CHIPMEM)
         return chipmem_names[edit.chipmem / 1024];
+    if (setting == SET_Z3MEM)
+        return z3mem_names[z3_step(edit.z3mem)];
     if (setting == SET_RTGMEM)
         return rtgmem_names[edit.rtgmem / 8];
     if (setting == SET_ACCESS)
@@ -4201,7 +4218,7 @@ static const char *value_of(int setting)
 static const char *const labels[SETTINGS] = {
     "Kickstart", "Device 0", "Device 1", "Shared folder", "Floppy drives", "DF0", "DF1", "DF2", "DF3", "Video", "Graphics card",
     "Fast memory", "Stereo", "Floppy click", "Disk sounds", "Amiga port 1", "Amiga port 2", "Boot from Shared", "CPU speed", "Network", "Extended ROM", "Floppy speed", "Shared access", "CD0",
-    "Amiga type", "RTG memory", "Chip memory"
+    "Amiga type", "RTG memory", "Chip memory", "Z3 memory"
 };
 
 /* a box that shows what will be settable one day */
@@ -4320,6 +4337,8 @@ static void draw_drop(volatile uint32_t *tv, int right, int right_w, int top)
                 value = type_names[option];
             } else if (drop == SET_CHIPMEM) {
                 value = chipmem_names[option];
+            } else if (drop == SET_Z3MEM) {
+                value = z3mem_names[option];
             } else if (drop == SET_RTGMEM) {
                 value = rtgmem_names[option];
             } else if (drop == SET_SPEED) {

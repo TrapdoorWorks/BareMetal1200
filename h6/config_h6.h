@@ -40,6 +40,7 @@ typedef struct {
     uint8_t graphicscard;               /* 1 on (the default), 0 off */
     uint16_t chipmem;                   /* KB: 512, 1024 or 2048 (the default) */
     uint8_t fastmem;                    /* MB: 8 (the default) or 0 */
+    uint8_t z3mem;                      /* more fast memory, MB: 0 (the default), or 1, 2, 4 ... 128 */
     uint8_t rtgmem;                     /* the graphics card's, MB: 4, 8 (the default) or 16 */
     uint8_t floppyclick, hardsound;     /* drive sounds, 0 (off) to 100: the floppy head's clicks, the disk's ticks */
     uint8_t stereo;                     /* separation, 0 (mono) to 100 (the default: as the Amiga has it) */

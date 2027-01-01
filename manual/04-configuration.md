@@ -23,6 +23,7 @@ of the stick if they start with `/` (see Storage).
     graphicscard=on                  on, off
     chipmem=2048                     512, 1024, 2048: chip memory, in KB
     fastmem=8                        0, 8
+    z3mem=0                          0, 1, 2, 4, 8, 16, 32, 64, 128: Zorro III fast memory as well, in MB
     rtgmem=8                         4, 8, 16: the graphics card's memory, in MB
     stereo=100                       0 to 100
     port0=mouse                      mouse, joystick, none
@@ -90,7 +91,7 @@ Opening Settings... for a configuration shows four tabs:
 
 | Tab | Covers |
 |---|---|
-| System | Amiga type (one for now), CPU speed, Kickstart, extended ROM, chip memory, fast memory, RTG memory (the graphics card's), graphics card, PAL/NTSC, port 0/port 1 assignment |
+| System | Amiga type (one for now), CPU speed, Kickstart, extended ROM, chip memory, fast memory, Zorro III fast memory, RTG memory (the graphics card's), graphics card, PAL/NTSC, port 0/port 1 assignment |
 | Drives | hard drives (Device 0 and 1), the `Shared:` folder, its access and boot priority, the CD in CD0, floppy drive count, floppy speed, floppies DF0-DF3 |
 | Sound | stereo separation, floppy and hard drive sound effect volumes |
 | Network | the `network` on/off toggle, with a live status line for whatever Ethernet adapter is attached (see Networking) |

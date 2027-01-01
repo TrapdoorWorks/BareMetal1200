@@ -122,9 +122,21 @@ static uint32_t tv_word(uint32_t v)
 #endif
 }
 
-/* the Amiga's own memory, where its addresses are ours: chip memory, and the 8 MB of fast memory above it */
+static uintptr_t fast32;
+static uint32_t fast32_at, fast32_size;
+
+void h6_rtg_fast32(uintptr_t memory, uint32_t address, uint32_t length)
+{
+    fast32 = memory;
+    fast32_at = address;
+    fast32_size = length;
+}
+
+/* the Amiga's own memory, where its addresses are ours: chip memory, the 8 MB of fast memory above it, and Zorro III's */
 static const uint8_t *guest(uint32_t address, uint32_t length)
 {
+    if (address >= fast32_at && address - fast32_at < fast32_size)
+        return length <= fast32_size - (address - fast32_at) ? (const uint8_t *)(fast32 + (address - fast32_at)) : 0;
     return address >= 0x400 && address < 0xa00000 && length <= 0xa00000 - address ?
            (const uint8_t *)(uintptr_t)address : 0;
 }
@@ -173,6 +185,8 @@ static uint8_t *memory(uint32_t address, uint64_t length, int write)
     if (address >= H6_VRAM_ADDR && address - H6_VRAM_ADDR < vram_size)
         return vram && length <= vram_size - (address - H6_VRAM_ADDR) ?
                (uint8_t *)vram + (address - H6_VRAM_ADDR) : 0;
+    if (address >= fast32_at && address - fast32_at < fast32_size)
+        return length <= fast32_size - (address - fast32_at) ? (uint8_t *)(fast32 + (address - fast32_at)) : 0;
     if (address >= 0x400 && address < 0xa00000 && length <= 0xa00000 - address)
         return (uint8_t *)(uintptr_t)address;
     if (!write && address >= 0xf80000 && address < 0x1000000 && length <= 0x1000000 - address)

@@ -84,10 +84,15 @@ static uintptr_t ext_phys;                 /* the extended ROM, when there is on
 static uintptr_t fast_phys;
 static uintptr_t drive_phys;
 static uintptr_t vram_phys;
+static uintptr_t z3_phys;                   /* room for the most Zorro III memory there can be */
+static uint32_t z3_at, z3_size;             /* where Kickstart has put it, 0 for not yet; and this start's amount */
 static uint32_t vram_size;                  /* the card's, as the configuration of this start has it */
 
 #define FAST_SIZE       0x00800000UL    /* 8 MB, all that Zorro II has room for */
 #define FAST_ADDR       0x00200000UL
+
+#define Z3_MOST         0x08000000UL    /* 128 MB */
+#define EMU68_NEEDS     0x08000000UL    /* more than Emu68 takes at the top of what it is left: itself, tables, JIT cache */
 
 #define ROM_ADDR        0x00f80000UL
 #define ROM_SIZE        0x00080000UL
@@ -134,6 +139,11 @@ uintptr_t h6_memory_size(uintptr_t base, uintptr_t size)
 
     /* and below that, the two spare pictures */
     spare_addr = vram_phys - 2 * SCREEN_ROOM;
+
+    /* the Zorro III memory is at the other end: what the boot loader put there is no longer needed once Kickstart runs,
+     * and Emu68 only uses the top of the block */
+    if (spare_addr - base >= Z3_MOST + EMU68_NEEDS)
+        z3_phys = base;
     return spare_addr - base;
 }
 
@@ -150,10 +160,58 @@ static const uint8_t board_nibbles[0x30] = {
     /* 18 */ 0xe, 0x1, 0xf, 0x5, 0x1, 0x4, 0x9, 0x7,  /* serial number 0x1e0aeb68 */
     /* 28 */ 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf,
 };
+/* more of it, as a Zorro III board: 1 to 128 MB. z3_board() fills in the size */
+static uint8_t z3_nibbles[0x30] = {
+    /* 00 */ 0xa, 0x0,                             /* Zorro III, add to the free memory; the size */
+    /* 04 */ 0xe, 0xa,                             /* product 0x15 */
+    /* 08 */ 0x4, 0xf, 0xf, 0xf,                   /* memory, sizes from 16 MB up; how much of it is filled */
+    /* 10 */ 0x9, 0x2, 0x8, 0xc,                   /* manufacturer 0x6d73 */
+    /* 18 */ 0xe, 0x1, 0xf, 0x5, 0x1, 0x4, 0x9, 0x7,
+    /* 28 */ 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf,
+};
+
+/*
+ * The place a board takes is at least 16 MB. A smaller one says so in a field of its own, how much of its place it fills:
+ * by the size codes Zorro II has for 1 to 8 MB, Kickstart 3.1 would take all 16 MB for memory
+ */
+static void z3_board(uint32_t megabytes)
+{
+    int step = 0;                                   /* 1, 2, 4 ... 128 MB: 0 to 7 */
+
+    while (1u << step < megabytes)
+        step++;
+    z3_nibbles[1] = step < 4 ? 0 : step - 4;        /* 16, 32, 64 or 128 MB */
+    z3_nibbles[5] = step > 3 ? 0xf : 0xf ^ (step == 3 ? 0xa : 6 + step);    /* all of it, or 1, 2, 4 or 8 MB */
+}
+
 /* the boards there are, in the order Kickstart is shown them, and how many it has placed */
-enum { BOARD_FAST, BOARD_RTG, BOARD_DIR, BOARD_NET };
-static uint8_t boards[4];
+enum { BOARD_FAST, BOARD_Z3, BOARD_RTG, BOARD_DIR, BOARD_NET };
+static uint8_t boards[5];
 static int board_count, board_done;
+
+/* who may be given addresses in it: it is where the 68000 sees it, for this processor too */
+static void z3_known(uint32_t at)
+{
+    z3_at = at;
+    h6_rtg_fast32(at, at, at ? z3_size : 0);
+    h6_bsd_fast32(at, at, at ? z3_size : 0);
+    h6_dosdir_fast32(at, at, at ? z3_size : 0);
+}
+
+/* Kickstart has chosen a place */
+static void z3_placed(uint32_t at)
+{
+    uint64_t end = (uint64_t)at + z3_size;
+
+    /* not over the Amiga's first 16 MB, the card's memory, or what this machine has further up */
+    if (at < 0x01000000 || end > z3_phys + Z3_MOST || (at < H6_VRAM_ADDR + H6_VRAM_MOST && end > H6_VRAM_ADDR)) {
+        kprintf("[H6] no Zorro III memory: it cannot be at 0x%08x\n", at);
+        return;
+    }
+    mmu_map(z3_phys, at, z3_size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
+    z3_known(at);
+    kprintf("[H6] %d MB of Zorro III memory at 0x%08x\n", (int)(z3_size >> 20), at);
+}
 
 /* which there are follows the configuration */
 static void boards_list(void)
@@ -164,6 +222,11 @@ static void boards_list(void)
     vram_size = config->graphicscard ? config->rtgmem * 0x100000u : 0;
     if (config->fastmem)
         boards[board_count++] = BOARD_FAST;
+    z3_size = z3_phys ? config->z3mem * 0x100000u : 0;
+    if (z3_size) {
+        z3_board(config->z3mem);
+        boards[board_count++] = BOARD_Z3;
+    }
     if (config->graphicscard)
         boards[board_count++] = BOARD_RTG;
     if (h6_dosdir_present())
@@ -182,6 +245,9 @@ void h6_boards_reset(void)
         mmu_unmap(FAST_ADDR, FAST_SIZE);        /* what is in it stays, for when it is mapped again */
         mmu_unmap(H6_VRAM_ADDR, H6_VRAM_MOST);
     }
+    if (z3_at && z3_at != z3_phys)              /* there it lies where Emu68 has all memory mapped anyway */
+        mmu_unmap(z3_at, z3_size);
+    z3_known(0);
     board_done = 0;
     h6_rtg_reset();
     h6_dosdir_reset();
@@ -199,6 +265,8 @@ const volatile uint8_t *h6_amiga_ram(uint32_t address)
         phys = chip_phys + (address & (chip_size - 1));
     else if (h6_setup()->fastmem && fast_phys && address >= FAST_ADDR && address < FAST_ADDR + FAST_SIZE)
         phys = fast_phys + (address - FAST_ADDR);
+    else if (z3_at && address >= z3_at && address - z3_at < z3_size)
+        phys = z3_phys + (address - z3_at);
     return phys ? (const volatile uint8_t *)(0xffffff9000000000UL + phys) : 0;
 }
 
@@ -217,6 +285,7 @@ int h6_board_read(uint64_t *value, int size, uint64_t far)
         return 0;
 
     const uint8_t *nibbles = boards[board_done] == BOARD_FAST ? board_nibbles :
+                             boards[board_done] == BOARD_Z3 ? z3_nibbles :
                              boards[board_done] == BOARD_RTG ? h6_rtg_nibbles :
                              boards[board_done] == BOARD_DIR ? h6_dosdir_nibbles : h6_bsd_nibbles;
     uint64_t v = 0;
@@ -240,7 +309,13 @@ int h6_board_write(uint64_t value, int size, uint64_t far)
     if (board_done >= board_count || !fast_phys || far < 0xe80000 || far > 0xe8ffff)
         return 0;
 
-    if (far == 0xe80048) {
+    if (boards[board_done] == BOARD_Z3 && far != 0xe8004c) {
+        /* a Zorro III board takes bits 31..16 as one word */
+        if (far == 0xe80044 && size >= 2) {
+            board_done++;
+            z3_placed((uint32_t)((value >> (8 * (size - 2))) & 0xffff) << 16);
+        }
+    } else if (far == 0xe80048) {
         /* the byte written is bits 23..16 of the board's address */
         uint32_t placed = (uint32_t)((value >> (8 * (size - 1))) & 0xff) << 16;
         if (boards[board_done] == BOARD_FAST) {
@@ -1413,6 +1488,9 @@ void h6_setup_reset(void)
         ram[i] = 0;
     ram = (uint64_t *)(0xffffff9000000000UL + fast_phys);
     for (uint32_t i = 0; i < FAST_SIZE / 8; i++)
+        ram[i] = 0;
+    ram = (uint64_t *)(0xffffff9000000000UL + z3_phys);
+    for (uint32_t i = 0; z3_phys && i < h6_setup()->z3mem * (0x100000u / 8); i++)
         ram[i] = 0;
     setup_devices();
     setup_apply();

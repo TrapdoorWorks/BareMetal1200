@@ -224,9 +224,21 @@ void h6_dosdir_memory(uintptr_t zero, uint32_t top)
     memory_top = top;
 }
 
+static uintptr_t fast32;
+static uint32_t fast32_at, fast32_size;
+
+void h6_dosdir_fast32(uintptr_t memory, uint32_t address, uint32_t length)
+{
+    fast32 = memory;
+    fast32_at = address;
+    fast32_size = length;
+}
+
 /* length bytes at an Amiga address, or 0 if they are not all in its memory above the vectors */
 static uint8_t *guest(uint32_t address, uint32_t length)
 {
+    if (address >= fast32_at && address - fast32_at < fast32_size)
+        return length <= fast32_size - (address - fast32_at) ? (uint8_t *)(fast32 + (address - fast32_at)) : 0;
     if (address < 0x400 || address >= memory_top || length > memory_top - address)
         return 0;
     return (uint8_t *)(memory_zero + address);

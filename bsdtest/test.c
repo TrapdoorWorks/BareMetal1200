@@ -269,6 +269,15 @@ static void test_basics(void)
     CHECK(recv_(0, a, 100, 0) == 2 && !strcmp(GOT(0), "lo"));
     CHECK((int)recv_(0, a, 100, 0x80 /* MSG_DONTWAIT */) == -1 && ERR(0) == 35);
 
+    /* into Zorro III memory: all of it, and not a byte past its end */
+    uint8_t *z3 = calloc(64, 1);
+    h6_bsd_fast32((uintptr_t)z3, 0x40000000, 64);
+    CHECK(send_(1, c, "zorro") == 5);
+    CHECK((int)call(0, RECV, a, 5, 0, 0, 0x40000000 + 60, 0) == -1 && ERR(0) == 22);
+    CHECK(call(0, RECV, a, 5, 0, 0, 0x40000000 + 59, 0) == 5 && !memcmp(z3 + 59, "zorro", 5));
+    h6_bsd_fast32(0, 0, 0);
+    free(z3);
+
     /* a blocking recv */
     start(0, RECV, a, 100, 0, 0, t[0].data + 0x200, 0, 0, 0);
     CHECK(t[0].waiting);

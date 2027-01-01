@@ -213,6 +213,16 @@ void h6_bsd_memory(uintptr_t zero, uint32_t top, uint32_t vram, uint32_t vram_si
     memory_vram_size = vram_size;
 }
 
+static uintptr_t fast32;
+static uint32_t fast32_at, fast32_size;
+
+void h6_bsd_fast32(uintptr_t memory, uint32_t address, uint32_t length)
+{
+    fast32 = memory;
+    fast32_at = address;
+    fast32_size = length;
+}
+
 /* length bytes at an Amiga address for writing, or 0 if they are not all in its memory above the vectors */
 static uint8_t *guest(uint32_t address, uint32_t length)
 {
@@ -220,6 +230,8 @@ static uint8_t *guest(uint32_t address, uint32_t length)
 
     if (!length)
         return nothing;
+    if (address >= fast32_at && address - fast32_at < fast32_size)
+        return length <= fast32_size - (address - fast32_at) ? (uint8_t *)(fast32 + (address - fast32_at)) : 0;
     if (address >= 0x400 && address < memory_top && length <= memory_top - address)
         return (uint8_t *)(memory_zero + address);
     if (memory_vram_size && address >= memory_vram && address - memory_vram < memory_vram_size &&

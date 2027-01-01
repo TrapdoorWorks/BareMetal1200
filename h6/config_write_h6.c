@@ -92,7 +92,7 @@ static int same(const h6_config_t *a, const h6_config_t *b)
     return equal(a->kickstart, b->kickstart) && equal(a->extrom, b->extrom) && equal(a->harddrive, b->harddrive) && equal(a->harddrive1, b->harddrive1) && equal(a->df0, b->df0) &&
            equal(a->df1, b->df1) && equal(a->df2, b->df2) && equal(a->df3, b->df3) &&
            a->floppydrives == b->floppydrives && a->ntsc == b->ntsc && equal(a->shared, b->shared) && equal(a->cd, b->cd) && a->graphicscard == b->graphicscard &&
-           a->sharedboot == b->sharedboot && a->sharedreadonly == b->sharedreadonly && a->chipmem == b->chipmem && a->fastmem == b->fastmem && a->rtgmem == b->rtgmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1 &&
+           a->sharedboot == b->sharedboot && a->sharedreadonly == b->sharedreadonly && a->chipmem == b->chipmem && a->fastmem == b->fastmem && a->z3mem == b->z3mem && a->rtgmem == b->rtgmem && a->stereo == b->stereo && a->floppyclick == b->floppyclick && a->hardsound == b->hardsound && a->port0 == b->port0 && a->port1 == b->port1 &&
            a->cpuspeed == b->cpuspeed && a->floppyspeed == b->floppyspeed && a->network == b->network;
 }
 
@@ -167,6 +167,8 @@ int h6_config_format(const h6_config_t *c, char *text, uint32_t room)
         add_number(&t, "rtgmem", c->rtgmem);
     if (c->chipmem != 2048)
         add_number(&t, "chipmem", c->chipmem);
+    if (c->z3mem)
+        add_number(&t, "z3mem", c->z3mem);
     n = finish(&t);
     if (n < 0)
         return -1;

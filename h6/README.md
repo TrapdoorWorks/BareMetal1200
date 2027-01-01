@@ -18,12 +18,13 @@ that exercises it there, under VICE/QEMU/a mocked device, or plain unit tests.
 It works out where everything goes in the RAM block the boot loader leaves above U-Boot: reading the display
 engine's current framebuffer address (`DE_FB_ADDR`) tells it where the boot loader's HDMI picture sits, and chip
 memory, a ROM slot, 8 MB of fast memory, the hard drive image and room for the RTG card's VRAM (16 MB, the most `rtgmem` can ask for) are each placed below that, in
-that order (`h6_memory_size()`). `h6_rom_install()` is called by Emu68 once U-Boot's ramdisk (a Kickstart image,
+that order (`h6_memory_size()`). Zorro III fast memory (`z3mem`, up to 128 MB) is at the other end of the block, which is
+only used while starting up; Kickstart puts it at `0x40000000`, where the H6 has that memory too. `h6_rom_install()` is called by Emu68 once U-Boot's ramdisk (a Kickstart image,
 maybe with a floppy and/or hard drive image appended) is in hand; it validates the ROM, starts USB, decides whether
 to wait for a configuration to be chosen (`h6_setup_waiting()`) or boot straight in, and either way ends by calling
 `h6_machine_start()`.
 
-Zorro II autoconfig for the extra boards (fast memory, the RTG card, the directory drive, the network board) is
+Autoconfig for the extra boards (fast memory, Zorro III memory, the RTG card, the directory drive, the network board) is
 walked in `start_h6.c` too (`h6_board_read()`/`h6_board_write()`, `boards_list()`): each board is a fixed set of
 identity nibbles at `0xE80000`, placed one at a time as Kickstart asks for its address.
 

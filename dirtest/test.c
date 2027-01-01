@@ -256,6 +256,20 @@ static void scripted(int exfat)
     CHECK(send(1008, f, (uint32_t)-1, (uint32_t)-1) == 0xffffffffu && res2 == 219);
     CHECK(send(1008, f, 0, (uint32_t)-1) == SPLIT);
     CHECK(send('R', f, RAM_TOP - 10, 100) == 0xffffffffu && res2 == 219);   /* a buffer that does not fit */
+    /* Zorro III memory: all of it, and not a byte past either end */
+    enum { Z3 = 0x40000000, Z3_SIZE = 4096 };
+    uint8_t *z3 = calloc(Z3_SIZE, 1);
+    CHECK(send('R', f, Z3, 100) == 0xffffffffu);
+    h6_dosdir_fast32((uintptr_t)z3, Z3, Z3_SIZE);
+    CHECK(send(1008, f, 0, (uint32_t)-1) != 0xffffffffu);
+    CHECK(send('R', f, Z3 + Z3_SIZE - 100, 100) == 100 && send(1008, f, 0, (uint32_t)-1) == 100);
+    CHECK(send('R', f, BUFFER, 100) == 100 && !memcmp(z3 + Z3_SIZE - 100, ram + BUFFER, 100));
+    CHECK(send('R', f, Z3 + Z3_SIZE - 100, 101) == 0xffffffffu);
+    CHECK(send('R', f, Z3 + Z3_SIZE, 1) == 0xffffffffu && send('R', f, Z3 - 1, 2) == 0xffffffffu);
+    h6_dosdir_fast32(0, 0, 0);
+    CHECK(send('R', f, Z3, 100) == 0xffffffffu);
+    free(z3);
+    CHECK(send(1008, f, 0, (uint32_t)-1) != 0xffffffffu);
     CHECK(send('R', f, 0, 100) == 0xffffffffu);
     CHECK(send('R', f, BUFFER, (uint32_t)-1) == 0xffffffffu);
     CHECK(send(1034, f, FIB >> 2, 0) && fib_named("split.dat"));

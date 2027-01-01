@@ -327,6 +327,14 @@ static void parser(void)
     refused("chipmem=2\n", "512, 1024 or 2048");
     refused("chipmem=1536\n", "512, 1024 or 2048");
     refused("chipmem=66048\n", "512, 1024 or 2048");
+    CHECK(!parse("", &c) && c.z3mem == 0);
+    CHECK(!parse("z3mem=0\n", &c) && c.z3mem == 0);
+    CHECK(!parse("z3mem=1\n", &c) && c.z3mem == 1);
+    CHECK(!parse("z3mem=128\n", &c) && c.z3mem == 128);
+    CHECK(!parse("z3mem=\n", &c) && c.z3mem == 0);
+    refused("z3mem=3\n", "0, 1, 2, 4");
+    refused("z3mem=96\n", "0, 1, 2, 4");
+    refused("z3mem=256\n", "0, 1, 2, 4");
     CHECK(!parse("", &c) && c.rtgmem == 8);
     CHECK(!parse("rtgmem=4\n", &c) && c.rtgmem == 4);
     CHECK(!parse("rtgmem=16\n", &c) && c.rtgmem == 16);

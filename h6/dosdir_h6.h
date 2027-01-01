@@ -94,5 +94,7 @@ void h6_dosdir_write(uint64_t far, uint64_t value, int size);
  * the two are the same and the end is 0xA00000; the test on a PC uses it.
  */
 void h6_dosdir_memory(uintptr_t zero, uint32_t top);
+/* and the Zorro III memory: length bytes from address on, which this processor sees at memory; 0 for none */
+void h6_dosdir_fast32(uintptr_t memory, uint32_t address, uint32_t length);
 
 #endif

@@ -63,6 +63,8 @@ var TABS = [
         ["extrom", "Extended ROM", "roms"],
         ["chipmem", "Chip memory", [["512", "512 KB"], ["1024", "1 MB"], ["2048", "2 MB"]]],
         ["fastmem", "Fast memory", [["8", "8 MB"], ["0", "none"]]],
+        ["z3mem", "Z3 fast memory", [["0", "none"], ["1", "1 MB"], ["2", "2 MB"], ["4", "4 MB"], ["8", "8 MB"],
+                                     ["16", "16 MB"], ["32", "32 MB"], ["64", "64 MB"], ["128", "128 MB"]]],
         ["rtgmem", "RTG memory", [["4", "4 MB"], ["8", "8 MB"], ["16", "16 MB"]]],
         ["graphicscard", "Graphics card", [["on", "uaegfx"], ["off", "off"]]],
         ["video", "Video", [["pal", "PAL, 50 Hz"], ["ntsc", "NTSC, 60 Hz"]]],
@@ -117,7 +119,7 @@ function defaults() {
     return { kickstart: "", extrom: "", harddrive: "", harddrive1: "", df0: "", df1: "", df2: "", df3: "", floppydrives: "2",
              video: "pal", shared: "", sharedboot: NONE_BOOT, graphicscard: "on", network: "on", fastmem: "8",
              stereo: "100", floppyclick: "0", hardsound: "0", port0: "mouse", port1: "joystick", cpuspeed: "full",
-             floppyspeed: "1", sharedreadonly: "off", cd: "", rtgmem: "8", chipmem: "2048" };
+             floppyspeed: "1", sharedreadonly: "off", cd: "", rtgmem: "8", chipmem: "2048", z3mem: "0" };
 }
 
 function parseConfig(text) {
@@ -143,12 +145,12 @@ function parseConfig(text) {
 function formatConfig(config) {
     var order = ["kickstart", "harddrive", "harddrive1", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared",
                  "sharedboot", "graphicscard", "network", "fastmem", "stereo", "floppyclick", "hardsound", "port0",
-                 "port1", "extrom", "cpuspeed", "floppyspeed", "sharedreadonly", "cd", "rtgmem", "chipmem"];
+                 "port1", "extrom", "cpuspeed", "floppyspeed", "sharedreadonly", "cd", "rtgmem", "chipmem", "z3mem"];
     return order.filter(function (key) {
         return !(key === "sharedboot" && config[key] === NONE_BOOT) && !(key === "cpuspeed" && config[key] === "full") &&
                !(key === "floppyspeed" && config[key] === "1") && !(key === "sharedreadonly" && config[key] === "off") &&
                !((key === "cd" || key === "extrom") && config[key] === "") && !(key === "rtgmem" && config[key] === "8") &&
-               !(key === "chipmem" && config[key] === "2048");
+               !(key === "chipmem" && config[key] === "2048") && !(key === "z3mem" && config[key] === "0");
     }).map(function (key) {
         return key + "=" + config[key] + "\n";
     }).join("");

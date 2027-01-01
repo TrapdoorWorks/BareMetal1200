@@ -1161,7 +1161,7 @@ int main(int argc, char **argv)
     picture("drives-four");
     key(ESC, 0), key(ESC, 0);
     /* the System page, two settings to a line: the keys stay on their side, and Left and Right change it */
-    loaded.cpuspeed = 0, loaded.graphicscard = 1, loaded.chipmem = 2048, loaded.fastmem = 8, loaded.rtgmem = 8, loaded.ntsc = 0, loaded.port0 = 1, loaded.port1 = 2;
+    loaded.cpuspeed = 0, loaded.graphicscard = 1, loaded.chipmem = 2048, loaded.fastmem = 8, loaded.z3mem = 0, loaded.rtgmem = 8, loaded.ntsc = 0, loaded.port0 = 1, loaded.port1 = 2;
     h6_menu_close(), poll(), h6_menu_open(), poll();
     key(RETURN, 0);
     key(RETURN, 0);                     /* Amiga type: the one there is */
@@ -1177,16 +1177,21 @@ int main(int argc, char **argv)
     key(RETURN, 0);
     picture("system-chipmem");
     key(UP, 0), key(UP, 0), key(RETURN, 0);
-    key(DOWN, 0), key(RETURN, 0);       /* RTG memory: from 8 to 16 MB */
+    key(DOWN, 0), key(RETURN, 0);       /* Z3 fast memory: from none to 128 MB */
+    for (int i = 0; i < 8; i++)
+        key(DOWN, 0);
+    picture("system-z3mem");
+    key(RETURN, 0);
+    key(RIGHT, 0), key(RETURN, 0);      /* RTG memory: from 8 to 16 MB */
     picture("system-rtgmem");
     key(DOWN, 0), key(RETURN, 0);
-    key(RIGHT, 0), key(RETURN, 0);      /* Graphics card: off */
-    key(DOWN, 0), key(RETURN, 0);
-    key(LEFT, 0), key(RETURN, 0);       /* and its memory can no longer be set */
+    key(DOWN, 0), key(LEFT, 0);         /* Graphics card: off */
+    key(RETURN, 0), key(DOWN, 0), key(RETURN, 0);
+    key(UP, 0), key(RIGHT, 0), key(RETURN, 0);      /* and its memory can no longer be set */
     picture("system-rtg-off");
-    key(DOWN, 0), key(RETURN, 0);       /* Video, alone on its line: NTSC */
+    key(DOWN, 0), key(RETURN, 0);       /* Video: NTSC */
     key(DOWN, 0), key(RETURN, 0);
-    key(DOWN, 0), key(RIGHT, 0);        /* Amiga port 2: mouse */
+    key(DOWN, 0);                       /* Amiga port 2: mouse */
     key(RETURN, 0), key(UP, 0), key(RETURN, 0);
     key(LEFT, 0), key(RETURN, 0);       /* Amiga port 1: joystick */
     key(DOWN, 0), key(RETURN, 0);
@@ -1195,7 +1200,7 @@ int main(int argc, char **argv)
     memset(&asked, 0, sizeof asked);
     key(RETURN, 0);
     CHECK(asked.cpuspeed == 1 && !asked.graphicscard && asked.fastmem == 8 && asked.ntsc == 1);
-    CHECK(asked.port0 == 2 && asked.port1 == 1 && asked.rtgmem == 16 && asked.chipmem == 512);
+    CHECK(asked.port0 == 2 && asked.port1 == 1 && asked.rtgmem == 16 && asked.chipmem == 512 && asked.z3mem == 128);
     key(ESC, 0), key(ESC, 0);
     configs_there = 0;
     tree = 1;

@@ -13,7 +13,7 @@ Covers:
   `..a/b../...`, double slashes, shell metacharacters, `\r`) and a table that must be refused (leading/trailing
   whitespace, backslash, absolute or drive-letter paths, `..`, non-Latin-1 bytes, control characters, an
   unterminated field)
-- every numeric/enum field (`stereo`, `chipmem`, `fastmem`, `rtgmem`, `graphicscard`, `network`, `port0`, `port1`, `cpuspeed`, `floppyspeed`, `sharedreadonly`) swept
+- every numeric/enum field (`stereo`, `chipmem`, `fastmem`, `z3mem`, `rtgmem`, `graphicscard`, `network`, `port0`, `port1`, `cpuspeed`, `floppyspeed`, `sharedreadonly`) swept
   across its full byte range to confirm the exact boundary of what is written versus refused
 - the output buffer sized at every length from 0 up to one more than what's needed, checking the writer
   returns the right length or -1 and leaves the buffer empty on failure
