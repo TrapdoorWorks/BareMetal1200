@@ -38,6 +38,7 @@ typedef struct {
     uint8_t sharedreadonly;             /* 1: the Amiga cannot change what is in it; 0 (the default): it can */
     int8_t sharedboot;                  /* Shared: boot priority, -127 to 127; -128 (the default) cannot be booted */
     uint8_t graphicscard;               /* 1 on (the default), 0 off */
+    uint16_t chipmem;                   /* KB: 512, 1024 or 2048 (the default) */
     uint8_t fastmem;                    /* MB: 8 (the default) or 0 */
     uint8_t rtgmem;                     /* the graphics card's, MB: 4, 8 (the default) or 16 */
     uint8_t floppyclick, hardsound;     /* drive sounds, 0 (off) to 100: the floppy head's clicks, the disk's ticks */

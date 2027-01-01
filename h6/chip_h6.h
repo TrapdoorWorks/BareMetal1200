@@ -3,7 +3,7 @@
 
 #include "share_h6.h"
 
-#define H6_CHIP_SIZE    0x200000UL      /* 2 MB, at 68000 address 0 */
+#define H6_CHIP_SIZE    0x200000UL      /* 2 MB, at 68000 address 0: the room there is, and the most there can be */
 
 void h6_chip_init(uint64_t phys, void *screen);
 /* start_h6.c: the three pictures, and which of them the TV shows */
@@ -25,6 +25,7 @@ int h6_board_write(uint64_t value, int size, uint64_t far);
 /* what is in the two ports: H6_PORT_* */
 void h6_chip_ports(int port0, int port1);
 void h6_chip_video(int ntsc);          /* 0 PAL, 1 NTSC */
+void h6_chip_memory(uint32_t size);     /* how much of the chip memory the chips see: 512 KB, 1 MB or 2 MB */
 /* halt the Amiga with the menu left up, and let it go again with what has been chosen since */
 void h6_machine_stop(void);
 void h6_machine_start(void);

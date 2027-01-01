@@ -19,6 +19,7 @@
  *     sharedreadonly=off               on: the Amiga cannot change what is in it
  *     cd=cdroms/disc.iso               a CD image, read-only as CD0:; absent or empty: no CD drive
  *     graphicscard=on                  on, off
+ *     chipmem=2048                     512, 1024, 2048: chip memory, in KB
  *     fastmem=8                        0, 8
  *     rtgmem=8                         4, 8, 16: the graphics card's memory, in MB
  *     stereo=100                       0 to 100
@@ -256,10 +257,10 @@ static int key_is(const line_t *line, const char *key)
 
 /* ---- a configuration ---- */
 
-enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, FLOPPYSPEED, SHAREDREADONLY, CD, RTGMEM, KEYS };
+enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, FLOPPYSPEED, SHAREDREADONLY, CD, RTGMEM, CHIPMEM, KEYS };
 
 static const char *const keys[KEYS] = {
-    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom", "floppyspeed", "sharedreadonly", "cd", "rtgmem"
+    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom", "floppyspeed", "sharedreadonly", "cd", "rtgmem", "chipmem"
 };
 
 void h6_config_defaults(h6_config_t *c)
@@ -271,6 +272,7 @@ void h6_config_defaults(h6_config_t *c)
     c->sharedreadonly = 0;
     c->ntsc = 0;
     c->graphicscard = 1;
+    c->chipmem = 2048;
     c->fastmem = 8;
     c->rtgmem = 8;
     c->stereo = 100;
@@ -405,6 +407,11 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
         if (!number(value, &n) || (n != 0 && n != 8))
             return fail_line(err, errlen, line, "fastmem must be 0 or 8 (MB)", "", "");
         c->fastmem = (uint8_t)n;
+        return 0;
+    case CHIPMEM:
+        if (!number(value, &n) || (n != 512 && n != 1024 && n != 2048))
+            return fail_line(err, errlen, line, "chipmem must be 512, 1024 or 2048 (KB)", "", "");
+        c->chipmem = (uint16_t)n;
         return 0;
     case RTGMEM:
         if (!number(value, &n) || (n != 4 && n != 8 && n != 16))

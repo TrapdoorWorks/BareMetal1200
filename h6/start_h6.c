@@ -78,6 +78,7 @@ static void map_device(uintptr_t addr)
 
 static uintptr_t screen_addr, spare_addr;   /* spare_addr: two more pictures, to draw while one is shown */
 static uintptr_t chip_phys;
+static uint32_t chip_size = H6_CHIP_SIZE;  /* of this start's configuration */
 static uintptr_t rom_phys;
 static uintptr_t ext_phys;                 /* the extended ROM, when there is one */
 static uintptr_t fast_phys;
@@ -195,7 +196,7 @@ const volatile uint8_t *h6_amiga_ram(uint32_t address)
     uintptr_t phys = 0;
 
     if (address < H6_CHIP_SIZE && chip_phys)
-        phys = chip_phys + address;
+        phys = chip_phys + (address & (chip_size - 1));
     else if (h6_setup()->fastmem && fast_phys && address >= FAST_ADDR && address < FAST_ADDR + FAST_SIZE)
         phys = fast_phys + (address - FAST_ADDR);
     return phys ? (const volatile uint8_t *)(0xffffff9000000000UL + phys) : 0;
@@ -1326,11 +1327,28 @@ static void keep_file(const char *path)
         h6_dosdir_keep(full);
 }
 
+/*
+ * The Amiga's chip memory. Less than 2 MB is seen again and again up to there, as on a real machine, whose chips leave the
+ * upper address lines out: that is how Kickstart finds out how much there is.
+ */
+static void chip_memory(uint32_t size)
+{
+    if (!chip_phys || size == chip_size)
+        return;
+    chip_size = size;
+    mmu_unmap(0, H6_CHIP_SIZE);
+    for (uint32_t at = 0; at < H6_CHIP_SIZE; at += size)
+        mmu_map(chip_phys, at, size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
+    h6_chip_memory(size);
+    kprintf("[H6] %d KB of chip memory\n", (int)(size >> 10));
+}
+
 static void setup_devices(void)
 {
     const h6_config_t *config = h6_setup();
     static char folder[H6_CONFIG_PATH_MAX + 16];
 
+    chip_memory(config->chipmem * 1024u);
     h6_chip_video(config->ntsc);
     h6_audio_stereo(config->stereo);
     h6_audio_sounds(config->floppyclick, config->hardsound);

@@ -21,6 +21,7 @@ of the stick if they start with `/` (see Storage).
     sharedreadonly=off               on: the Amiga cannot change what is in Shared:
     cd=cdroms/disc.iso               a CD image, read-only as CD0:; leave it out for no CD drive
     graphicscard=on                  on, off
+    chipmem=2048                     512, 1024, 2048: chip memory, in KB
     fastmem=8                        0, 8
     rtgmem=8                         4, 8, 16: the graphics card's memory, in MB
     stereo=100                       0 to 100
@@ -89,7 +90,7 @@ Opening Settings... for a configuration shows four tabs:
 
 | Tab | Covers |
 |---|---|
-| System | Amiga type (one for now), CPU speed, Kickstart, extended ROM, fast memory, RTG memory (the graphics card's), graphics card, PAL/NTSC, port 0/port 1 assignment |
+| System | Amiga type (one for now), CPU speed, Kickstart, extended ROM, chip memory, fast memory, RTG memory (the graphics card's), graphics card, PAL/NTSC, port 0/port 1 assignment |
 | Drives | hard drives (Device 0 and 1), the `Shared:` folder, its access and boot priority, the CD in CD0, floppy drive count, floppy speed, floppies DF0-DF3 |
 | Sound | stereo separation, floppy and hard drive sound effect volumes |
 | Network | the `network` on/off toggle, with a live status line for whatever Ethernet adapter is attached (see Networking) |

@@ -319,6 +319,14 @@ static void parser(void)
     refused("graphicscard=yes\n", "on or off");
     refused("fastmem=4\n", "0 or 8");
     refused("fastmem=8MB\n", "0 or 8");
+    CHECK(!parse("", &c) && c.chipmem == 2048);
+    CHECK(!parse("chipmem=512\n", &c) && c.chipmem == 512);
+    CHECK(!parse("chipmem=1024\n", &c) && c.chipmem == 1024);
+    CHECK(!parse("chipmem=\n", &c) && c.chipmem == 2048);
+    refused("chipmem=0\n", "512, 1024 or 2048");
+    refused("chipmem=2\n", "512, 1024 or 2048");
+    refused("chipmem=1536\n", "512, 1024 or 2048");
+    refused("chipmem=66048\n", "512, 1024 or 2048");
     CHECK(!parse("", &c) && c.rtgmem == 8);
     CHECK(!parse("rtgmem=4\n", &c) && c.rtgmem == 4);
     CHECK(!parse("rtgmem=16\n", &c) && c.rtgmem == 16);

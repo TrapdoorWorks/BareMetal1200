@@ -842,6 +842,13 @@ void h6_chip_video(int to_ntsc)
     }
 }
 
+/* likewise: the chips' addresses wrap around at the end of their memory, as on a machine with less than 2 MB */
+void h6_chip_memory(uint32_t size)
+{
+    if (aga)
+        aga->chipmask = size - 1;
+}
+
 void h6_disk_connect(int count)
 {
     disks_there = count;
