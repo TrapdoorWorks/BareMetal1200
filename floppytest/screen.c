@@ -189,8 +189,9 @@ void h6_network_renamed(void) { renamed++; }
 void kprintf(const char *f, ...) { (void)f; }
 static h6_config_t config;
 const h6_config_t *h6_setup(void) { return &config; }
-int h6_setup_active(void) { return 0; }
-const char *h6_setup_name(void) { return ""; }
+static int runs, saves;                 /* the configuration is the running one; saving works */
+int h6_setup_active(void) { return runs; }
+const char *h6_setup_name(void) { return runs ? "Test" : ""; }
 void h6_setup_renamed(const char *n) { (void)n; }
 const char *h6_setup_error(void) { return ""; }
 int h6_setup_use(const h6_config_t *c, const char *n, char *e, uint32_t l) { (void)c; (void)n; (void)e; (void)l; return -1; }
@@ -198,12 +199,12 @@ void h6_config_defaults(h6_config_t *c) { memset(c, 0, sizeof *c); }
 static int bare_there;                  /* the .hdf has no partition table */
 static int configs_there;               /* one configuration, "Test" */
 static h6_config_t loaded, asked;       /* what is in it; what was last asked to be saved */
-int h6_config_validate(const h6_config_t *c, int r, char *e, uint32_t l) { asked = *c; (void)r; (void)e; (void)l; return -1; }
+int h6_config_validate(const h6_config_t *c, int r, char *e, uint32_t l) { asked = *c; (void)r; (void)e; (void)l; return saves ? 0 : -1; }
 int h6_config_file(const char *p, share_entry_t *o) { (void)p; (void)o; return 0; }
 int h6_config_list(char n[][H6_CONFIG_NAME_MAX + 1], int m, char *e, uint32_t l) { (void)m; (void)e; (void)l; if (configs_there) strcpy(n[0], "Test"); return configs_there; }
 int h6_config_load(const char *n, h6_config_t *c, char *e, uint32_t l) { (void)n; (void)e; (void)l; if (configs_there) *c = loaded; return configs_there ? 0 : -1; }
 int h6_config_default(char n[H6_CONFIG_NAME_MAX + 1], char *e, uint32_t l) { (void)n; (void)e; (void)l; return 0; }
-int h6_config_format(const h6_config_t *c, char *t, uint32_t r) { (void)c; (void)t; (void)r; return -1; }
+int h6_config_format(const h6_config_t *c, char *t, uint32_t r) { (void)c; (void)t; (void)r; return saves ? 0 : -1; }
 int h6_config_format_default(const char *n, char *t, uint32_t r) { (void)n; (void)t; (void)r; return -1; }
 int h6_config_same(const h6_config_t *a, const h6_config_t *b) { return !memcmp(a, b, sizeof *a); }
 int h6_delete_file(write_raw_t r, const char *p, char *e, uint32_t l) { (void)r; (void)e; (void)l; return do_file("delete", p, 0); }
@@ -437,6 +438,16 @@ static void picture(const char *name)
         fputc(tv[i] & 255, f);
     }
     fclose(f);
+}
+
+/* how far to the right the note in the Settings window goes */
+static int note_ends(void)
+{
+    for (int x = 1050; x > 224; x--)
+        for (int y = 532; y < 550; y++)
+            if (tv[y * TV_W + x] != tv[560 * TV_W + 1050])
+                return x;
+    return 0;
 }
 
 /* the popup opened afresh, on the Network page */
@@ -1366,6 +1377,35 @@ int main(int argc, char **argv)
     CHECK(asked.z3mem == 128);
     loaded.z3mem = 0;
     key(ESC, 0), key(ESC, 0);
+    /* saved for the running Amiga: what only Restart brings is said to, as its own reset does not; the rest is just "Saved." */
+    int was_off = off;
+    off = 0;
+    saves = 1;
+    config = loaded;
+    for (int i = 0; i < 4; i++) {
+        runs = i != 3;
+        h6_menu_close(), poll(), h6_menu_open(), poll();
+        key(RETURN, 0);
+        if (i == 1) {
+            key(TAB, 0), key(TAB, 0);   /* Sound: a drive's sound, which is heard at once */
+            key(DOWN, 0), key(RIGHT, 0);
+        } else if (i != 2) {
+            key(DOWN, 0), key(DOWN, 0), key(RIGHT, 0);
+            key(RETURN, 0), key(UP, 0), key(RETURN, 0);     /* Fast memory: from 8 to 4 MB */
+        }
+        for (int k = 0; k < 12; k++)
+            key(DOWN, 0);
+        memset(&asked, 0, sizeof asked);
+        key(RETURN, 0);                 /* Apply */
+        picture(i == 0 ? "saved-restart" : "saved");
+        CHECK(asked.fastmem == (i == 0 || i == 3 ? 4 : 8));
+        CHECK(i != 1 || asked.floppyclick != loaded.floppyclick || asked.hardsound != loaded.hardsound);
+        CHECK(i == 0 ? note_ends() > 500 : note_ends() > 240 && note_ends() < 310);
+        key(ESC, 0);
+    }
+    runs = saves = 0;
+    off = was_off;
+    memset(&config, 0, sizeof config);
     configs_there = 0;
     tree = 1;
     own_too = 1;

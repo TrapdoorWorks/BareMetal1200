@@ -3923,6 +3923,23 @@ static void apply_disks(void)
     cd_failed = r < 0;
 }
 
+/* does the running Amiga go on with something else than was saved? Disks and drive sounds are put in at once; the rest is
+ * taken by Restart, and not by the Amiga's own reset */
+static int waits_for_restart(void)
+{
+    static h6_config_t as_runs;
+
+    if (!running(edit_name))
+        return 0;
+    as_runs = *h6_setup();
+    for (int d = 0; d < 4; d++)
+        utf8_same(disk_of(&as_runs, d), disk_of(&saved, d));
+    utf8_same(as_runs.cd, saved.cd);
+    as_runs.floppyclick = saved.floppyclick;
+    as_runs.hardsound = saved.hardsound;
+    return !h6_config_same(&as_runs, &saved);
+}
+
 static int save(void)
 {
     static char text[H6_CONFIG_FILE_MAX + 1];
@@ -3944,7 +3961,7 @@ static int save(void)
     saved = edit;
     on_stick = 1;
     list_configs(edit_name);
-    say_note("Saved.");
+    say_note(waits_for_restart() ? "Saved. Restart applies it; Ctrl-Amiga-Amiga does not." : "Saved.");
     if (settings) {
         apply_disks();
         if (running_machine())
