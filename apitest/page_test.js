@@ -158,6 +158,19 @@ async function press(label, which = 0, root = ids.view) {
     await press("OK");
     assert(!machine.text.includes("extrom"));
 
+    /* with no shared folder its access and boot priority cannot be changed */
+    await press("Settings...");
+    await press("Drives");
+    const setting = (label) => ids.view.all((e) => e.tag === "div" && e.children[0] && e.children[0].textContent === label)[0].all((e) => e.tag === "select")[0];
+    const folder = setting("Shared folder");
+    folder.value = "";
+    folder.onchange();
+    assert(setting("Shared access").disabled && setting("Boot from Shared").disabled && !setting("Floppy speed").disabled);
+    setting("Shared folder").value = "shared";
+    setting("Shared folder").onchange();
+    assert(!setting("Shared access").disabled && !setting("Boot from Shared").disabled);
+    await press("Cancel");
+
     /* the text is what the parser takes */
     const config = page.parseConfig("kickstart=a\r\nfloppyclick=on\nsharedboot=-5\n");
     assert(config.floppyclick === "60" && config.sharedboot === "-5");

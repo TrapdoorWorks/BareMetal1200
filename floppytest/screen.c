@@ -1128,6 +1128,7 @@ int main(int argc, char **argv)
     /* and in the picker of the settings */
     configs_there = 1;
     loaded.df0[0] = 0, loaded.floppydrives = 1;
+    strcpy(loaded.shared, "shared");
     h6_menu_close(), poll(), h6_menu_open(), poll();
     key(RETURN, 0), key(TAB, 0);        /* Settings, its Drives page */
     for (int i = 0; i < 3; i++)
@@ -1160,6 +1161,22 @@ int main(int argc, char **argv)
     key(RETURN, 0), key(TAB, 0);
     picture("drives-four");
     key(ESC, 0), key(ESC, 0);
+    /* with no shared folder its access and boot priority cannot be changed */
+    loaded.shared[0] = 0, loaded.sharedreadonly = 0, loaded.sharedboot = -128;
+    h6_menu_close(), poll(), h6_menu_open(), poll();
+    key(RETURN, 0), key(TAB, 0);
+    for (int i = 0; i < 3; i++)
+        key(DOWN, 0);
+    key(RETURN, 0);
+    picture("shared-none");
+    key(DOWN, 0), key(RETURN, 0);
+    for (int i = 0; i < 20; i++)
+        key(DOWN, 0);
+    memset(&asked, 0, sizeof asked);
+    asked.sharedreadonly = 9;
+    key(RETURN, 0);
+    CHECK(asked.sharedreadonly == 0 && asked.sharedboot == -128 && asked.floppydrives == 4);
+    key(ESC, 0), key(ESC, 0);
     /* the System page, two settings to a line: the keys stay on their side, and Left and Right change it */
     loaded.cpuspeed = 0, loaded.graphicscard = 1, loaded.chipmem = 2048, loaded.fastmem = 8, loaded.z3mem = 0, loaded.rtgmem = 8, loaded.ntsc = 0, loaded.port0 = 1, loaded.port1 = 2;
     h6_menu_close(), poll(), h6_menu_open(), poll();
@@ -1167,7 +1184,7 @@ int main(int argc, char **argv)
     key(RETURN, 0);                     /* Amiga type: the one there is */
     picture("system-type");
     key(RETURN, 0);
-    key(RIGHT, 0), key(RETURN, 0);      /* CPU speed: about an A1200 */
+    key(RIGHT, 0), key(RETURN, 0);      /* CPU speed: apx A1200 */
     key(DOWN, 0), key(RETURN, 0);
     picture("system");
     key(DOWN, 0), key(RETURN, 0);       /* Extended ROM: a list wider than its box */

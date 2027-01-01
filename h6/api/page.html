@@ -58,7 +58,7 @@ var PORTS = [["none", "none"], ["mouse", "mouse"], ["joystick", "joystick"]];
 /* the settings screen's labels, in its order, under its four tabs; the choices as it words them */
 var TABS = [
     ["System", [
-        ["cpuspeed", "CPU speed", [["full", "full speed"], ["a1200", "about an A1200 (14 MHz)"], ["a500", "about an A500 (7 MHz)"]]],
+        ["cpuspeed", "CPU speed", [["full", "full speed"], ["a1200", "apx A1200 (14 MHz)"], ["a500", "apx A500 (7 MHz)"]]],
         ["kickstart", "Kickstart", "roms"],
         ["extrom", "Extended ROM", "roms"],
         ["chipmem", "Chip memory", [["512", "512 KB"], ["1024", "1 MB"], ["2048", "2 MB"]]],
@@ -481,7 +481,7 @@ function settingRow(item) {
     var key = item[0], label = item[1], kind = item[2], control, extra = null;
     var set = function (value) {
         edit[key] = value;
-        if (key === "floppydrives" || key === "graphicscard")
+        if (key === "floppydrives" || key === "graphicscard" || key === "shared")
             draw();
     };
     if (kind === "slider") {
@@ -497,7 +497,9 @@ function settingRow(item) {
         if (!options.some(function (o) { return o[0] === edit[key]; }))
             options.push([edit[key], edit[key]]);
         control = select(options, edit[key], set);
-        control.disabled = key === "rtgmem" && edit.graphicscard === "off";
+        /* no effect as the others are */
+        control.disabled = (key === "rtgmem" && edit.graphicscard === "off") ||
+                           ((key === "sharedreadonly" || key === "sharedboot") && !edit.shared);
     }
     return make("div", { className: "row" }, [make("label", { textContent: label }), control, extra]);
 }

@@ -556,12 +556,22 @@ static void slide(int setting, int value)
     }
 }
 
+/* why a setting has no effect as the others are, and so cannot be changed: 0 when it can. What it was set to is kept */
+static const char *setting_off(int setting)
+{
+    if (setting == SET_RTGMEM && !edit.graphicscard)
+        return "the graphics card is off";
+    if ((setting == SET_ACCESS || setting == SET_BOOT) && !edit.shared[0])
+        return "there is no shared folder";
+    return 0;
+}
+
 static void open_list(int setting)
 {
     if (is_slider(setting))
         return;
-    if (setting == SET_RTGMEM && !edit.graphicscard) {
-        say_note("the graphics card is off");
+    if (setting_off(setting)) {
+        say_note(setting_off(setting));
         return;
     }
     const choices_t *from = files_of(setting);
@@ -4150,7 +4160,7 @@ static void tab(volatile uint32_t *tv, int x, const char *label, int which)
     spot(x, BOX_Y + TITLE_H + 8, 120, 30, PAGE, which);
 }
 
-static const char *const cpu_names[] = { "full speed", "about an A1200 (14 MHz)", "about an A500 (7 MHz)" };
+static const char *const cpu_names[] = { "full speed", "apx A1200 (14 MHz)", "apx A500 (7 MHz)" };
 static const char *const type_names[] = { "A1200 68040+JIT" };
 static const char *const chipmem_names[] = { "512 KB", "1 MB", "2 MB" };
 static const char *const z3mem_names[] = { "none", "1 MB", "2 MB", "4 MB", "8 MB", "16 MB", "32 MB", "64 MB", "128 MB" };
@@ -4423,7 +4433,7 @@ static void draw_settings(volatile uint32_t *tv)
             continue;
         }
         const char *value = value_of(setting);
-        int off = !value[0] || (setting == SET_RTGMEM && !edit.graphicscard);
+        int off = !value[0] || setting_off(setting);
         text(tv, label_x, y + 5, x - label_x - 4, labels[setting], 0, FAINT, FIELD);
         box(tv, x, y, w, row_high(), face, 1);
         text(tv, x + 10, y + 5, w - (picked(setting) ? 48 : 36), value[0] ? value : "none", 0, off ? FAINT : INK, face);
