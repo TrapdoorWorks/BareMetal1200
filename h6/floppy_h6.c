@@ -65,7 +65,7 @@
 #define BOX_X       ((TV_W - BOX_W) / 2)
 #define BOX_Y       ((TV_H - BOX_H) / 2)
 #define TITLE_H     40
-#define FOOT_W      (BOX_W - 48)                /* the bottom line */
+#define FOOT_W      (BOX_W - 48 - SIDE_W - 16)  /* the bottom line, beside Return to trapdoor */
 #define ROW_H       22
 
 /* 0x00RRGGBB */
@@ -179,7 +179,7 @@ static int fresh;                       /* just opened: the picture behind is st
 
 /* what can be clicked, as the popup was last drawn */
 enum { PAGE, CLOSE, CONFIG, ROW,
-       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, HF_READY, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER, ZONE, MACHINE, CP_SIZE };
+       SAVE, SECTION, YES, NO, OPTION, SHUT, SCROLL, ACTION, OK, CANCEL, HF_PICK, HF_ACT, HF_SIZE, HF_KIND, HF_READY, QUICK_PICK, QUICK_EJECT, QUICK_NEXT, SLIDER, ZONE, MACHINE, CP_SIZE, EXIT };
 static struct spot { int16_t x, y, w, h, what, which; } spots[96];
 static int spot_count;
 
@@ -768,12 +768,12 @@ static void walk(int way)
 /* ---- the machine's own settings: its name on the network, and Wi-Fi ---- */
 
 enum { NAME_HOST = 7, NAME_SSID, NAME_PASS, NAME_ACCESS, NAME_IP, NAME_MASK, NAME_GATE, NAME_DNS };  /* naming, after the Hard files page's */
-enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_API, AT_FTP, AT_ACCESS, AT_JOIN, AT_LEAVE, AT_ETHER, AT_AIR, AT_DETAILS, AT_SAVE, AT_SHUT,
+enum { AT_ZONE, AT_HOST, AT_SSID, AT_PASS, AT_LEAVING, AT_API, AT_FTP, AT_ACCESS, AT_JOIN, AT_LEAVE, AT_ETHER, AT_AIR, AT_DETAILS, AT_SAVE, AT_SHUT,
        AT_AUTO, AT_MANUAL, AT_IP, AT_MASK, AT_GATE, AT_DNS,
        AT_SCAN, AT_UNSCAN, AT_LOG, AT_NET };         /* AT_NET and on: the rows of the list */
 #define AT_FORGET   (AT_NET + 100)              /* and on: the Forget beside a row */  /* what is marked, on the Machine or Network page */
 /* each page's, from the top down */
-static const uint8_t machine_rows[] = { AT_ZONE, AT_API, AT_FTP, AT_ACCESS, AT_HOST };
+static const uint8_t machine_rows[] = { AT_ZONE, AT_API, AT_FTP, AT_ACCESS, AT_HOST, AT_LEAVING };
 static const uint8_t network_rows[] = { AT_ETHER, AT_AIR, AT_SSID, AT_PASS, AT_SCAN, AT_JOIN, AT_LEAVE, AT_DETAILS,
                                         AT_AUTO, AT_MANUAL, AT_IP, AT_MASK, AT_GATE, AT_DNS };
 static int machine_cursor;
@@ -1435,6 +1435,7 @@ static void type_machine(uint8_t k, int shift)
 }
 
 static void shut(void);
+static void ask_leave(void);
 
 static int ethernet_found(void)
 {
@@ -1672,6 +1673,8 @@ static void press_machine(uint8_t k)
             list_configs(edit_name);    /* the stick may have changed since this page was last up */
         }
         want_draw = 1;
+    } else if (machine_cursor == AT_LEAVING && (k == KEY_RETURN || k == KEY_ENTER)) {
+        ask_leave();                    /* wants no stick */
     } else if (k == KEY_UP || k == KEY_DOWN) {
         at += k == KEY_UP ? -1 : 1;
         at = at < 0 ? 0 : at >= count ? count - 1 : at;
@@ -3163,6 +3166,14 @@ static void shut(void)
     want_draw = 1;
 }
 
+/* its own button, on every page, asks whether an Amiga is running or not */
+static void ask_leave(void)
+{
+    if (!job_on)
+        exit_asking = 1;
+    want_draw = 1;
+}
+
 static void leave_now(void)
 {
     exit_asking = 0;
@@ -4513,7 +4524,8 @@ static void draw_settings(volatile uint32_t *tv)
     if (detail == TAB_NETWORK) {
         char status[96];
         network_status(status);
-        text(tv, right + 16, y + 8, right_w - 32, status, 0, FAINT, FIELD);
+        text(tv, right + 16, y + 8, right_w - 32, "On gives Amiga programs the network, through bsdsocket.library.", 0, FAINT, FIELD);
+        text(tv, right + 16, y + 34, right_w - 32, status, 0, FAINT, FIELD);
     }
 
     y = top + 30 + 330 + 8;
@@ -4551,20 +4563,64 @@ static char *quick_of(int which)
     return which == QUICK_CD ? edit.cd : disk_of(&edit, which);
 }
 
+/* the chosen configuration's name, and beside it what decides what runs on it: the Kickstart's file alone, the processor's
+ * speed, the memory there is and the video */
+static void draw_name(volatile uint32_t *tv, int x, int y, int w)
+{
+    static const char *const speeds[] = { "full speed", "A1200 speed", "A500 speed" };
+    const char *path = value_of(SET_KICKSTART), *file = path;
+    char beside[H6_CONFIG_PATH_MAX + 100] = "(";
+    int room = sizeof beside;
+
+    for (const char *c = path; *c; c++)
+        if (*c == '/')
+            file = c + 1;
+    put_text(beside, room, file[0] ? file : "no Kickstart");
+    put_text(beside, room, ", ");
+    put_text(beside, room, speeds[edit.cpuspeed]);
+    put_text(beside, room, ", ");
+    put_text(beside, room, value_of(SET_CHIPMEM));
+    put_text(beside, room, " chip");
+    if (edit.fastmem) {
+        put_text(beside, room, ", ");
+        put_text(beside, room, value_of(SET_FASTMEM));
+        put_text(beside, room, " fast");
+    }
+    if (edit.z3mem) {
+        put_text(beside, room, ", ");
+        put_text(beside, room, value_of(SET_Z3MEM));
+        put_text(beside, room, " Z3");
+    }
+    if (edit.graphicscard) {
+        put_text(beside, room, ", RTG ");
+        put_text(beside, room, value_of(SET_RTGMEM));
+    }
+    put_text(beside, room, edit.ntsc ? ", NTSC)" : ", PAL)");
+    text(tv, x, y, w, edit_name, 1, INK, FIELD);
+    int past = width(edit_name, 1) + 10;
+    if (past < w)
+        text(tv, x + past, y, w - past, beside, 0, FAINT, FIELD);
+}
+
+/* one of the details under it */
+static void draw_detail(volatile uint32_t *tv, int x, int y, int w, int setting)
+{
+    const char *value = value_of(setting);
+
+    text(tv, x, y, 140, setting == SET_NETWORK ? "Net" : labels[setting], 0, FAINT, FIELD);
+    text(tv, x + 148, y, w - 148, value[0] ? value : "none", 0, value[0] ? INK : FAINT, FIELD);
+}
+
 static void draw_drives(volatile uint32_t *tv, int x, int y, int w)
 {
     char next[H6_CONFIG_PATH_MAX + 1];
     int rows = drive_rows();
 
     /* the chosen configuration's details, then its drives */
-    static const uint8_t shown[] = { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_VIDEO, SET_CD };
-    text(tv, x + 12, y + 6, w - 24, edit_name, 1, INK, FIELD);
-    for (int i = 0; i < (int)sizeof shown; i++) {
-        int at = x + 12 + i / 3 * (w / 2), line = y + 30 + i % 3 * 20;
-        text(tv, at, line, 140, labels[shown[i]], 0, FAINT, FIELD);
-        const char *value = value_of(shown[i]);
-        text(tv, at + 148, line, w / 2 - 168, value[0] ? value : "none", 0, value[0] ? INK : FAINT, FIELD);
-    }
+    static const uint8_t shown[] = { SET_HARDDRIVE, SET_HARDDRIVE1, SET_NETWORK };
+    draw_name(tv, x + 12, y + 6, w - 24);
+    for (int i = 0; i < (int)sizeof shown; i++)
+        draw_detail(tv, x + 12, y + 32 + i * 20, w - 24, shown[i]);
     if (!rows)
         text(tv, x + 12, y + 100, w - 24, "No floppy drives: Settings gives it some", 0, FAINT, FIELD);
     /* the CD after them, where there is room for it: with four floppy drives it is only in Settings */
@@ -4598,14 +4654,11 @@ static void draw_drives(volatile uint32_t *tv, int x, int y, int w)
 /* a configuration's settings in a few lines, below the list */
 static void draw_summary(volatile uint32_t *tv, int x, int y, int w)
 {
-    static const uint8_t shown[] = { SET_KICKSTART, SET_HARDDRIVE, SET_HARDDRIVE1, SET_DRIVES, SET_DF0, SET_VIDEO };
+    static const uint8_t shown[] = { SET_HARDDRIVE, SET_HARDDRIVE1, SET_NETWORK, SET_DRIVES, SET_DF0 };
 
-    text(tv, x + 12, y + 10, w - 24, edit_name, 1, INK, FIELD);
-    for (int i = 0; i < (int)sizeof shown; i++) {
-        const char *value = value_of(shown[i]);
-        text(tv, x + 12, y + 38 + i * 22, 160, labels[shown[i]], 0, FAINT, FIELD);
-        text(tv, x + 180, y + 38 + i * 22, w - 192, value[0] ? value : "none", 0, value[0] ? INK : FAINT, FIELD);
-    }
+    draw_name(tv, x + 12, y + 10, w - 24);
+    for (int i = 0; i < (int)sizeof shown; i++)
+        draw_detail(tv, x + 12, y + 38 + i * 22, w - 24, shown[i]);
 }
 
 /* the Configurations screen: the list with the marked one's settings below, and the actions on the right */
@@ -5410,6 +5463,9 @@ static void draw_page(volatile uint32_t *tv)
     tab(tv, BOX_X + 520, "Machine", 1);
     tab(tv, BOX_X + 396, "Network", 4);
     tab(tv, BOX_X + 24, "Configs", 2);
+    /* in the same corner on every page */
+    button(tv, BOX_X + BOX_W - 24 - SIDE_W, BOX_Y + BOX_H - 40, SIDE_W, "Return to trapdoor", page == 1 && machine_cursor == AT_LEAVING,
+           EXIT, 0);
     if (page == 2) {
         draw_configs(tv);
         return;
@@ -5586,7 +5642,7 @@ static void draw(volatile uint32_t *tv)
     box(tv, x, at, 520, 160, PANEL, 0);
     fill(tv, x + 2, at + 2, 516, 3, ACCENT);
     text(tv, x + 20, at + 20, 480, "Return to trapdoor?", 1, INK, PANEL);
-    text(tv, x + 20, at + 62, 480, "No Amiga is running.", 0, INK, PANEL);
+    text(tv, x + 20, at + 62, 480, h6_machine_stopped() ? "No Amiga is running." : "What the Amiga has not saved is lost.", 0, INK, PANEL);
     button(tv, x + 250, at + 110, 120, "Return", 1, YES, 0);
     button(tv, x + 380, at + 110, 120, "Cancel", 0, NO, 0);
 }
@@ -5650,6 +5706,9 @@ static void click(void)
             break;
         case CLOSE:
             shut();
+            break;
+        case EXIT:
+            ask_leave();
             break;
         case CONFIG:                    /* a second click opens its settings */
             if (s->which == config_chosen) {

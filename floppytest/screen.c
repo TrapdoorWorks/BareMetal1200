@@ -524,6 +524,18 @@ int main(int argc, char **argv)
         click(tabs[i], 112), key(ESC, 0);
         CHECK(!h6_menu_showing() && to_linux == 3 * i);
 
+        /* Return to trapdoor, in the same corner of each, asks also with one running */
+        machine_page();
+        click(tabs[i], 112), click(1060, 640);
+        if (!i)
+            picture("exit-running");
+        CHECK(h6_menu_showing() && to_linux == 3 * i);
+        click(820, 405), click(690, 405);               /* Cancel */
+        CHECK(h6_menu_showing() && to_linux == 3 * i);
+        click(tabs[i], 112), click(1060, 640), click(690, 405);
+        CHECK(to_linux == 3 * i + 1);
+        to_linux = 3 * i;
+
         off = 1;
         machine_page();
         click(tabs[i], 112);
@@ -545,6 +557,14 @@ int main(int argc, char **argv)
         to_linux = 3 * i + 3;
     }
     off = 0;
+    to_linux = 0;
+    machine_page();                     /* from the keyboard: the last of the Machine page */
+    for (int i = 0; i < 8; i++)
+        key(DOWN, 0);
+    key(RETURN, 0);
+    CHECK(!to_linux);
+    key(RETURN, 0);
+    CHECK(to_linux == 1);
 
     /* the start: a bar that only grows, and black when the menu is next */
     h6_menu_splash(tv, "Looking for the USB stick, keyboard and mouse", 10);
@@ -1240,6 +1260,22 @@ int main(int argc, char **argv)
     CHECK(!strcmp(asked.df0, "/Amiga/floppies/Disk 06.adf"));
     CHECK(asked.floppyspeed == 4);
     CHECK(!strcmp(asked.cd, "/Amiga/cdroms/Two.iso"));
+    /* the Configs page's drives, the CD after them; and the summary, at its shortest and its longest */
+    {
+        h6_config_t before_it = loaded;
+        loaded.floppydrives = 2;
+        strcpy(loaded.kickstart, "/Amiga/roms/kick31.rom");
+        loaded.chipmem = 512, loaded.fastmem = 0, loaded.z3mem = 0, loaded.graphicscard = 0, loaded.cpuspeed = 2;
+        h6_menu_close(), poll(), h6_menu_open(), poll();
+        picture("configs-plain");
+        loaded.chipmem = 2048, loaded.fastmem = 8, loaded.z3mem = 128, loaded.graphicscard = 1, loaded.rtgmem = 16, loaded.ntsc = 1, loaded.cpuspeed = 1, loaded.network = 1;
+        h6_menu_close(), poll(), h6_menu_open(), poll();
+        picture("configs-drives");
+        key(RETURN, 0), key(TAB, 0), key(TAB, 0), key(TAB, 0);
+        picture("settings-network");
+        key(ESC, 0);
+        loaded = before_it;
+    }
     /* with four drives, the most rows there are */
     loaded.floppydrives = 4;
     h6_menu_close(), poll(), h6_menu_open(), poll();

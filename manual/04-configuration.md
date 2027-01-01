@@ -63,6 +63,9 @@ Across its top are five tabs:
 The **X** at the upper right, or Esc, goes back to the running Amiga. With no Amiga running it asks whether to return to
 trapdoor's menu.
 
+**Return to trapdoor**, at the lower right of every tab, leaves BareMetal1200 for trapdoor's menu, also while an Amiga
+runs. It asks first, as what the Amiga has not saved is lost. From the keyboard it is the last item of the Machine tab.
+
 Holding the side button for two seconds goes to trapdoor from anywhere, also while an Amiga runs, with no question: what
 the Amiga has not saved is lost. It waits for
 writes to the stick to finish, and does nothing while a file is being copied or made in the Storage or Floppies tab.
