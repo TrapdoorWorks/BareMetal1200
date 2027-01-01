@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # End to end: the QEMU build with a USB CDC-ECM adapter and a FAT32 stick, FTP and the HTTP API from outside.
 # usage (WSL): python3 -I ftpe2e.py
-import ftplib, io, json, os, shutil, socket, subprocess, sys, threading, time, urllib.request
+import ftplib, io, json, os, shutil, socket, subprocess, threading, time, urllib.request
 
 HERE = '/mnt/d/THEA1200-mainline/local-build'
 W = os.path.expanduser('~/ftpe2e')

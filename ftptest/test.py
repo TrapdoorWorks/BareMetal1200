@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Drive ftpserver (h6/ftp_h6.c on a PC) with ftplib, curl and bare sockets, on FAT32 and exFAT images. See run.sh"""
 
-import ftplib, hashlib, io, os, random, signal, socket, struct, subprocess, sys, time
+import ftplib, io, os, random, signal, socket, struct, subprocess, sys, time
 
 OUT = sys.argv[1]
 PORT = 2121
