@@ -140,6 +140,24 @@ async function press(label, which = 0, root = ids.view) {
     assert(calls[0].body.endsWith("cd=/Amiga/cdroms/One.iso\n") && !calls.some((c) => c.url.includes("cd0")));
     assert(ids.note.textContent.includes("CD0 changes at the next start"));
 
+    /* an extended ROM is still there after a disk is changed, and can be chosen and taken out */
+    machine.text = "kickstart=roms/aros-rom.bin\nextrom=roms/aros-ext.bin\ndf0=floppies/Game disk1.adf\n";
+    machine.drives[0].image = "floppies/Game disk1.adf";
+    await page.start("right");
+    await settle();
+    await press("Eject");
+    assert(machine.text.includes("df0=\n") && machine.text.includes("extrom=roms/aros-ext.bin\n"));
+    await press("Settings...");
+    const extended = ids.view.all((e) => e.tag === "div" && e.children[0] && e.children[0].textContent === "Extended ROM")[0].all((e) => e.tag === "select")[0];
+    assert(extended.value === "roms/aros-ext.bin");
+    extended.value = "roms/kick31.rom";
+    extended.onchange();
+    await press("Apply");
+    assert(machine.text.includes("extrom=roms/kick31.rom\n"));
+    page.settings().extrom = "";
+    await press("OK");
+    assert(!machine.text.includes("extrom"));
+
     /* the text is what the parser takes */
     const config = page.parseConfig("kickstart=a\r\nfloppyclick=on\nsharedboot=-5\n");
     assert(config.floppyclick === "60" && config.sharedboot === "-5");

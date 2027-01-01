@@ -60,6 +60,7 @@ var TABS = [
     ["System", [
         ["cpuspeed", "CPU speed", [["full", "full speed"], ["a1200", "about an A1200 (14 MHz)"], ["a500", "about an A500 (7 MHz)"]]],
         ["kickstart", "Kickstart", "roms"],
+        ["extrom", "Extended ROM", "roms"],
         ["fastmem", "Fast memory", [["8", "8 MB"], ["0", "none"]]],
         ["rtgmem", "RTG memory", [["4", "4 MB"], ["8", "8 MB"], ["16", "16 MB"]]],
         ["graphicscard", "Graphics card", [["on", "uaegfx"], ["off", "off"]]],
@@ -112,7 +113,7 @@ var logNext = 0, logText = "", logTimer = 0;
 /* ---- the text of a .cfg file ---- */
 
 function defaults() {
-    return { kickstart: "", harddrive: "", harddrive1: "", df0: "", df1: "", df2: "", df3: "", floppydrives: "2",
+    return { kickstart: "", extrom: "", harddrive: "", harddrive1: "", df0: "", df1: "", df2: "", df3: "", floppydrives: "2",
              video: "pal", shared: "", sharedboot: NONE_BOOT, graphicscard: "on", network: "on", fastmem: "8",
              stereo: "100", floppyclick: "0", hardsound: "0", port0: "mouse", port1: "joystick", cpuspeed: "full",
              floppyspeed: "1", sharedreadonly: "off", cd: "", rtgmem: "8" };
@@ -141,11 +142,11 @@ function parseConfig(text) {
 function formatConfig(config) {
     var order = ["kickstart", "harddrive", "harddrive1", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared",
                  "sharedboot", "graphicscard", "network", "fastmem", "stereo", "floppyclick", "hardsound", "port0",
-                 "port1", "cpuspeed", "floppyspeed", "sharedreadonly", "cd", "rtgmem"];
+                 "port1", "extrom", "cpuspeed", "floppyspeed", "sharedreadonly", "cd", "rtgmem"];
     return order.filter(function (key) {
         return !(key === "sharedboot" && config[key] === NONE_BOOT) && !(key === "cpuspeed" && config[key] === "full") &&
                !(key === "floppyspeed" && config[key] === "1") && !(key === "sharedreadonly" && config[key] === "off") &&
-               !(key === "cd" && config[key] === "") && !(key === "rtgmem" && config[key] === "8");
+               !((key === "cd" || key === "extrom") && config[key] === "") && !(key === "rtgmem" && config[key] === "8");
     }).map(function (key) {
         return key + "=" + config[key] + "\n";
     }).join("");
