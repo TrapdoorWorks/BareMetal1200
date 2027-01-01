@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * A folder on a USB stick, read for a read-only directory drive: FAT32 and exFAT, on a whole stick or in an MBR or GPT
  * partition. Nothing is ever written: the callback can only read. Every number taken from the stick is checked before it

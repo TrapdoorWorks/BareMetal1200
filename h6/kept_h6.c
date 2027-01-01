@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * A folder drive reads the same few sectors (boot sector, tables, folders) over and over for each file it changes. Short
  * reads are kept here. Every write to the stick goes through usb_h6_disk(), which tells of it, so what is kept stays

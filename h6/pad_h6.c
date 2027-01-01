@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * See pad_h6.h. The descriptor and the reports come from the device and are not trusted: every length is checked.
  * Bytes are read one at a time, so the CPU may be either way round. The HID rules are those of the Device Class

@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * A USB Ethernet adapter in its CDC-ECM configuration (made for the Realtek RTL8153, 0bda:8153, configuration 2):
  * Ethernet frames in and out. One adapter. Nothing here is particular to the chip.

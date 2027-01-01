@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * A folder drive changes a file with several writes, each some milliseconds, and the Amiga cannot run during one. So the
  * writes of a change are queued here and done one at a time, the Amiga running in between. The stick gets them in the

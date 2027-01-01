@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * The Realtek RTL8188EU and RTL8188CUS Wi-Fi adapters: see wifi_h6.c
  */

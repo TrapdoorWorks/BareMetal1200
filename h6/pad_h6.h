@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: GPL-2.0-only
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * USB gamepads and joysticks as the Amiga's: a HID report descriptor says where a pad's axes, hat and buttons are,
  * its reports become the directions and the CD32 pad's buttons, and those become what the Amiga reads from a port.
