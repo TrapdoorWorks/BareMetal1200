@@ -39,6 +39,7 @@ typedef struct {
     int8_t sharedboot;                  /* Shared: boot priority, -127 to 127; -128 (the default) cannot be booted */
     uint8_t graphicscard;               /* 1 on (the default), 0 off */
     uint8_t fastmem;                    /* MB: 8 (the default) or 0 */
+    uint8_t rtgmem;                     /* the graphics card's, MB: 4, 8 (the default) or 16 */
     uint8_t floppyclick, hardsound;     /* drive sounds, 0 (off) to 100: the floppy head's clicks, the disk's ticks */
     uint8_t stereo;                     /* separation, 0 (mono) to 100 (the default: as the Amiga has it) */
     uint8_t port0, port1;               /* H6_PORT_*: by default a mouse and a joystick */

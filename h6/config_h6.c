@@ -20,6 +20,7 @@
  *     cd=cdroms/disc.iso               a CD image, read-only as CD0:; absent or empty: no CD drive
  *     graphicscard=on                  on, off
  *     fastmem=8                        0, 8
+ *     rtgmem=8                         4, 8, 16: the graphics card's memory, in MB
  *     stereo=100                       0 to 100
  *     port0=mouse                      mouse, joystick, none
  *     port1=joystick
@@ -255,10 +256,10 @@ static int key_is(const line_t *line, const char *key)
 
 /* ---- a configuration ---- */
 
-enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, FLOPPYSPEED, SHAREDREADONLY, CD, KEYS };
+enum { KICKSTART, HARDDRIVE, DF0, DF1, DF2, DF3, FLOPPYDRIVES, VIDEO, SHARED, GRAPHICSCARD, FASTMEM, STEREO, PORT0, PORT1, HARDDRIVE1, FLOPPYCLICK, HARDSOUND, SHAREDBOOT, CPUSPEED, NETWORK, EXTROM, FLOPPYSPEED, SHAREDREADONLY, CD, RTGMEM, KEYS };
 
 static const char *const keys[KEYS] = {
-    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom", "floppyspeed", "sharedreadonly", "cd"
+    "kickstart", "harddrive", "df0", "df1", "df2", "df3", "floppydrives", "video", "shared", "graphicscard", "fastmem", "stereo", "port0", "port1", "harddrive1", "floppyclick", "hardsound", "sharedboot", "cpuspeed", "network", "extrom", "floppyspeed", "sharedreadonly", "cd", "rtgmem"
 };
 
 void h6_config_defaults(h6_config_t *c)
@@ -271,6 +272,7 @@ void h6_config_defaults(h6_config_t *c)
     c->ntsc = 0;
     c->graphicscard = 1;
     c->fastmem = 8;
+    c->rtgmem = 8;
     c->stereo = 100;
     c->floppyclick = c->hardsound = 0;
     c->port0 = H6_PORT_MOUSE;
@@ -403,6 +405,11 @@ static int set(h6_config_t *c, int key, const char *value, uint32_t line, char *
         if (!number(value, &n) || (n != 0 && n != 8))
             return fail_line(err, errlen, line, "fastmem must be 0 or 8 (MB)", "", "");
         c->fastmem = (uint8_t)n;
+        return 0;
+    case RTGMEM:
+        if (!number(value, &n) || (n != 4 && n != 8 && n != 16))
+            return fail_line(err, errlen, line, "rtgmem must be 4, 8 or 16 (MB)", "", "");
+        c->rtgmem = (uint8_t)n;
         return 0;
     case STEREO:
         if (!number(value, &n) || n > 100)

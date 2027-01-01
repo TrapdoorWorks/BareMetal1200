@@ -319,6 +319,14 @@ static void parser(void)
     refused("graphicscard=yes\n", "on or off");
     refused("fastmem=4\n", "0 or 8");
     refused("fastmem=8MB\n", "0 or 8");
+    CHECK(!parse("", &c) && c.rtgmem == 8);
+    CHECK(!parse("rtgmem=4\n", &c) && c.rtgmem == 4);
+    CHECK(!parse("rtgmem=16\n", &c) && c.rtgmem == 16);
+    CHECK(!parse("rtgmem=\n", &c) && c.rtgmem == 8);
+    refused("rtgmem=0\n", "4, 8 or 16");
+    refused("rtgmem=12\n", "4, 8 or 16");
+    refused("rtgmem=32\n", "4, 8 or 16");
+    refused("rtgmem=272\n", "4, 8 or 16");
     refused("stereo=101\n", "0 to 100");
     refused("stereo=-1\n", "0 to 100");
     refused("stereo=99999999999999999999\n", "0 to 100");

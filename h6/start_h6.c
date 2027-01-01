@@ -83,6 +83,7 @@ static uintptr_t ext_phys;                 /* the extended ROM, when there is on
 static uintptr_t fast_phys;
 static uintptr_t drive_phys;
 static uintptr_t vram_phys;
+static uint32_t vram_size;                  /* the card's, as the configuration of this start has it */
 
 #define FAST_SIZE       0x00800000UL    /* 8 MB, all that Zorro II has room for */
 #define FAST_ADDR       0x00200000UL
@@ -128,7 +129,7 @@ uintptr_t h6_memory_size(uintptr_t base, uintptr_t size)
     drive_phys = fast_phys - DRIVE_ROOM;
 
     /* and below that, the graphics card's memory */
-    vram_phys = drive_phys - H6_VRAM_SIZE;
+    vram_phys = drive_phys - H6_VRAM_MOST;
 
     /* and below that, the two spare pictures */
     spare_addr = vram_phys - 2 * SCREEN_ROOM;
@@ -159,6 +160,7 @@ static void boards_list(void)
     const h6_config_t *config = h6_setup();
 
     board_count = 0;
+    vram_size = config->graphicscard ? config->rtgmem * 0x100000u : 0;
     if (config->fastmem)
         boards[board_count++] = BOARD_FAST;
     if (config->graphicscard)
@@ -168,7 +170,7 @@ static void boards_list(void)
     if (h6_bsd_present())
         boards[board_count++] = BOARD_NET;
     h6_bsd_memory(0, config->fastmem ? FAST_ADDR + FAST_SIZE : H6_CHIP_SIZE,
-                  config->graphicscard ? H6_VRAM_ADDR : 0, config->graphicscard ? H6_VRAM_SIZE : 0);
+                  config->graphicscard ? H6_VRAM_ADDR : 0, vram_size);
     /* the memory the directory drive may be asked to read and write */
     h6_dosdir_memory(0, config->fastmem ? FAST_ADDR + FAST_SIZE : H6_CHIP_SIZE);
 }
@@ -177,7 +179,7 @@ void h6_boards_reset(void)
 {
     if (board_done) {
         mmu_unmap(FAST_ADDR, FAST_SIZE);        /* what is in it stays, for when it is mapped again */
-        mmu_unmap(H6_VRAM_ADDR, H6_VRAM_SIZE);
+        mmu_unmap(H6_VRAM_ADDR, H6_VRAM_MOST);
     }
     board_done = 0;
     h6_rtg_reset();
@@ -244,9 +246,9 @@ int h6_board_write(uint64_t value, int size, uint64_t far)
             mmu_map(fast_phys, FAST_ADDR, FAST_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
             kprintf("[H6] 8 MB of fast memory\n");
         } else if (boards[board_done] == BOARD_RTG) {
-            mmu_map(vram_phys, H6_VRAM_ADDR, H6_VRAM_SIZE,
+            mmu_map(vram_phys, H6_VRAM_ADDR, vram_size,
                     MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
-            h6_rtg_memory((const void *)(0xffffff9000000000UL + vram_phys));
+            h6_rtg_memory((const void *)(0xffffff9000000000UL + vram_phys), vram_size);
             h6_rtg_placed(placed);
         } else if (boards[board_done] == BOARD_DIR) {
             h6_dosdir_placed(placed);

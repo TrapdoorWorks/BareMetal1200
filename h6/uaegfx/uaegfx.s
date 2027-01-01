@@ -14,9 +14,9 @@ LIBSIZE         equ     38
 REG_ARGS        equ     $4000           ; d0-d7, a0-a3
 REG_CALL        equ     $4030           ; a word: which function; the host does it
 REG_RESULT      equ     $4034
+REG_MEMORY      equ     $4038           ; how much memory the card has, in bytes
 
 VRAM            equ     $20000000       ; the card's memory, as h6/rtg_h6.c maps it
-VRAM_SIZE       equ     $800000
 
 ; struct BoardInfo, the parts set here (Picasso96's, as WinUAE's picasso96.h gives it)
 bi_RegisterBase         equ     0
@@ -116,7 +116,7 @@ findcard:
         move.l  BOARD(a6),a1
         move.l  a1,bi_RegisterBase(a0)
         move.l  #VRAM,bi_MemoryBase(a0)
-        move.l  #VRAM_SIZE,bi_MemorySize(a0)
+        move.l  REG_MEMORY(a1),bi_MemorySize(a0)
         moveq   #-1,d0
         rts
 

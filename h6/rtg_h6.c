@@ -17,6 +17,7 @@
 #define REG_ARGS        0x4000          /* as in uaegfx.s */
 #define REG_CALL        0x4030
 #define REG_RESULT      0x4034
+#define REG_MEMORY      0x4038          /* how much memory the card has */
 
 /* RGBFTYPE: the formats the card offers */
 #define RGB_CLUT        1
@@ -93,6 +94,7 @@ static struct {
     uint32_t palette[256];              /* as the TV takes a pixel */
 } show;
 static const uint8_t *vram;
+static uint32_t vram_size;
 
 void h6_rtg_reset(void)
 {
@@ -104,9 +106,10 @@ void h6_rtg_reset(void)
     sprite.on = 0;
 }
 
-void h6_rtg_memory(const void *memory)
+void h6_rtg_memory(const void *memory, uint32_t size)
 {
     vram = memory;
+    vram_size = size;
 }
 
 /* a little-endian word for the TV, whichever way round this processor is */
@@ -148,6 +151,8 @@ uint64_t h6_rtg_read(uint64_t far, int size)
             byte = uaegfx_rom[at];
         else if (reg - REG_RESULT < 4)
             byte = (uint8_t)(result >> (24 - 8 * (reg - REG_RESULT)));
+        else if (reg - REG_MEMORY < 4)
+            byte = (uint8_t)(vram_size >> (24 - 8 * (reg - REG_MEMORY)));
         v = v << 8 | byte;
     }
     return v;
@@ -165,8 +170,8 @@ void h6_rtg_extrom(int there)
 /* memory a blit may touch: the card's, the Amiga's own, and for reading its ROMs, where the fonts are */
 static uint8_t *memory(uint32_t address, uint64_t length, int write)
 {
-    if (address >= H6_VRAM_ADDR && address - H6_VRAM_ADDR < H6_VRAM_SIZE)
-        return vram && length <= H6_VRAM_SIZE - (address - H6_VRAM_ADDR) ?
+    if (address >= H6_VRAM_ADDR && address - H6_VRAM_ADDR < vram_size)
+        return vram && length <= vram_size - (address - H6_VRAM_ADDR) ?
                (uint8_t *)vram + (address - H6_VRAM_ADDR) : 0;
     if (address >= 0x400 && address < 0xa00000 && length <= 0xa00000 - address)
         return (uint8_t *)(uintptr_t)address;
@@ -544,7 +549,7 @@ void h6_rtg_show(volatile uint32_t *tv, uint32_t rows)
         if (y >= TV_H)
             y = 0;
         uint64_t from = start + (uint64_t)(y * height / TV_H) * pitch;
-        int there = show.visible && from + (uint64_t)width * bytes <= H6_VRAM_SIZE;
+        int there = show.visible && from + (uint64_t)width * bytes <= vram_size;
         const uint8_t *p = vram + from;
 
         for (uint32_t x = 0, i = 0; x < TV_W; x++) {

@@ -17,7 +17,7 @@ that exercises it there, under VICE/QEMU/a mocked device, or plain unit tests.
 `start_h6.c` is the entry point Emu68 calls into (`platform_init()`, `platform_post_init()`, `h6_memory_size()`).
 It works out where everything goes in the RAM block the boot loader leaves above U-Boot: reading the display
 engine's current framebuffer address (`DE_FB_ADDR`) tells it where the boot loader's HDMI picture sits, and chip
-memory, a ROM slot, 8 MB of fast memory, the hard drive image and the RTG card's VRAM are each placed below that, in
+memory, a ROM slot, 8 MB of fast memory, the hard drive image and room for the RTG card's VRAM (16 MB, the most `rtgmem` can ask for) are each placed below that, in
 that order (`h6_memory_size()`). `h6_rom_install()` is called by Emu68 once U-Boot's ramdisk (a Kickstart image,
 maybe with a floppy and/or hard drive image appended) is in hand; it validates the ROM, starts USB, decides whether
 to wait for a configuration to be chosen (`h6_setup_waiting()`) or boot straight in, and either way ends by calling
